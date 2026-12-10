@@ -1,0 +1,40 @@
+{
+  "name": "hypercut",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "concurrently -k \"bunx tsr watch\" \"bun run --watch src/index.ts\"",
+    "build": "bun build src/web/index.html --production --outdir dist/web && bunx @tailwindcss/cli -i src/web/global.css -o \"$(ls dist/web/index-*.css)\" --minify && NODE_ENV=production bun build --compile --target bun --outfile dist/server/server src/index.ts",
+    "start": "NODE_ENV=production ./dist/server/server",
+    "db:generate": "drizzle-kit generate",
+    "db:migrate": "drizzle-kit migrate"
+  },
+  "dependencies": {
+    "@elysiajs/eden": "^1.4.9",
+    "@elysiajs/static": "1.4.12",
+    "@iconify/react": "^6.0.5",
+    "@tanstack/react-router": "1.170.18",
+    "drizzle-orm": "^0.45.4",
+    "elysia": "^1.4.32",
+    "pipertts": "^1.3.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/cli": "^4.3.5",
+    "@tanstack/router-cli": "1.167.21",
+    "@types/bun": "^1.4.5",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "bun-plugin-tailwind": "^0.1.2",
+    "concurrently": "^10.1.0",
+    "drizzle-kit": "^0.31.11",
+    "postgres": "^4.3.0",
+    "tailwindcss": "^4.3.5"
+  },
+  "trustedDependencies": [
+    "onnxruntime-node",
+    "pipertts"
+  ]
+}

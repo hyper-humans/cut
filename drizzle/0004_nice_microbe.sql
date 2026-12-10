@@ -1,0 +1,1 @@
+ALTER TABLE "stage_states" ADD COLUMN "held_failed" boolean DEFAULT false NOT NULL;

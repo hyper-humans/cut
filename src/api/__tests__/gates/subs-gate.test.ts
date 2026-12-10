@@ -1,0 +1,513 @@
+// Tests subs gate API (ticket 06 — spec pipeline-step-spec §5.2):
+// GET /api/projects/:id/cues (cue list + flags + cps + state gate);
+// PATCH /api/projects/:id/cues/:cueId — CHỈ text: cập nhật cue.text + re-ghép
+// textFinal segment cha (dub TTS và phụ đề cùng một bản text) + re-derive
+// lines/cps/CPS flag + regenerate vi.srt; merge/split/sửa timing → 400;
+// POST /api/projects/:id/gates/subs/approve → regenerate vi.srt + gate approved
+// + event + evaluate (fan-out mux_sub ∥ dub chain ready). Eden-typed qua `api`
+// thật (api.handle). DB dev dùng chung — cleanup đúng rows mình tạo + app_config
+// save & restore.
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import * as path from 'node:path'
+import { and, eq, like } from 'drizzle-orm'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test'
+
+import { db } from '../../../db/index'
+import { appConfig, projects, stageStates } from '../../../db/schema'
+import { api } from '@api/index'
+import { clearProjectBusForTests, subscribe, type BusEvent } from '@api/pipeline/events'
+import { computeCacheKey, stageOutputs, type StageId } from '@api/pipeline/graph'
+import { getGlobalConfig, resolveProjectConfig, subtitleConstraintsFor } from '@api/config/global-config'
+import { evaluate, resetEngineForTests, waitForIdle, runStage } from '@api/pipeline/engine'
+import { serializeViSrt } from '@api/pipeline/pure/serialize-srt'
+import { themeJsonContent } from '@api/__tests__/pipeline/theme-fixture.test-helper'
+
+// ── Setup ───────────────────────────────────────────────────────────────────
+
+let tempDir: string
+let runPrefix: string
+const projectRowIds: string[] = []
+let savedAppConfig: { data: Record<string, unknown> } | null | undefined
+let seededAppConfigData: Record<string, unknown> | null = null
+
+beforeEach(async () => {
+	tempDir = await mkdtemp(path.join('/tmp', 'hypercut-subs-'))
+	process.env.PROJECTS_DIR = tempDir
+	runPrefix = `hypercut-subs-${crypto.randomUUID().slice(0, 8)}-`
+	resetEngineForTests()
+	clearProjectBusForTests()
+	const [row] = await db.select().from(appConfig).where(eq(appConfig.id, 1))
+	savedAppConfig = row ? { data: row.data } : null
+	seededAppConfigData = null
+	reply = () => ({ status: 500, body: 'no script' })
+})
+
+afterEach(async () => {
+	for (const id of projectRowIds) await db.delete(projects).where(eq(projects.id, id))
+	await db.delete(projects).where(like(projects.name, `${runPrefix}%`))
+	projectRowIds.length = 0
+	if (savedAppConfig === null) {
+		const [current] = await db.select().from(appConfig).where(eq(appConfig.id, 1))
+		if (current && seededAppConfigData && JSON.stringify(current.data) === JSON.stringify(seededAppConfigData)) {
+			await db.delete(appConfig).where(eq(appConfig.id, 1))
+		}
+	} else if (savedAppConfig) {
+		await db
+			.insert(appConfig)
+			.values({ id: 1, data: savedAppConfig.data, updatedAt: new Date() })
+			.onConflictDoUpdate({ target: appConfig.id, set: { data: savedAppConfig.data, updatedAt: new Date() } })
+	}
+	savedAppConfig = undefined
+	delete process.env.PROJECTS_DIR
+	await rm(tempDir, { recursive: true, force: true })
+	resetEngineForTests()
+	clearProjectBusForTests()
+})
+
+const dirOf = (pid: string) => path.join(tempDir, pid)
+
+// ── Mock LLM server — translate-quality 05: fast-path ĐÃ BỎ → executor thật
+// của build_subtitles cần provider (engine test chạy qua mock transport,
+// pattern Bun.serve như translate.test.ts) ────────────────────────────────────
+
+let reply: (user: string) => { status: number; body: unknown }
+let server: Bun.Server<undefined>
+let baseUrl = ''
+
+beforeAll(() => {
+	server = Bun.serve({
+		port: 0,
+		fetch: async (req) => {
+			const body = (await req.json()) as { messages?: Array<{ role: string; content: string }> }
+			const user = body.messages?.find((m) => m.role === 'user')?.content ?? ''
+			const out = reply(user)
+			return new Response(typeof out.body === 'string' ? out.body : JSON.stringify(out.body), {
+				status: out.status,
+				headers: { 'content-type': 'application/json' }
+			})
+		}
+	})
+	baseUrl = `http://127.0.0.1:${server.port}`
+})
+
+afterAll(() => server.stop(true))
+
+const chat = (content: string) => ({ choices: [{ message: { role: 'assistant', content } }] })
+
+async function put(pid: string, relPath: string, content: string): Promise<void> {
+	const abs = path.join(dirOf(pid), relPath)
+	await mkdir(path.dirname(abs), { recursive: true })
+	await writeFile(abs, content)
+}
+
+async function fakeDone(pid: string, stageId: StageId): Promise<void> {
+	for (const rel of stageOutputs(stageId)) {
+		// theme.json ghi JSON hợp lệ — cache key translate (translate-quality 04)
+		// + build_subtitles (translate-quality 05) fingerprintJson(theme.json)
+		if (rel === 'theme.json') await put(pid, rel, themeJsonContent())
+		else await put(pid, rel, `content-${rel}`)
+	}
+	const [row] = await db.select().from(projects).where(eq(projects.id, pid))
+	const global = await getGlobalConfig()
+	const key = await computeCacheKey(pid, stageId, {
+		global,
+		config: resolveProjectConfig(global, row)
+	})
+	expect(key).not.toBeNull()
+	await db
+		.update(stageStates)
+		.set({ status: 'done', cacheKey: key, phase: null })
+		.where(and(eq(stageStates.projectId, pid), eq(stageStates.stageId, stageId)))
+}
+
+// ── Fixture: 2 segments / 3 cues ────────────────────────────────────────────
+
+const CUE_001 = { id: 'cue-001', text: 'Tiểu Mỹ đến giang hồ', start: 0.12, end: 3.76, cps: 5.6 }
+const CUE_002 = { id: 'cue-002', text: 'Cô ấy gặp Đoạn Dự', start: 3.84, end: 7.5, cps: 5.2 }
+const CUE_003 = { id: 'cue-003', text: 'Bóng đêm bao trùm', start: 10, end: 13, cps: 5.7 }
+
+async function writeSubtitlesFixture(pid: string): Promise<void> {
+	await put(pid, 'transcript.json', JSON.stringify({
+		language: 'zh',
+		duration: 13,
+		segments: [
+			{
+				id: 'seg-001', start: 0.12, end: 7.5, text: '小美来到江湖遇见段誉', speakerId: null,
+				words: [
+					{ text: '小美', start: 0.12, end: 1, punctuation: '', confidence: 1 },
+					{ text: '来到', start: 1, end: 3, punctuation: '', confidence: 1 },
+					{ text: '江湖', start: 3, end: 5, punctuation: '', confidence: 1 },
+					{ text: '遇见段誉', start: 5, end: 7.5, punctuation: '', confidence: 1 }
+				]
+			},
+			{
+				id: 'seg-002', start: 10, end: 13, text: '夜幕降临', speakerId: null,
+				words: [{ text: '夜幕', start: 10, end: 11.5, punctuation: '', confidence: 1 }, { text: '降临', start: 11.5, end: 13, punctuation: '', confidence: 1 }]
+			}
+		]
+	}))
+	await put(pid, 'terms.json', JSON.stringify({ version: 1, entries: [{ word: '小美', vi: 'Tiểu Mỹ' }] }))
+	await put(pid, 'theme.json', JSON.stringify({ text: 'Phim cổ trang võ hiệp — Tiểu Mỹ gặp Đoạn Dự.' }))
+	await put(pid, 'translation.json', JSON.stringify({
+		segments: [
+			{ segmentId: 'seg-001', textLiteral: 'Tiểu Mỹ đến giang hồ gặp Đoạn Dự' },
+			{ segmentId: 'seg-002', textLiteral: 'Bóng đêm bao trùm' }
+		]
+	}))
+	await put(pid, 'metadata.json', JSON.stringify({
+		input: { filename: 'a.mp4', sizeBytes: 1, container: 'mp4' },
+		duration: 120,
+		video: { codec: 'h264', width: 1920, height: 1080, fps: 25, pixFmt: 'yuv420p' },
+		audio: { codec: 'aac', sampleRate: 48000, channels: 2, streamIndex: 0 }
+	}))
+	await put(
+		pid,
+		'subtitles.json',
+		JSON.stringify({
+			segments: [
+				{ id: 'seg-001', textFinal: `${CUE_001.text} ${CUE_002.text}`, timeBudget: 7.38 },
+				{ id: 'seg-002', textFinal: CUE_003.text, timeBudget: 3 }
+			],
+			cues: [
+				{ ...CUE_001, segmentId: 'seg-001', lines: [CUE_001.text], flags: [] },
+				{ ...CUE_002, segmentId: 'seg-001', lines: [CUE_002.text], flags: [] },
+				{ ...CUE_003, segmentId: 'seg-002', lines: [CUE_003.text], flags: [] }
+			]
+		})
+	)
+	await put(pid, 'vi.srt', 'STALE-SRT-TRƯỚC-KHI-REGENERATE')
+}
+
+// Project có subtitles.json + vi.srt stale + upstream done tới translate +
+// build_subtitles done + subs gate ở trạng thái yêu cầu
+async function projectWithSubs(gate: 'awaiting-review' | 'approved'): Promise<string> {
+	const [row] = await db
+		.insert(projects)
+		.values({ name: `${runPrefix}${crypto.randomUUID().slice(0, 8)}`, status: 'ready' })
+		.returning()
+	projectRowIds.push(row.id)
+		const pid = row.id
+	await put(pid, 'input.mp4', 'video-input')
+	await db.update(projects).set({ termbaseGate: 'approved', subsGate: gate }).where(eq(projects.id, pid))
+	await evaluate(pid) // tạo 11 rows stage_states — fakeDone update cần row tồn tại
+	// junk inputs của demux..transcribe (chỉ fp vào key — nội dung không ai đọc),
+	// key transcribe đọc vocal.wav của separate — stable qua rewrite sau này
+	for (const s of ['demux', 'separate', 'transcribe'] as StageId[]) await fakeDone(pid, s)
+	// fixture thật — metadata/transcript/translation/subtitles/vi.srt (rewrite CŨNG
+	// đổi fp transcript → extract_terms/translate phải key SAU bước này)
+	await writeSubtitlesFixture(pid)
+	await fakeDone(pid, 'extract_terms') // key từ transcript hiện tại; output junk không ai đọc
+	// translate done KHÔNG ghi lại output — translation.json là fixture thật
+	{
+		const global = await getGlobalConfig()
+		const key = await computeCacheKey(pid, 'translate', {
+			global,
+			config: resolveProjectConfig(global, (await db.select().from(projects).where(eq(projects.id, pid)))[0])
+		})
+		expect(key).not.toBeNull()
+		await db
+			.update(stageStates)
+			.set({ status: 'done', cacheKey: key, phase: null })
+			.where(and(eq(stageStates.projectId, pid), eq(stageStates.stageId, 'translate')))
+	}
+	const global = await getGlobalConfig()
+	const key = await computeCacheKey(pid, 'build_subtitles', {
+		global,
+		config: resolveProjectConfig(global, (await db.select().from(projects).where(eq(projects.id, pid)))[0])
+	})
+	expect(key).not.toBeNull()
+	await db
+		.update(stageStates)
+		.set({ status: 'done', cacheKey: key, phase: null })
+		.where(and(eq(stageStates.projectId, pid), eq(stageStates.stageId, 'build_subtitles')))
+	// evaluate CUỐI — fan-out tính đúng trạng thái với toàn bộ upstream done
+	await evaluate(pid)
+	return pid
+}
+
+async function readStates(pid: string): Promise<Record<string, { status: string; phase: string | null }>> {
+	const rows = await db.select().from(stageStates).where(eq(stageStates.projectId, pid))
+	const map: Record<string, { status: string; phase: string | null }> = {}
+	for (const r of rows) map[r.stageId] = { status: r.status, phase: r.phase }
+	return map
+}
+
+// ── HTTP helpers ────────────────────────────────────────────────────────────
+
+const getCues = (pid: string) => api.handle(new Request(`http://localhost/api/projects/${pid}/cues`))
+const patchCue = (pid: string, cueId: string, body: unknown) =>
+	api.handle(
+		new Request(`http://localhost/api/projects/${pid}/cues/${cueId}`, {
+			method: 'PATCH',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify(body)
+		})
+	)
+const approveSubs = (pid: string) =>
+	api.handle(new Request(`http://localhost/api/projects/${pid}/gates/subs/approve`, { method: 'POST' }))
+
+// ── GET /api/projects/:id/cues ──────────────────────────────────────────────
+
+describe('GET /api/projects/:id/cues', () => {
+	test('project không tồn tại → 404', async () => {
+		expect((await getCues('99999999-9999-4999-8999-999999999999')).status).toBe(404)
+	})
+
+	test('chưa có subtitles.json → 404', async () => {
+		const [row] = await db
+			.insert(projects)
+			.values({ name: `${runPrefix}${crypto.randomUUID().slice(0, 8)}`, status: 'ready' })
+			.returning()
+		projectRowIds.push(row.id)
+		expect((await getCues(row.id)).status).toBe(404)
+	})
+
+	test('trả cue list + flags + cps + state gate (surface review)', async () => {
+		const pid = await projectWithSubs('awaiting-review')
+		const res = await getCues(pid)
+		expect(res.status).toBe(200)
+		const body = (await res.json()) as {
+			gate: string | null
+			cues: Array<{ id: string; segmentId: string; text: string; lines: string[]; start: number; end: number; cps: number; flags: string[] }>
+		}
+		expect(body.gate).toBe('awaiting-review')
+		expect(body.cues).toHaveLength(3)
+		expect(body.cues[0]).toMatchObject({ id: 'cue-001', segmentId: 'seg-001', text: CUE_001.text, cps: CUE_001.cps, flags: [] })
+	})
+})
+
+// ── PATCH /api/projects/:id/cues/:cueId ─────────────────────────────────────
+
+describe('PATCH /api/projects/:id/cues/:cueId — chỉ text', () => {
+	test('project không tồn tại → 404', async () => {
+		expect((await patchCue('99999999-9999-4999-8999-999999999999', 'cue-001', { text: 'x' })).status).toBe(404)
+	})
+
+	test('subtitles.json chưa có → 404; cueId lạ → 404', async () => {
+		const pid = await projectWithSubs('awaiting-review')
+		const dir = path.join(dirOf(pid))
+		await writeFile(path.join(dir, 'subtitles.json'), JSON.stringify({ segments: [], cues: [] }))
+		// artifact có nhưng cue lạ → 404
+		expect((await patchCue(pid, 'cue-999', { text: 'x' })).status).toBe(404)
+		// artifact không có → 404
+		const pid2 = await (async () => {
+			const [row] = await db
+				.insert(projects)
+				.values({ name: `${runPrefix}${crypto.randomUUID().slice(0, 8)}`, status: 'ready' })
+				.returning()
+			projectRowIds.push(row.id)
+			return row.id
+		})()
+		expect((await patchCue(pid2, 'cue-001', { text: 'x' })).status).toBe(404)
+	})
+
+	test('body sai: thiếu text / text rỗng / key lạ (merge/split/timing) → 400', async () => {
+		const pid = await projectWithSubs('awaiting-review')
+		expect((await patchCue(pid, 'cue-001', {})).status).toBe(400)
+		expect((await patchCue(pid, 'cue-001', { text: '   ' })).status).toBe(400)
+		expect((await patchCue(pid, 'cue-001', { text: 42 })).status).toBe(400)
+		expect((await patchCue(pid, 'cue-001', { text: 'x', start: 5 })).status).toBe(400) // sửa timing → 400
+		expect((await patchCue(pid, 'cue-001', { cues: [{}, {}] })).status).toBe(400) // split/merge → 400
+	})
+
+	test('sửa text → cue.text + lines/cps re-derive + textFinal segment cha re-ghép + vi.srt regenerate', async () => {
+		const pid = await projectWithSubs('awaiting-review')
+		const newText = 'Tiểu Mỹ một mình bước vào chốn giang hồ tăm tối đầy sóng gió' // 62 > 42 → 2 dòng
+		const res = await patchCue(pid, 'cue-001', { text: newText })
+		expect(res.status).toBe(200)
+		const body = (await res.json()) as {
+			cue: { id: string; text: string; lines: string[]; cps: number; flags: string[]; start: number; end: number }
+			textFinal: string
+		}
+		expect(body.cue.id).toBe('cue-001')
+		expect(body.cue.text).toBe(newText)
+		expect(body.cue.lines).toHaveLength(2) // re-split render-ready
+		for (const line of body.cue.lines) expect([...line].length).toBeLessThanOrEqual(42)
+		expect(body.cue.lines.join(' ')).toBe(newText)
+		// timing không đổi → cps recompute trên duration cũ
+		expect(body.cue.start).toBe(CUE_001.start)
+		expect(body.cue.end).toBe(CUE_001.end)
+		expect(body.cue.cps).toBeCloseTo([...newText].length / (CUE_001.end - CUE_001.start), 6)
+		// re-ghép textFinal segment cha TỪ cues sau sửa
+		expect(body.textFinal).toBe(`${newText} ${CUE_002.text}`)
+		// artifact bền: segment kia không đổi
+		const artifact = JSON.parse(await readFile(path.join(dirOf(pid), 'subtitles.json'), 'utf8')) as {
+			segments: Array<{ id: string; textFinal: string }>
+			cues: Array<{ id: string; text: string; flags: string[] }>
+		}
+		expect(artifact.segments[0].textFinal).toBe(`${newText} ${CUE_002.text}`)
+		expect(artifact.segments[1].textFinal).toBe(CUE_003.text)
+		// vi.srt regenerate chứa text mới (không còn stale)
+		const srt = await readFile(path.join(dirOf(pid), 'vi.srt'), 'utf8')
+		expect(srt).not.toContain('STALE')
+		// text mới 62 chars > 42 → 2 dòng trong srt
+		expect(srt).toContain('Tiểu Mỹ một mình bước vào chốn\r\ngiang hồ tăm tối đầy sóng gió')
+		expect(srt).toContain(CUE_002.text)
+	})
+
+	test('text dài tràn → cps > constraints → flag CPS_VIOLATION (flag khác giữ nguyên)', async () => {
+		const pid = await projectWithSubs('awaiting-review')
+		// pre-set flag khác trên cue-001 (giữ nguyên qua edit)
+		const subPath = path.join(dirOf(pid), 'subtitles.json')
+		const sub = JSON.parse(await readFile(subPath, 'utf8')) as { cues: Array<{ id: string; flags: string[] }> }
+		sub.cues[0].flags = ['OUTSIDE_DURATION']
+		await writeFile(subPath, JSON.stringify(sub))
+		// 200 ký tự / 3.64s → cps ~55 > 17
+		const longText = 'dài'.repeat(100)
+		const res = await patchCue(pid, 'cue-001', { text: longText })
+		expect(res.status).toBe(200)
+		const body = (await res.json()) as { cue: { flags: string[] } }
+		expect(body.cue.flags).toContain('CPS_VIOLATION')
+		expect(body.cue.flags).toContain('OUTSIDE_DURATION')
+	})
+
+	test('gate approved: PATCH vẫn cho sửa + evaluate lại → dub_plan/mux_sub key lệch → ready lại', async () => {
+		const pid = await projectWithSubs('approved')
+		// trước PATCH: fan-out đã evaluate với subtitles cũ → ready
+		expect((await readStates(pid)).dub_plan?.status).toBe('ready')
+		const res = await patchCue(pid, 'cue-003', { text: 'Bóng tối' })
+		expect(res.status).toBe(200)
+		const states = await readStates(pid)
+		// subtitles.json đổi → cache key dub_plan/mux_sub lệch → vẫn ready (đủ input,
+		// engine dispatch khi run active) — quan trọng: không kẹt done với key cũ
+		expect(states.dub_plan?.status).toBe('ready')
+		// textFinal segment 2 cập nhật
+		const artifact = JSON.parse(await readFile(path.join(dirOf(pid), 'subtitles.json'), 'utf8')) as {
+			segments: Array<{ id: string; textFinal: string }>
+		}
+		expect(artifact.segments[1].textFinal).toBe('Bóng tối')
+	})
+})
+
+// ── POST /api/projects/:id/gates/subs/approve ───────────────────────────────
+
+describe('POST /api/projects/:id/gates/subs/approve', () => {
+	test('project không tồn tại → 404', async () => {
+		expect((await approveSubs('99999999-9999-4999-8999-999999999999')).status).toBe(404)
+	})
+
+	test('gate chưa tới lượt (null) → 409; đã approved → 409', async () => {
+		const [row] = await db
+			.insert(projects)
+			.values({ name: `${runPrefix}${crypto.randomUUID().slice(0, 8)}`, status: 'ready' })
+			.returning()
+		projectRowIds.push(row.id)
+		await writeSubtitlesFixture(row.id)
+		expect((await approveSubs(row.id)).status).toBe(409) // gate null
+		const pid = await projectWithSubs('awaiting-review')
+		expect((await approveSubs(pid)).status).toBe(200)
+		// approved lần nữa → 409
+		expect((await approveSubs(pid)).status).toBe(409)
+	})
+
+	test('approve → regenerate vi.srt (gồm text user sửa) + gate approved + event + fan-out ready', async () => {
+		const pid = await projectWithSubs('awaiting-review')
+		// user sửa text trước khi approve
+		const newText = 'Tiểu Mỹ độc hành khắp chốn giang hồ'
+		expect((await patchCue(pid, 'cue-001', { text: newText })).status).toBe(200)
+
+		const events: BusEvent[] = []
+		subscribe(pid, undefined, (e) => events.push(e))
+
+		const res = await approveSubs(pid)
+		expect(res.status).toBe(200)
+		const body = (await res.json()) as { gate: string; cues: number }
+		expect(body.gate).toBe('approved')
+		expect(body.cues).toBe(3)
+
+		// vi.srt regenerated từ cues approved — gồm text user sửa
+		const srt = await readFile(path.join(dirOf(pid), 'vi.srt'), 'utf8')
+		expect(srt).toContain(newText)
+		expect(srt).toContain('2\r\n') // serialize đúng format
+		const expectedSrt = serializeViSrt([
+			{ start: CUE_001.start, end: CUE_001.end, lines: [newText] },
+			{ start: CUE_002.start, end: CUE_002.end, lines: [CUE_002.text] },
+			{ start: CUE_003.start, end: CUE_003.end, lines: [CUE_003.text] }
+		])
+		expect(srt).toBe(expectedSrt)
+
+		// gate event
+		expect(events.some((e) => e.type === 'gate' && e.payload.gateId === 'subs' && e.payload.state === 'approved')).toBe(true)
+
+		// gate DB
+		const [row] = await db.select({ subsGate: projects.subsGate }).from(projects).where(eq(projects.id, pid))
+		expect(row?.subsGate).toBe('approved')
+
+		// fan-out: mux_sub ∥ dub_plan ready (engine evaluate sau approve)
+		const states = await readStates(pid)
+		expect(states.mux_sub?.status).toBe('ready')
+		expect(states.dub_plan?.status).toBe('ready')
+		expect(states.mux_dub?.status).toBe('blocked') // dub_fit chưa done — HALT dataflow đúng
+	})
+
+	test('vi.srt sau approve là nguồn burn: re-approve sau build_subtitles re-run → awaiting lại', async () => {
+		// build_subtitles re-run → gate quay lại awaiting (gate plumbing engine §5)
+		const pid = await projectWithSubs('approved')
+		await db
+			.update(projects)
+			.set({ subsGate: 'awaiting-review' })
+			.where(eq(projects.id, pid))
+		const [row] = await db.select({ subsGate: projects.subsGate }).from(projects).where(eq(projects.id, pid))
+		expect(row?.subsGate).toBe('awaiting-review')
+		// approve lại được (không 409 'đã approved')
+		const res = await approveSubs(pid)
+		expect(res.status).toBe(200)
+	})
+})
+
+// ── Qua engine thật: build_subtitles done → subsGate awaiting-review ────────
+
+describe('build_subtitles qua engine — done → gate awaiting (plumbing §5)', () => {
+	test('runStage build_subtitles (mock LLM — fast-path đã bỏ, mọi segment qua polish) → done + subsGate awaiting-review + downstream blocked', async () => {
+		// provider mock vào app_config TRƯỚC projectWithSubs — translate-quality 05:
+		// MỌI segment = 1 LLM call polish → stage không thể chạy thiếu provider.
+		// Seed TRƯỚC để mọi cache key (extract_terms/translate/build_subtitles đều
+		// có phần LLM entry) tính nhất quán với global đã seed — seed sau làm key
+		// sibling lệch → cascade re-run executor thật. providerName để null →
+		// resolve theo llmProviders.defaultName.
+		const data = {
+			llmProviders: {
+				entries: [{ name: 'mock-llm', baseUrl, apiKey: 'k', model: 'mock-model', concurrency: 2 }],
+				defaultName: 'mock-llm'
+			}
+		}
+		seededAppConfigData = data
+		await db
+			.insert(appConfig)
+			.values({ id: 1, data, updatedAt: new Date() })
+			.onConflictDoUpdate({ target: appConfig.id, set: { data, updatedAt: new Date() } })
+		const pid = await projectWithSubs(null as unknown as 'awaiting-review')
+		reply = (user) =>
+			user.includes('小美来到江湖遇见段誉')
+				? { status: 200, body: chat(JSON.stringify({ textFinal: 'Tiểu Mỹ đến giang hồ gặp Đoạn Dự' })) }
+				: { status: 200, body: chat(JSON.stringify({ textFinal: 'Bóng đêm bao trùm' })) }
+		// xoá artifact build_subtitles để stage chạy thật (project mới: gate null —
+		// upstream done + artifacts đầy đủ, build_subtitles chưa)
+		const { rm: rmFn } = await import('node:fs/promises')
+		await rmFn(path.join(dirOf(pid), 'subtitles.json'), { force: true })
+		await rmFn(path.join(dirOf(pid), 'vi.srt'), { force: true })
+		await db
+			.update(stageStates)
+			.set({ status: 'ready', cacheKey: null })
+			.where(and(eq(stageStates.projectId, pid), eq(stageStates.stageId, 'build_subtitles')))
+
+		expect((await runStage(pid, 'build_subtitles')).ok).toBe(true)
+		await waitForIdle(pid)
+
+		const states = await readStates(pid)
+		expect(states.build_subtitles?.status).toBe('done')
+		const [proj] = await db.select({ subsGate: projects.subsGate }).from(projects).where(eq(projects.id, pid))
+		expect(proj?.subsGate).toBe('awaiting-review')
+		// gate chưa approved → fan-out blocked dù artifacts build_subtitles có
+		expect(states.mux_sub?.status).toBe('blocked')
+		expect(states.dub_plan?.status).toBe('blocked')
+		// artifact đúng shape (textFinal từ LLM polish — prompt mới có mandate +
+		// Policy + Theme, shape output không đổi)
+		const artifact = JSON.parse(await readFile(path.join(dirOf(pid), 'subtitles.json'), 'utf8')) as {
+			segments: Array<{ id: string; textFinal: string; timeBudget: number }>
+		}
+		expect(artifact.segments[0]).toMatchObject({ id: 'seg-001', textFinal: 'Tiểu Mỹ đến giang hồ gặp Đoạn Dự' })
+		// timeBudget từ word đầu .start → word cuối .end
+		expect(artifact.segments[0].timeBudget).toBeCloseTo(7.38, 6)
+	})
+})

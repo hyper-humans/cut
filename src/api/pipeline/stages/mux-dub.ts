@@ -1,0 +1,236 @@
+// Stage mux_dub (pipeline-step-spec §4.11 — ticket 08): 2 invocations ffmpeg.
+// measure — audio-only, chỉ đọc dub/vocal-fitted.wav: loudnorm I=-16 TP=-1.5
+// LRA=11 print_format=json ra null muxer → parse measured (I/TP/LRA/thresh/
+// offset); giá trị invalid (file câm — -inf) → cờ fallback 1-pass dynamic.
+// encode — 1 invocation: video theo combo outputs.subtitles (bật → `-c:v copy`
+// từ sub.mp4, burn đúng 1 lần trong mux_sub; tắt → tự burn muted.mp4 + vi.srt
+// bằng ĐÚNG encode params mux_sub); audio filter_complex: vocal aresample 48k
+// → loudnorm apply linear (measured) → volume=volumeVocal SAU loudnorm (đặt
+// trước thì bị loudnorm chỉnh lại thành vô nghĩa) → aresample 48k về lại (quirk
+// loudnorm output cố định 192 kHz); background aresample 48k → volume=
+// backgroundVolume (static, không ducking, không loudnorm); amix normalize=0 →
+// alimiter limit -1 dBFS level=disabled → AAC LC 192k 48k stereo +faststart.
+// KHÔNG dub/mix.wav; dub.mp4 luôn burn-in mọi combo. Fail measure ok + encode
+// fail → measured vào detail của errors/mux_dub.json. ffmpeg cwd = project dir
+// (filename vi.srt relative — xem mux-sub.ts header).
+import { rm } from 'node:fs/promises'
+
+import {
+	backgroundWavPath,
+	dubMp4Path,
+	dubVocalFittedPath,
+	mutedMp4Path,
+	readMetadata,
+	subMp4Path,
+	viSrtPath
+} from '../artifacts'
+import type { SubtitleStyle } from '../../config/global-config'
+import type { StageContext, StageExecutor } from '../engine'
+import { ensureExit, runFfmpeg, stageError, type SpawnOptions } from '../spawn'
+import { AUDIO_AAC_ARGS, buildSubtitlesVf, CONTAINER_MP4_ARGS, formatNum, VIDEO_BURN_ARGS } from './mux-sub'
+
+// ── Mix params hằng số (Phụ lục A — hardcode, không config) ──────────────────
+
+const LOUDNORM_I = -16 // LUFS (chuẩn online video)
+const LOUDNORM_TP = -1.5 // dBTP
+const LOUDNORM_LRA = 11
+// alimiter limit -1 dBFS → linear amplitude 10^(-1/20); level=disabled (tắt
+// auto-level gain) — limiter cuối chain, chặn peak cộng dồn
+const LIMITER_LINEAR = Math.pow(10, -1 / 20)
+
+// ── measure parse ────────────────────────────────────────────────────────────
+
+// Measured values giữ NGUYÊN chuỗi ffmpeg in ra (passthrough vào filter) —
+// tránh lệch float repr; validation qua Number().
+export interface LoudnormMeasured {
+	inputI: string
+	inputTp: string
+	inputLra: string
+	inputThresh: string
+	targetOffset: string
+}
+
+// Tách khối JSON loudnorm trong stderr (print_format=json in sau dòng
+// [Parsed_loudnorm_0 @ ...]), validate 5 giá trị finite. File câm → input_i/
+// input_tp = "-inf", target_offset = "inf" → Number NaN/Infinity → null (fallback).
+export function parseLoudnormMeasurements(stderr: string): LoudnormMeasured | null {
+	const match = stderr.match(/\{[^{}]*"input_i"[^{}]*\}/)
+	if (!match) return null
+	let raw: { input_i?: unknown; input_tp?: unknown; input_lra?: unknown; input_thresh?: unknown; target_offset?: unknown }
+	try {
+		raw = JSON.parse(match[0])
+	} catch {
+		return null
+	}
+	const finiteStr = (v: unknown): string | null =>
+		typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v)) ? v : null
+	const inputI = finiteStr(raw.input_i)
+	const inputTp = finiteStr(raw.input_tp)
+	const inputLra = finiteStr(raw.input_lra)
+	const inputThresh = finiteStr(raw.input_thresh)
+	const targetOffset = finiteStr(raw.target_offset)
+	if (inputI === null || inputTp === null || inputLra === null || inputThresh === null || targetOffset === null) {
+		return null
+	}
+	return { inputI, inputTp, inputLra, inputThresh, targetOffset }
+}
+
+// ── filter_complex builder — golden test chốt literal ────────────────────────
+// Input 1 = vocal-fitted.wav, input 2 = background.wav (đồ assembly của executor
+// qua buildMuxDubArgs). Vocal: aresample 48k (44.1k nguồn) → loudnorm → volume
+// → aresample 48k (loudnorm luôn xuất 192 kHz — hạ về 48k cho amix/encode).
+// Fallback: loudnorm 1-pass dynamic (không measured_*, không linear).
+
+export interface MixFilterInput {
+	measured: LoudnormMeasured | null // null → fallback dynamic
+	volumeVocal: number
+	backgroundVolume: number
+}
+
+export function buildMixFilterComplex(input: MixFilterInput): string {
+	const target = `loudnorm=I=${LOUDNORM_I}:TP=${LOUDNORM_TP}:LRA=${LOUDNORM_LRA}`
+	const m = input.measured
+	const vocalLoudnorm =
+		m === null
+			? target
+			: `${target}:measured_I=${m.inputI}:measured_TP=${m.inputTp}:measured_LRA=${m.inputLra}:measured_thresh=${m.inputThresh}:offset=${m.targetOffset}:linear=true`
+	const vocal = `[1:a]aresample=48000,${vocalLoudnorm},aresample=48000,volume=${formatNum(input.volumeVocal)}[voc]`
+	const background = `[2:a]aresample=48000,volume=${formatNum(input.backgroundVolume)}[bg]`
+	const mix = `[voc][bg]amix=inputs=2:normalize=0,alimiter=limit=${LIMITER_LINEAR}:level=disabled[aout]`
+	return `${vocal};${background};${mix}`
+}
+
+// ── Args builder — golden test chốt literal cả 2 combos ──────────────────────
+// srtName null = combo outputs.subtitles ON (video -c:v copy từ sub.mp4 — burn
+// đã nằm trong sub.mp4); non-null = combo OFF (tự burn muted.mp4 + vi.srt bằng
+// đúng VIDEO_BURN_ARGS của mux_sub).
+
+export interface MuxDubArgsInput {
+	videoSourcePath: string
+	vocalPath: string
+	backgroundPath: string
+	srtName: string | null
+	style: SubtitleStyle
+	mixFilter: string
+	outPath: string
+}
+
+export function buildMuxDubArgs(input: MuxDubArgsInput): string[] {
+	const burn = input.srtName !== null
+	return [
+		'-y',
+		'-i', input.videoSourcePath,
+		'-i', input.vocalPath,
+		'-i', input.backgroundPath,
+		'-map', '0:v:0',
+		'-map', '[aout]',
+		...(burn ? ['-vf', buildSubtitlesVf(input.srtName!, input.style), ...VIDEO_BURN_ARGS] : []),
+		'-filter_complex', input.mixFilter,
+		...(burn ? [] : ['-c:v', 'copy']),
+		...CONTAINER_MP4_ARGS,
+		...AUDIO_AAC_ARGS,
+		'-progress', 'pipe:1',
+		input.outPath
+	]
+}
+
+// ── Executor ─────────────────────────────────────────────────────────────────
+
+export const muxDubStage: StageExecutor = {
+	run: async (ctx: StageContext) => {
+		// ── Phase measure — audio-only, chỉ đọc dub/vocal-fitted.wav (§4.11) ────
+		await ctx.setPhase('measure')
+		const fittedPath = dubVocalFittedPath(ctx.projectId)
+		if (!(await Bun.file(fittedPath).exists())) {
+			throw stageError('measure', 'dub/vocal-fitted.wav không tìm thấy — dub_fit phải done trước', {
+				stageId: 'mux_dub',
+				missing: 'dub/vocal-fitted.wav'
+			})
+		}
+		const measureRes = await runFfmpeg(
+			[
+				'-y',
+				'-i', fittedPath,
+				'-af', `loudnorm=I=${LOUDNORM_I}:TP=${LOUDNORM_TP}:LRA=${LOUDNORM_LRA}:print_format=json`,
+				'-f', 'null', '-'
+			],
+			'measure',
+			'ffmpeg (mux_dub measure)',
+			{
+				onStderrLine: (line) => ctx.publishLog(line),
+				onSpawn: (pid) => void ctx.setPid(pid),
+				captureStderr: true // khối JSON print_format=json nằm giữa stderr — tail 20 dòng có thể cắt
+			}
+		)
+		await ctx.setPid(null)
+		ensureExit('measure', 'ffmpeg (mux_dub measure)', measureRes, { input: 'dub/vocal-fitted.wav' })
+
+		const measured = parseLoudnormMeasurements(measureRes.stderrFull ?? '')
+		const fallback = measured === null
+		if (fallback) ctx.publishLog('mux_dub: loudnorm measured invalid (file câm?) — fallback 1-pass dynamic')
+
+		// ── Phase encode — video nguồn theo combo + filter_complex audio ───────
+		await ctx.setPhase('encode')
+		const subtitlesOn = ctx.config.outputs.subtitles
+		const videoSourcePath = subtitlesOn ? subMp4Path(ctx.projectId) : mutedMp4Path(ctx.projectId)
+		const backgroundPath = backgroundWavPath(ctx.projectId)
+		const srtPath = viSrtPath(ctx.projectId)
+		const outPath = dubMp4Path(ctx.projectId)
+		for (const [label, p, required] of [
+			['video nguồn (sub.mp4/muted.mp4)', videoSourcePath, true],
+			['background.wav', backgroundPath, true],
+			['vi.srt', srtPath, !subtitlesOn] // combo OFF tự burn — cần vi.srt; combo ON burn đã trong sub.mp4
+		] as const) {
+			if (required && !(await Bun.file(p).exists())) {
+				throw stageError('encode', `${label} không tìm thấy trong project dir — stage trước phải done trước`, {
+					stageId: 'mux_dub',
+					missing: label,
+					outputsSubtitles: subtitlesOn
+				})
+			}
+		}
+
+		const mix = buildMixFilterComplex({
+			measured,
+			volumeVocal: ctx.config.volumeVocal,
+			backgroundVolume: ctx.config.backgroundVolume
+		})
+		const args = buildMuxDubArgs({
+			videoSourcePath,
+			vocalPath: fittedPath,
+			backgroundPath,
+			srtName: subtitlesOn ? null : 'vi.srt',
+			style: ctx.global.subtitles.style,
+			mixFilter: mix,
+			outPath
+		})
+		// metadata.json duration cho % progress — vắng/thiếu → 0 (chỉ emit 100 ở end)
+		const metadata = await readMetadata(ctx.projectId)
+		const duration = metadata && typeof metadata.duration === 'number' && metadata.duration > 0 ? metadata.duration : 0
+
+		const opts: SpawnOptions = {
+			cwd: ctx.projectDir,
+			onStderrLine: (line) => ctx.publishLog(line),
+			onSpawn: (pid) => void ctx.setPid(pid),
+			onProgress: (percent) => ctx.publishProgress(percent),
+			progressDurationSeconds: duration
+		}
+		try {
+			const res = await runFfmpeg(args, 'encode', 'ffmpeg (mux_dub encode)', opts)
+			await ctx.setPid(null)
+			// Fail measure ok + encode fail → measured values vào detail (§4.11)
+			ensureExit('encode', 'ffmpeg (mux_dub encode)', res, {
+				output: 'dub.mp4',
+				fallback,
+				measured,
+				volumeVocal: ctx.config.volumeVocal,
+				backgroundVolume: ctx.config.backgroundVolume
+			})
+		} catch (error) {
+			await ctx.setPid(null)
+			// Không artifact nửa vời (§2.1)
+			await rm(outPath, { force: true }).catch(() => {})
+			throw error
+		}
+	}
+}

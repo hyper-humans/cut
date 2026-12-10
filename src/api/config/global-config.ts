@@ -1,0 +1,575 @@
+// Config service của pipeline (spec effort §4 + pipeline-step-spec §3).
+// Defaults sống trong code — parse lúc read, thiếu key → default; KHÔNG
+// in-memory cache v1 (SELECT lúc stage start, snapshot per stage — nguyên tắc
+// 13 pipeline-step-spec). API keys plaintext v1 (tool cá nhân tailnet-only).
+import { eq } from 'drizzle-orm'
+import { t, type TSchema } from 'elysia'
+
+import { db } from '../../db'
+import { appConfig, type Project, type ProjectConfigData } from '../../db/schema'
+import { isPlainObject } from '../shared/json'
+
+// ── Types ───────────────────────────────────────────────────────────────────
+
+// Provider entry (GLOSSARY): 1 LLM provider trong Global config; 1 entry được
+// gắn default. Project chọn entry qua `providerName` lúc tạo.
+export interface ProviderEntry {
+	name: string
+	baseUrl: string
+	apiKey: string
+	model: string
+	concurrency: number
+}
+
+export interface SubtitleConstraint {
+	maxCharsPerLine: number
+	cps: number
+	minCueDuration: number
+	maxCueDuration: number
+	extensionMin: number
+	extensionMax: number
+}
+
+export interface SubtitleStyle {
+	fontName: string
+	fontSize: number
+	outline: number
+	blur: number
+	marginV: number
+	primaryColour: string
+	outlineColour: string
+}
+
+// Global config v1 — đủ 17 keys theo bảng pipeline-step-spec §3. Shape phẳng
+// theo section; `constraints`/`cpsTTS` là map theo ngôn ngữ (seed `vi`).
+export interface GlobalConfig {
+	demux: { maxDuration: number }
+	separate: { model: string; device: string }
+	transcribe: { model: string; apiKey: string; pollIntervalMs: number; timeoutMs: number }
+	llmProviders: { entries: ProviderEntry[]; defaultName: string | null }
+	extractTerms: { tokenBudget: number; charsPerToken: number }
+	subtitles: { constraints: Record<string, SubtitleConstraint>; style: SubtitleStyle }
+	dubPlan: { minUnitDur: number; maxMergeGap: number; cpsTTS: Record<string, number> }
+	dubFit: { absorbRatio: number; gapFloor: number; speedTolerance: number; maxSpeed: number }
+	tts: { defaultVoice: string }
+	mux: { volumeVocal: number; backgroundVolume: number }
+}
+
+// Project config đã resolve (GLOSSARY Project config): field nullable của row
+// được thay bằng default Global config. `provider` là entry đã tra theo
+// providerName (cache key LLM stages cần baseUrl + model).
+export interface ResolvedProjectConfig {
+	sourceLanguage: string
+	targetLanguage: string
+	providerName: string | null
+	provider: ProviderEntry | null
+	voice: string
+	stylePrompt: string | null
+	outputs: { subtitles: boolean; dub: boolean }
+	volumeVocal: number
+	backgroundVolume: number
+}
+
+// ── Defaults (canonical — bảng keys spec pipeline-step-spec §3) ─────────────
+
+export const DEFAULT_GLOBAL_CONFIG: GlobalConfig = {
+	demux: { maxDuration: 14400 }, // 4h
+	separate: { model: 'htdemucs', device: 'auto' }, // device auto: cuda→mps→cpu
+	transcribe: {
+		model: 'qwen-audio-3.1-asr-flash-filetrans',
+		apiKey: '', // bắt buộc nhập — '' = chưa set, transcribe sẽ fail khi chạy
+		pollIntervalMs: 3000,
+		timeoutMs: 7200000 // 2h
+	},
+	llmProviders: { entries: [], defaultName: null },
+	extractTerms: { tokenBudget: 8000, charsPerToken: 3.5 },
+	subtitles: {
+		constraints: {
+			vi: {
+				maxCharsPerLine: 42,
+				cps: 17,
+				minCueDuration: 0.625,
+				maxCueDuration: 7,
+				extensionMin: 0.5,
+				extensionMax: 2
+			}
+		},
+		style: {
+			fontName: '',
+			fontSize: 24,
+			outline: 1,
+			blur: 1,
+			marginV: 30,
+			primaryColour: '&H00FFFFFF',
+			outlineColour: '&H00000000'
+		}
+	},
+	dubPlan: { minUnitDur: 1.0, maxMergeGap: 0.8, cpsTTS: { vi: 13 } },
+	dubFit: { absorbRatio: 0.6, gapFloor: 1.2, speedTolerance: 0.2, maxSpeed: 1.4 },
+	tts: { defaultVoice: 'hub:doanhdoanh-vietnamese-vi-nmh19xx' },
+	mux: { volumeVocal: 1.0, backgroundVolume: 0.25 }
+}
+
+// Default source/target language (pipeline-step-spec §3: sourceLanguage (zh),
+// targetLanguage (vi)); outputs mặc định full pipeline (cả 2 checkbox bật).
+const DEFAULT_SOURCE_LANGUAGE = 'zh'
+const DEFAULT_TARGET_LANGUAGE = 'vi'
+
+// ── Deep merge (object merge từng nhánh; array/scalar/null thay thế) ────────
+
+export function deepMergeConfig<T>(base: T, patch: unknown): T {
+	if (patch === null || patch === undefined) return (patch === undefined ? base : (patch as T))
+	if (typeof base !== 'object' || base === null || Array.isArray(base)) return structuredClone(patch) as T
+	if (typeof patch !== 'object' || patch === null || Array.isArray(patch)) return structuredClone(patch) as T
+	const out: Record<string, unknown> = {}
+	for (const [key, value] of Object.entries(base as Record<string, unknown>)) out[key] = value
+	for (const [key, value] of Object.entries(patch as Record<string, unknown>)) {
+		out[key] = key in out ? deepMergeConfig(out[key], value) : structuredClone(value)
+	}
+	return out as T
+}
+
+// ── Read path — SELECT lúc gọi, không cache (spec §4) ───────────────────────
+
+export async function getGlobalConfig(): Promise<GlobalConfig> {
+	const [row] = await db.select().from(appConfig).where(eq(appConfig.id, 1))
+	if (!row) return structuredClone(DEFAULT_GLOBAL_CONFIG)
+	return deepMergeConfig(DEFAULT_GLOBAL_CONFIG, row.data)
+}
+
+// Partial deep-merge vào data hiện có → upsert singleton → trả full merged.
+// Validate TypeBox ở route trước khi gọi (service là lớp storage/merge).
+export async function saveGlobalConfig(patch: Record<string, unknown>): Promise<GlobalConfig> {
+	const [row] = await db.select().from(appConfig).where(eq(appConfig.id, 1))
+	const merged = deepMergeConfig(row?.data ?? {}, patch)
+	await db
+		.insert(appConfig)
+		.values({ id: 1, data: merged, updatedAt: new Date() })
+		.onConflictDoUpdate({ target: appConfig.id, set: { data: merged, updatedAt: new Date() } })
+	return getGlobalConfig()
+}
+
+// ── Lookup theo ngôn ngữ — fallback `vi` (spec §4) ──────────────────────────
+
+export function subtitleConstraintsFor(global: GlobalConfig, lang: string): SubtitleConstraint {
+	return global.subtitles.constraints[lang] ?? global.subtitles.constraints.vi
+}
+
+export function cpsTTSFor(global: GlobalConfig, lang: string): number {
+	return global.dubPlan.cpsTTS[lang] ?? global.dubPlan.cpsTTS.vi
+}
+
+// ── Project config resolve (field nullable → default global, GLOSSARY) ──────
+
+// Provider entry theo providerName — STRICT: project chọn entry → entry PHẢI
+// tồn tại; tên lạ = lỗi cấu hình tường minh → throw (không fallback im lặng
+// sang default entry — cache key LLM đổi không tín hiệu). providerName null/
+// undefined → default entry; không có default → null (LLM stage fail lúc gọi
+// với thông báo rõ ràng — trách nhiệm executor surface).
+export function resolveProvider(global: GlobalConfig, providerName: string | null | undefined): ProviderEntry | null {
+	const entries = global.llmProviders.entries
+	if (providerName !== null && providerName !== undefined && providerName.length > 0) {
+		const named = entries.find((e) => e.name === providerName)
+		if (!named) {
+			throw new Error(
+				`providerName "${providerName}" không tồn tại trong llmProviders.entries — thêm entry vào Global config hoặc chọn lại providerName của project`
+			)
+		}
+		return named
+	}
+	const fallback = global.llmProviders.defaultName
+		? entries.find((e) => e.name === global.llmProviders.defaultName)
+		: undefined
+	return fallback ?? null
+}
+
+// Nhánh lenient (evaluate pass — engine): tên lạ → provider null (KHÔNG
+// fallback default — không dịch bằng provider khác), evaluate cả đồ thị không
+// văng; stage LLM vẫn dispatch → executeStage resolve STRICT (throw) → stage
+// failed + error file đúng cách.
+function providerEntryOrNull(global: GlobalConfig, providerName: string | null | undefined): ProviderEntry | null {
+	if (providerName !== null && providerName !== undefined && providerName.length > 0) {
+		if (!global.llmProviders.entries.some((e) => e.name === providerName)) return null
+	}
+	return resolveProvider(global, providerName)
+}
+
+export interface ResolveProjectConfigOptions {
+	// providerName lạ → provider null thay vì throw (engine evaluate pass — xem
+	// providerEntryOrNull). Mặc định strict: throw.
+	lenientProvider?: boolean
+}
+
+// Sync theo global truyền vào — caller fetch global 1 lần (không double-read;
+// global đổi giữa chừng là việc của lần evaluate/call kế).
+export function resolveProjectConfig(
+	global: GlobalConfig,
+	row: Pick<Project, 'config'>,
+	opts: ResolveProjectConfigOptions = {}
+): ResolvedProjectConfig {
+	const cfg: ProjectConfigData = row.config ?? {}
+	return {
+		sourceLanguage: cfg.sourceLanguage ?? DEFAULT_SOURCE_LANGUAGE,
+		targetLanguage: cfg.targetLanguage ?? DEFAULT_TARGET_LANGUAGE,
+		providerName: cfg.providerName ?? global.llmProviders.defaultName,
+		provider: opts.lenientProvider ? providerEntryOrNull(global, cfg.providerName) : resolveProvider(global, cfg.providerName),
+		voice: cfg.voice ?? global.tts.defaultVoice,
+		stylePrompt: cfg.stylePrompt ?? null,
+		outputs: {
+			subtitles: cfg.outputs?.subtitles ?? true,
+			dub: cfg.outputs?.dub ?? true
+		},
+		volumeVocal: cfg.volumeVocal ?? global.mux.volumeVocal,
+		backgroundVolume: cfg.backgroundVolume ?? global.mux.backgroundVolume
+	}
+}
+
+// ── TypeBox schemas cho config API (spec §9) ────────────────────────────────
+// Elysia 1.4 tự strip key lạ trong body (đã verify — additionalProperties không
+// error) nên "key lạ → 400" của PATCH project config được route tự check keys.
+
+const constraintSchema = t.Object({
+	maxCharsPerLine: t.Optional(t.Number({ minimum: 1 })),
+	cps: t.Optional(t.Number({ minimum: 1 })),
+	minCueDuration: t.Optional(t.Number({ minimum: 0 })),
+	maxCueDuration: t.Optional(t.Number({ minimum: 0 })),
+	extensionMin: t.Optional(t.Number({ minimum: 0 })),
+	extensionMax: t.Optional(t.Number({ minimum: 0 }))
+})
+
+const styleSchema = t.Object({
+	fontName: t.Optional(t.String()),
+	fontSize: t.Optional(t.Number({ minimum: 1 })),
+	outline: t.Optional(t.Number({ minimum: 0 })),
+	blur: t.Optional(t.Number({ minimum: 0 })),
+	marginV: t.Optional(t.Number({ minimum: 0 })),
+	primaryColour: t.Optional(t.String()),
+	outlineColour: t.Optional(t.String())
+})
+
+export const providerEntrySchema = t.Object({
+	name: t.String({ minLength: 1 }),
+	baseUrl: t.String({ minLength: 1 }),
+	apiKey: t.String(),
+	model: t.String({ minLength: 1 }),
+	concurrency: t.Integer({ minimum: 1 })
+})
+
+// PUT /api/config — partial object, mọi section + key đều optional (deep-merge)
+export const globalConfigPutSchema = t.Object(
+	{
+		demux: t.Optional(t.Object({ maxDuration: t.Optional(t.Number({ minimum: 1 })) })),
+		separate: t.Optional(
+			t.Object({
+				model: t.Optional(t.String({ minLength: 1 })),
+				device: t.Optional(t.String({ minLength: 1 }))
+			})
+		),
+		transcribe: t.Optional(
+			t.Object({
+				model: t.Optional(t.String({ minLength: 1 })),
+				apiKey: t.Optional(t.String()),
+				pollIntervalMs: t.Optional(t.Integer({ minimum: 100 })),
+				timeoutMs: t.Optional(t.Integer({ minimum: 1000 }))
+			})
+		),
+		llmProviders: t.Optional(
+			t.Object({
+				entries: t.Optional(t.Array(providerEntrySchema)),
+				defaultName: t.Optional(t.Union([t.String(), t.Null()]))
+			})
+		),
+		extractTerms: t.Optional(
+			t.Object({
+				tokenBudget: t.Optional(t.Integer({ minimum: 1 })),
+				charsPerToken: t.Optional(t.Number({ minimum: 0.1 }))
+			})
+		),
+		subtitles: t.Optional(
+			t.Object({
+				constraints: t.Optional(t.Record(t.String(), constraintSchema)),
+				style: t.Optional(styleSchema)
+			})
+		),
+		dubPlan: t.Optional(
+			t.Object({
+				minUnitDur: t.Optional(t.Number({ minimum: 0.1 })),
+				maxMergeGap: t.Optional(t.Number({ minimum: 0 })),
+				cpsTTS: t.Optional(t.Record(t.String(), t.Number({ minimum: 1 })))
+			})
+		),
+		dubFit: t.Optional(
+			t.Object({
+				absorbRatio: t.Optional(t.Number({ minimum: 0, maximum: 1 })),
+				gapFloor: t.Optional(t.Number({ minimum: 0 })),
+				speedTolerance: t.Optional(t.Number({ minimum: 0 })),
+				maxSpeed: t.Optional(t.Number({ minimum: 1 }))
+			})
+		),
+		tts: t.Optional(t.Object({ defaultVoice: t.Optional(t.String({ minLength: 1 })) })),
+		mux: t.Optional(
+			t.Object({
+				volumeVocal: t.Optional(t.Number({ minimum: 0 })),
+				backgroundVolume: t.Optional(t.Number({ minimum: 0 }))
+			})
+		)
+	},
+	{ additionalProperties: false }
+)
+
+// PATCH /api/projects/:id/config — chỉ fields định sẵn (pipeline-step-spec §3),
+// key lạ → 400 (route tự check keys vì Elysia strip im lặng)
+export const projectConfigPatchSchema = t.Object(
+	{
+		sourceLanguage: t.Optional(t.String({ minLength: 1 })),
+		targetLanguage: t.Optional(t.String({ minLength: 1 })),
+		providerName: t.Optional(t.Union([t.String({ minLength: 1 }), t.Null()])),
+		voice: t.Optional(t.Union([t.String({ minLength: 1 }), t.Null()])),
+		stylePrompt: t.Optional(t.Union([t.String(), t.Null()])),
+		outputs: t.Optional(
+			t.Object({
+				subtitles: t.Optional(t.Boolean()),
+				dub: t.Optional(t.Boolean())
+			})
+		),
+		volumeVocal: t.Optional(t.Union([t.Number({ minimum: 0 }), t.Null()])),
+		backgroundVolume: t.Optional(t.Union([t.Number({ minimum: 0 }), t.Null()]))
+	},
+	{ additionalProperties: false }
+)
+
+// Keys hợp lệ của PATCH project config (check thủ công — xem note schemas trên).
+// Dùng Set<string> để check 1 cấp; `outputs` check con riêng.
+export const PROJECT_CONFIG_PATCH_KEYS: ReadonlySet<string> = new Set(
+	Object.keys((projectConfigPatchSchema as unknown as { properties: Record<string, TSchema> }).properties)
+)
+
+// ── Validate thủ công (routes dùng — lý do xem project-config.ts cạnh file
+// này: Elysia 1.4 Clean/lenient trước handler nên schema pipeline không thể 400
+// chính xác) ───
+
+type ValidateResult<T> = { ok: true; value: T } | { ok: false; error: string }
+
+function fail(key: string, expectation: string): { ok: false; error: string } {
+	return { ok: false, error: `${key} ${expectation}` }
+}
+
+function checkNumber(key: string, v: unknown, min: number, max = Number.POSITIVE_INFINITY): string | null {
+	if (typeof v !== 'number' || !Number.isFinite(v) || v < min || v > max) {
+		return `${key} phải là số trong khoảng [${min}, ${max === Number.POSITIVE_INFINITY ? '∞' : max}]`
+	}
+	return null
+}
+
+function checkInteger(key: string, v: unknown, min: number): string | null {
+	if (typeof v !== 'number' || !Number.isInteger(v) || v < min) return `${key} phải là integer ≥ ${min}`
+	return null
+}
+
+function checkString(key: string, v: unknown, min = 1): string | null {
+	if (typeof v !== 'string' || v.length < min) return `${key} phải là string dài ≥ ${min}`
+	return null
+}
+
+// Validate partial global config (PUT /api/config) — đúng shape
+// globalConfigPutSchema; key lạ ở mọi cấp → error; sai kiểu → error.
+export function validateGlobalConfigPatch(raw: unknown): ValidateResult<Record<string, unknown>> {
+	if (!isPlainObject(raw)) return { ok: false, error: 'body phải là JSON object' }
+	const out: Record<string, unknown> = {}
+
+	for (const [key, v] of Object.entries(raw)) {
+		if (!isPlainObject(v)) return fail(key, 'phải là object')
+		switch (key) {
+			case 'demux': {
+				const o: Record<string, unknown> = {}
+				for (const [k2, v2] of Object.entries(v)) {
+					if (k2 !== 'maxDuration') return fail(`demux.${k2}`, 'là key lạ')
+					const e = checkNumber(`demux.maxDuration`, v2, 1)
+					if (e) return { ok: false, error: e }
+					o[k2] = v2
+				}
+				out.demux = o
+				break
+			}
+			case 'separate': {
+				const o: Record<string, unknown> = {}
+				for (const [k2, v2] of Object.entries(v)) {
+					if (k2 !== 'model' && k2 !== 'device') return fail(`separate.${k2}`, 'là key lạ')
+					const e = checkString(`separate.${k2}`, v2)
+					if (e) return { ok: false, error: e }
+					o[k2] = v2
+				}
+				out.separate = o
+				break
+			}
+			case 'transcribe': {
+				const o: Record<string, unknown> = {}
+				for (const [k2, v2] of Object.entries(v)) {
+					let e: string | null = null
+					if (k2 === 'model') e = checkString('transcribe.model', v2)
+					else if (k2 === 'apiKey') e = checkString('transcribe.apiKey', v2, 0)
+					else if (k2 === 'pollIntervalMs') e = checkInteger('transcribe.pollIntervalMs', v2, 100)
+					else if (k2 === 'timeoutMs') e = checkInteger('transcribe.timeoutMs', v2, 1000)
+					else return fail(`transcribe.${k2}`, 'là key lạ')
+					if (e) return { ok: false, error: e }
+					o[k2] = v2
+				}
+				out.transcribe = o
+				break
+			}
+			case 'llmProviders': {
+				const o: Record<string, unknown> = {}
+				for (const [k2, v2] of Object.entries(v)) {
+					if (k2 === 'entries') {
+						if (!Array.isArray(v2)) return fail('llmProviders.entries', 'phải là array')
+						const entries: unknown[] = []
+						for (const entry of v2) {
+							if (!isPlainObject(entry)) return fail('llmProviders.entries[i]', 'phải là object')
+							const e =
+								checkString('llmProviders.entry.name', entry.name) ??
+								checkString('llmProviders.entry.baseUrl', entry.baseUrl) ??
+								checkString('llmProviders.entry.apiKey', entry.apiKey, 0) ??
+								checkString('llmProviders.entry.model', entry.model) ??
+								checkInteger('llmProviders.entry.concurrency', entry.concurrency, 1)
+							if (e) return { ok: false, error: e }
+							entries.push(entry)
+						}
+						o.entries = entries
+					} else if (k2 === 'defaultName') {
+						if (v2 !== null && (typeof v2 !== 'string' || v2.length === 0)) {
+							return fail('llmProviders.defaultName', 'phải là string không rỗng hoặc null')
+						}
+						o.defaultName = v2
+					} else return fail(`llmProviders.${k2}`, 'là key lạ')
+				}
+				out.llmProviders = o
+				break
+			}
+			case 'extractTerms': {
+				const o: Record<string, unknown> = {}
+				for (const [k2, v2] of Object.entries(v)) {
+					let e: string | null = null
+					if (k2 === 'tokenBudget') e = checkInteger('extractTerms.tokenBudget', v2, 1)
+					else if (k2 === 'charsPerToken') e = checkNumber('extractTerms.charsPerToken', v2, 0.1)
+					else return fail(`extractTerms.${k2}`, 'là key lạ')
+					if (e) return { ok: false, error: e }
+					o[k2] = v2
+				}
+				out.extractTerms = o
+				break
+			}
+			case 'subtitles': {
+				const o: Record<string, unknown> = {}
+				for (const [k2, v2] of Object.entries(v)) {
+					if (k2 === 'constraints') {
+						if (!isPlainObject(v2)) return fail('subtitles.constraints', 'phải là object (map theo lang)')
+						const constraints: Record<string, unknown> = {}
+						for (const [lang, c] of Object.entries(v2)) {
+							if (!isPlainObject(c)) return fail(`subtitles.constraints.${lang}`, 'phải là object')
+							const merged: Record<string, unknown> = {}
+							const numberKeys = [
+								'maxCharsPerLine',
+								'cps',
+								'minCueDuration',
+								'maxCueDuration',
+								'extensionMin',
+								'extensionMax'
+							] as const
+							for (const [ck, cv] of Object.entries(c)) {
+								if (!(numberKeys as readonly string[]).includes(ck)) return fail(`subtitles.constraints.${lang}.${ck}`, 'là key lạ')
+								const e = checkNumber(`subtitles.constraints.${lang}.${ck}`, cv, 0)
+								if (e) return { ok: false, error: e }
+								merged[ck] = cv
+							}
+							constraints[lang] = merged
+						}
+						o.constraints = constraints
+					} else if (k2 === 'style') {
+						if (!isPlainObject(v2)) return fail('subtitles.style', 'phải là object')
+						const merged: Record<string, unknown> = {}
+						for (const [sk, sv] of Object.entries(v2)) {
+							if (sk === 'fontName' || sk === 'primaryColour' || sk === 'outlineColour') {
+								const e = checkString(`subtitles.style.${sk}`, sv, 0)
+								if (e) return { ok: false, error: e }
+							} else if (sk === 'fontSize' || sk === 'outline' || sk === 'blur' || sk === 'marginV') {
+								const min = sk === 'fontSize' ? 1 : 0
+								const e = checkNumber(`subtitles.style.${sk}`, sv, min)
+								if (e) return { ok: false, error: e }
+							} else return fail(`subtitles.style.${sk}`, 'là key lạ')
+							merged[sk] = sv
+						}
+						o.style = merged
+					} else return fail(`subtitles.${k2}`, 'là key lạ')
+				}
+				out.subtitles = o
+				break
+			}
+			case 'dubPlan': {
+				const o: Record<string, unknown> = {}
+				for (const [k2, v2] of Object.entries(v)) {
+					let e: string | null = null
+					if (k2 === 'minUnitDur') e = checkNumber('dubPlan.minUnitDur', v2, 0.1)
+					else if (k2 === 'maxMergeGap') e = checkNumber('dubPlan.maxMergeGap', v2, 0)
+					else if (k2 === 'cpsTTS') {
+						if (!isPlainObject(v2)) return fail('dubPlan.cpsTTS', 'phải là object (map theo lang)')
+						const map: Record<string, unknown> = {}
+						for (const [lang, value] of Object.entries(v2)) {
+							const le = checkNumber(`dubPlan.cpsTTS.${lang}`, value, 1)
+							if (le) return { ok: false, error: le }
+							map[lang] = value
+						}
+						o.cpsTTS = map
+						continue
+					} else return fail(`dubPlan.${k2}`, 'là key lạ')
+					if (e) return { ok: false, error: e }
+					o[k2] = v2
+				}
+				out.dubPlan = o
+				break
+			}
+			case 'dubFit': {
+				const o: Record<string, unknown> = {}
+				const ranges: Record<string, [number, number]> = {
+					absorbRatio: [0, 1],
+					gapFloor: [0, Number.POSITIVE_INFINITY],
+					speedTolerance: [0, Number.POSITIVE_INFINITY],
+					maxSpeed: [1, Number.POSITIVE_INFINITY]
+				}
+				for (const [k2, v2] of Object.entries(v)) {
+					const range = ranges[k2]
+					if (!range) return fail(`dubFit.${k2}`, 'là key lạ')
+					const e = checkNumber(`dubFit.${k2}`, v2, range[0], range[1])
+					if (e) return { ok: false, error: e }
+					o[k2] = v2
+				}
+				out.dubFit = o
+				break
+			}
+			case 'tts': {
+				const o: Record<string, unknown> = {}
+				for (const [k2, v2] of Object.entries(v)) {
+					if (k2 !== 'defaultVoice') return fail(`tts.${k2}`, 'là key lạ')
+					const e = checkString('tts.defaultVoice', v2)
+					if (e) return { ok: false, error: e }
+					o[k2] = v2
+				}
+				out.tts = o
+				break
+			}
+			case 'mux': {
+				const o: Record<string, unknown> = {}
+				for (const [k2, v2] of Object.entries(v)) {
+					if (k2 !== 'volumeVocal' && k2 !== 'backgroundVolume') return fail(`mux.${k2}`, 'là key lạ')
+					const e = checkNumber(`mux.${k2}`, v2, 0)
+					if (e) return { ok: false, error: e }
+					o[k2] = v2
+				}
+				out.mux = o
+				break
+			}
+			default:
+				return fail(key, 'là key lạ (section không tồn tại)')
+		}
+	}
+	return { ok: true, value: out }
+}

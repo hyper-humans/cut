@@ -1,0 +1,217 @@
+// TS types canonical của pipeline backend (spec effort §2 — types.ts).
+// Shapes artifact chốt cứng theo pipeline-step-spec §4, không dùng type của
+// provider nào (phòng đổi provider). Ticket 02: metadata (demux); tickets
+// 03/04/05: transcript + terms + translation; các artifact khác (subtitles,
+// dub…) thêm bởi ticket của nó.
+import type { GateState } from '../../db/schema'
+
+// metadata.json — demux (pipeline-step-spec §4.1, shape chốt cứng)
+export interface MetadataInput {
+	filename: string
+	sizeBytes: number
+	container: string
+}
+
+export interface MetadataVideo {
+	codec: string
+	width: number
+	height: number
+	fps: number
+	pixFmt: string
+}
+
+export interface MetadataAudio {
+	codec: string
+	sampleRate: number
+	channels: number
+	// Thứ tự audio stream trong container (0:a:<streamIndex> — chọn 0:a:0
+	// deterministic, mux tham chiếu khi cần)
+	streamIndex: number
+}
+
+export interface MetadataFile {
+	input: MetadataInput
+	duration: number
+	video: MetadataVideo
+	audio: MetadataAudio
+}
+
+// ── terms (spec §4.4 — extract_terms + termbase gate §5.1) ──────────────────
+
+// 1 entry đề xuất (candidates) hoặc approved (terms.json) — cùng shape
+export interface TermEntry {
+	word: string // từ nguyên bản (đặc danh/thuật ngữ) — so khớp exact substring khi translate
+	vi: string // cách dịch tiếng Việt đề xuất/approved
+}
+
+// terms-candidates.json — output extract_terms; entries: [] là done hợp lệ
+// (ngoại lệ duy nhất của rule non-empty — spec §2.3)
+export interface TermsCandidates {
+	entries: TermEntry[]
+}
+
+// terms.json — termbase đóng băng sau gate: approve lần đầu → version 1; mọi
+// edit sau approval → version++ một bước (spec §5.1)
+export interface TermsFile {
+	version: number
+	entries: TermEntry[]
+}
+
+// theme.json — Theme (GLOSSARY): tóm tắt 2 câu nội dung/thể loại video, output
+// extract_terms song song với candidates (spec §4.4 revise). Shape cố tình
+// minimal + hashable — cache key translate/build_subtitles hash nguyên file.
+// text rỗng vi phạm rule non-empty output (§2.3).
+export interface ThemeFile {
+	text: string
+}
+
+// ── transcript (spec §4.3 — input của extract_terms/translate) ──────────────
+
+export interface TranscriptWord {
+	text: string
+	start: number
+	end: number
+	punctuation?: string
+	confidence?: number | null
+}
+
+export interface TranscriptSegment {
+	id: string // 'seg-001'
+	start: number
+	end: number
+	text: string
+	speakerId: string | null // reserved — diarization sau
+	words: TranscriptWord[]
+}
+
+// transcript.json — output transcribe (ticket 03 normalize)
+export interface Transcript {
+	language: string
+	duration: number
+	segments: TranscriptSegment[]
+}
+
+// ── translation (spec §4.5 — translate) ─────────────────────────────────────
+
+// 1 segment đã dịch — KHÔNG timing: mọi consumer (build_subtitles, dub) tra
+// transcript qua segmentId (nguyên tắc 10 pipeline-step-spec)
+export interface TranslationSegment {
+	segmentId: string // tham chiếu TranscriptSegment.id
+	textLiteral: string // bản dịch trung thực — textFinal là việc của build_subtitles
+}
+
+// translation.json — output translate
+export interface TranslationFile {
+	segments: TranslationSegment[]
+}
+
+// ── subtitles (spec §4.6 — build_subtitles + subs gate §5.2) ────────────────
+
+// Flags cue — enum chốt cứng (UPPER_CASE), chỉ anomaly không tự sửa (§2.3 mềm:
+// FLAG trong subtitles.json, không halt). Vi phạm do clamp timing không flag.
+export type CueFlag = 'CPS_VIOLATION' | 'OVERLAPS_NEXT_CUE' | 'ORDER_REVERSED' | 'OUTSIDE_DURATION'
+
+export const CUE_FLAGS: readonly CueFlag[] = [
+	'CPS_VIOLATION',
+	'OVERLAPS_NEXT_CUE',
+	'ORDER_REVERSED',
+	'OUTSIDE_DURATION'
+]
+
+// 1 segment đã build — textFinal là lớp text hiển thị/đọc (GLOSSARY TextFinal);
+// timeBudget = speech window từ word timestamps (giây)
+export interface SubtitleSegment {
+	id: string // 'seg-001' — tham chiếu TranscriptSegment.id
+	textFinal: string
+	timeBudget: number
+}
+
+// 1 cue hiển thị — mang segmentId về segment cha (GLOSSARY Cue). lines là
+// render-ready (burn-in + srt dùng thẳng); cps informational cho subs gate UI.
+export interface SubtitleCue {
+	id: string // 'cue-001' — dub_plan tham chiếu qua cueIds
+	segmentId: string
+	text: string // canonical — subs gate edit + re-ghép textFinal
+	lines: string[] // ≤ 2 dòng (maxLines 2 cứng)
+	start: number // seconds
+	end: number // seconds
+	cps: number
+	flags: CueFlag[]
+}
+
+// subtitles.json — output build_subtitles (ticket 06); hand-edit subs gate
+// sống trong đây; build_subtitles re-run ghi đè (quy tắc spec §5.2)
+export interface SubtitlesFile {
+	segments: SubtitleSegment[]
+	cues: SubtitleCue[]
+}
+
+// ── dub chain (pipeline-step-spec §4.8–4.10 — ticket 07) ────────────────────
+
+// Flags dub_plan — mềm (§2.3: FLAG không halt); estDur chỉ để flag, v1 không
+// trim/split unit. FOREIGN_CHARS = ký tự ngoài Latin mở rộng (zh-leak).
+export type DubPlanFlag = 'EST_OVER' | 'FOREIGN_CHARS'
+
+export interface DubWindow {
+	start: number // seconds — speech window (word đầu .start)
+	end: number // seconds — speech window (word cuối .end)
+}
+
+// 1 Dub unit — đơn vị TTS đọc (GLOSSARY Dub unit): 1 Segment làm cơ sở, gộp
+// unit quá ngắn với neighbor (merge forward-only). ≠ Cue — đọc nguyên câu vắt
+// qua nhiều cue (cueIds giữ provenance).
+export interface DubUnit {
+	unitId: string // 'u-001'
+	segmentIds: string[]
+	text: string // textFinal canonical NFC của segment(s)
+	window: DubWindow
+	cueIds: string[]
+	estDur: number // chars / dubPlan.cpsTTS — chỉ để flag EST_OVER
+	flags: DubPlanFlag[]
+}
+
+// dub/plan.json — output dub_plan (shape chốt cứng §4.8); done ⟺ tồn tại
+export interface DubPlan {
+	units: DubUnit[]
+}
+
+// Flags dub_fit — mềm (không halt; HALT chỉ khi ffmpeg fail sinh file)
+export type DubFitFlag = 'ABSORBED' | 'TRUNCATED' | 'OVER_WINDOW'
+
+// 1 dòng fit-report: quyết fit per unit; fittedDur đo từ wav thật
+export interface DubFitReportEntry {
+	unitId: string
+	realDur: number
+	fittedDur: number // đo từ wav thật (sau speed/truncate)
+	absorbedMs: number
+	speed: number
+	truncated: boolean
+	flags: DubFitFlag[]
+}
+
+// dub/fit-report.json (shape chốt cứng §4.10); vocal-fitted.wav + report đủ 2 → done
+export interface DubFitReport {
+	units: DubFitReportEntry[]
+}
+
+// 1 dòng manifest dub_tts — realDur đo từ wav thật (decode WAV header)
+export interface DubTtsManifestEntry {
+	unitId: string
+	file: string // 'u-001-a1b2c3d4.wav' (tên trong dub/tts/)
+	realDur: number
+	voice: string // voice id (project config voice — model id)
+	model: string // model path resolved (PiperNativeTTS.getModelPath())
+}
+
+// dub/tts/manifest.json — done ⟺ liệt kê đủ mọi unit trong plan (§4.9)
+export interface DubTtsManifest {
+	units: DubTtsManifestEntry[]
+}
+
+// ── Gate types — 1 nguồn cho graph.ts + events.ts + engine ──────────────────
+
+// Gate id trên đồ thị (GLOSSARY Gate) — khai báo duy nhất ở đây
+export type GateId = 'termbase' | 'subs'
+
+export type { GateState }
+

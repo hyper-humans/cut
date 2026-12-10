@@ -1,0 +1,99 @@
+# Hypers Video
+
+Web app cá nhân để quản lý và xem video do người dùng tự upload qua server tự host.
+
+## Language
+
+**Project**:
+Một dự án xử lý video do người dùng tạo bằng cách upload một video làm input. Mỗi Project có folder riêng trên disk (**project dir**) chứa video input và các file kết quả xử lý về sau. Project là đơn vị trung tâm của luồng làm việc chính của app.
+_Avoid_: workspace (khi nói folder riêng của project — gọi là "project dir"; không có khái niệm nào tên workspace)
+
+**File**:
+Một video (hoặc file thường) do người dùng upload qua module files — thư viện file chung để xem lại. File **độc lập với Project**: video input của một Project không phải là File — File sống trong thư viện chung, Project sống trong project dir riêng; hai kho tách biệt, mỗi bên có storage layout riêng.
+_Avoid_: Asset, media, upload (khi nói về thực thể đã lưu trữ — "upload" chỉ dùng cho hành động)
+
+**Thumbnail**:
+Ảnh xem trước của File hoặc Project. Thumbnail của File luôn tự sinh từ nội dung File đó lúc upload (không phải ảnh người dùng tải lên riêng); File không sinh được thumbnail thì không có — không thay bằng ảnh khác. Thumbnail của Project có thể do người dùng cung cấp lúc tạo; không cung cấp thì tự sinh từ video input; cả hai không có thì Project không có thumbnail — không thay bằng ảnh khác.
+_Avoid_: cover, poster (khi nói ảnh xem trước tự sinh lúc upload)
+
+### Pipeline (translation + dubbing)
+
+**Stage**:
+Một bước biến đổi trong pipeline: đọc **Artifact** đầu vào, sinh artifact đầu ra. Đủ input artifact là chạy được, không đợi stage khác. Stage không biến đổi gì thì không phải stage — serialization/export không tạo stage.
+_Avoid_: step, node (khi nói bước biến đổi)
+
+**Artifact**:
+File kết quả bất biến giữa các **Stage**, sống trong project dir. Cache artifact là điều kiện cho **Re-entry**.
+
+**Segment**:
+Câu trọn vẹn cắt từ transcript — đơn vị cho Translate và cho TTS đọc (**Dub unit**). 1 Segment → 1..n **Cue**.
+_Avoid_: sentence (khi nói đơn vị đã chuẩn hóa), câu ASR thô (provider sentences chưa chuẩn hóa)
+
+**Cue**:
+Mảnh hiển thị subtitle, tách từ **Segment** chỉ để thỏa constraint đọc (CPS, số ký tự/dòng). Mang segmentId về Segment cha; timing khớp audio nguồn đang phát. Cue không bao giờ là input của TTS.
+_Avoid_: dòng subtitle (1 cue có thể 2 dòng)
+
+**Termbase**:
+Danh sách thuật ngữ approved mà Translate bắt buộc dùng: 1 entry = 1 khái niệm `{word, vi}` — word là nguyên văn trong nguồn, vi là bản dịch bắt buộc dùng khi word xuất hiện. Trước gate chỉ là candidate list (proposed) — approved mới là Termbase.
+_Avoid_: glossary, dictionary
+
+**Theme**:
+Tóm tắt hai câu về nội dung video, do extract_terms rút trích từ transcript; được inject vào prompt Translate và Polish để mọi **Segment** được dịch trong cùng bối cảnh thể loại — register (xưng hô, giọng văn) thống nhất toàn video. Là **Artifact** sống trong project dir, input của Translate và Build subtitles.
+_Avoid_: summary, content summary (khi nói artifact pipeline — dùng Theme)
+
+**Review gate**:
+Điểm dừng chờ user duyệt giữa hai **Stage** — approve thì stage sau mới đủ điều kiện chạy. v1 có 2 gate: termbase gate (trước Translate) và subs gate (trước fan-out).
+_Avoid_: checkpoint (khi nói điểm dừng duyệt)
+
+**Quality gate**:
+Kiểm tra tự động của **Stage**: pre-flight đầu pipeline + non-empty output = halt; vi phạm chất lượng mềm (CPS, timing sanity, fit) = flag trong report, không dừng pipeline.
+
+**Error log**:
+Bản ghi lần thất bại gần nhất của một **Stage**: file `errors/<stageId>.json` trong project dir, chứa stage, phase, message, detail, thời điểm fail. Xoá khi re-run bắt đầu hoặc khi re-run thành công — không giữ history; stage `done` chỉ khi đủ artifacts.
+_Avoid_: log history, audit log
+
+**Dataflow**:
+Cách pipeline chạy: stage đủ input **Artifact** là chạy, nhánh độc lập chạy song song. Không có khái niệm "product" — config chỉ chọn output mong muốn.
+
+**Re-entry**:
+Chạy lại chỉ phần thiếu hoặc thay đổi nhờ artifact cache — mở rộng sau (VD thêm dub vào project đã có subtitle) không redo stage trước.
+
+**Run**:
+Một lần pipeline xử lý một **Project** từ trạng thái artifact hiện tại: các **Stage** chạy theo **Dataflow** cho đến khi không còn stage nào chạy được hoặc một stage `failed` dừng nhánh của nó. Trạng thái stage thuộc thời điểm hiện tại — run không tạo history, re-run ghi đè in-place (đúng **Re-entry**). Một Project có tối đa một run active tại một thời điểm.
+_Avoid_: job, task, session (khi nói pipeline chạy)
+
+**Subtitle-first**:
+Nguyên tắc: một bộ **Cue** duy nhất là timeline + text cho mọi output — file .srt và phụ đề **Burn-in** của cả bản sub lẫn bản dub; giọng **Dub unit** bị fit vào window có sẵn, không re-time phụ đề theo giọng dub. Sub và dub giống nhau đến từng text, từng timing.
+
+**Burn-in**:
+Cách phụ đề xuất hiện trong output video: **Cue** được render thẳng vào khung hình lúc Mux — cả bản sub lẫn bản dub đều burn-in; file mp4 không có soft track (file vi.srt chỉ là sidecar).
+_Avoid_: hardsub, hardcode (khi nói phụ đề trong pipeline — dùng burn-in)
+
+**Dub unit**:
+Đơn vị TTS đọc: 1 **Segment** làm cơ sở, gộp unit quá ngắn với neighbor. Dub unit ≠ **Cue** — TTS đọc nguyên câu vắt qua nhiều cue.
+_Avoid_: dub segment
+
+**CPS (characters per second)**:
+Tốc độ đọc phụ đề đo theo ký tự trên mỗi giây hiển thị; Netflix vi quy định tối đa 17 CPS (adult), 13 CPS (children). Là constraint trung tâm của **Time budget** — vi phạm còn lại sau polish được flag trong **Cue**, không dừng pipeline.
+
+**Time budget**:
+Window thời gian tối đa một **Segment** được dùng để hiển thị/đọc, tính từ timing (word timestamps) của speech gốc — **textFinal** được viết để vừa window này thay vì align text vào audio.
+
+**textLiteral / textFinal**:
+Hai lớp text của một **Segment**: textLiteral là bản dịch trung thực (output Translate — chỉ làm checkpoint/re-run, không hiển thị); textFinal là bản trau chuốt theo style + condensation (output Build subtitles) — thứ được hiển thị và đọc.
+
+**Write-to-fit**:
+Cách sinh **textFinal**: timing neo vào window speech gốc, LLM được cho char budget (CPS × **Time budget**) và viết text vừa budget. Không align text dịch vào audio trong v1.
+_Avoid_: forced alignment (khi nói timing cue v1)
+
+**Global config**:
+Cấu hình system-wide của pipeline: thresholds/ngưỡng thuật toán, model/tool defaults, secrets (API keys), styling burn-in, danh sách ngôn ngữ nguồn/đích + giọng đọc khả dụng, và defaults được đánh dấu tường minh cho các field **Project config** nullable. Không đổi theo từng video; đổi chỉ ảnh hưởng các **Stage** bắt đầu sau (stage đang chạy giữ giá trị lúc start). Env chỉ chứa infra deploy — params pipeline không nằm env.
+_Avoid_: env config, hardcode (khi nói nguồn params pipeline)
+
+**Project config**:
+Cấu hình riêng mỗi **Project**, đổi theo video/nguồn: sourceLanguage/targetLanguage, **Provider entry** được chọn, voice, stylePrompt, output checkboxes, volumes. Field nullable — thiếu thì lấy default từ **Global config**; project không đè bất kỳ key global nào.
+_Avoid_: override global (khi nói quan hệ project → global)
+
+**Provider entry**:
+Một LLM provider trong **Global config**: `{name, baseUrl, apiKey, model, concurrency}`; một entry được gắn default. **Project** chọn 1 entry lúc tạo — mọi LLM call của pipeline (extract terms, translate, polish) đi qua entry đó.
+_Avoid_: LLM config (khi nói entry cụ thể)

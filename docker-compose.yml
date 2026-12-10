@@ -1,0 +1,31 @@
+# Postgres local dev — chạy: docker compose up -d
+# Credentials nằm trong .env (compose tự load), không commit .env lên repo.
+# Explicit names — project/container/volume/network đặt tên tường minh, không phụ thuộc tên thư mục hay Docker auto-generate.
+name: hypercut
+
+services:
+  db:
+    image: postgres:17-alpine
+    container_name: hypercut-db
+    restart: unless-stopped
+    ports:
+      - '5432:5432'
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?set in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set in .env}
+      POSTGRES_DB: ${POSTGRES_DB:?set in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+networks:
+  default:
+    name: hypercut-net
+
+volumes:
+  pgdata:
+    name: hypercut-pgdata

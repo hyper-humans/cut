@@ -1,0 +1,150 @@
+// Stage mux_sub (pipeline-step-spec §4.7 — ticket 08): muted.mp4 + original.wav
+// + vi.srt + subtitles.style → sub.mp4. 1 invocation ffmpeg DUY NHẤT: decode
+// muted.mp4, `-vf subtitles=vi.srt:force_style=...` (libass burn lúc encode) +
+// original.wav làm audio, encode video/audio một lượt. Encode params HẰNG SỐ
+// Phụ lục A: libx264 CRF 18 preset medium yuv420p (giữ resolution + fps nguồn),
+// +faststart; AAC LC 192 kb/s 48 kHz stereo. Phase `encode` duy nhất; progress
+// qua `-progress pipe:1`. ffmpeg chạy với cwd = project dir (filename phụ đề
+// RELATIVE — tránh escape path tuyệt đối của libass filter, an toàn cross-
+// platform với Windows drive-letter). Pure builders export cho golden test +
+// reuse bởi mux_dub (tự burn cùng params).
+import { rm } from 'node:fs/promises'
+
+import {
+	mutedMp4Path,
+	originalWavPath,
+	readMetadata,
+	subMp4Path,
+	viSrtPath
+} from '../artifacts'
+import type { SubtitleStyle } from '../../config/global-config'
+import type { StageContext, StageExecutor } from '../engine'
+import { ensureExit, runFfmpeg, stageError, type SpawnOptions } from '../spawn'
+
+// ── Encode params hằng số (Phụ lục A — hardcode, không config) ───────────────
+
+// Video burn/re-encode — mux_sub và mux_dub (tự burn) dùng CHÍNH NHỮNG args này
+export const VIDEO_BURN_ARGS: readonly string[] = ['-c:v', 'libx264', '-crf', '18', '-preset', 'medium', '-pix_fmt', 'yuv420p']
+// Audio AAC LC 192 kb/s 48 kHz stereo (resample từ nguồn)
+export const AUDIO_AAC_ARGS: readonly string[] = ['-c:a', 'aac', '-profile:a', 'aac_low', '-b:a', '192k', '-ar', '48000', '-ac', '2']
+// mp4 +faststart (moov lên đầu)
+export const CONTAINER_MP4_ARGS: readonly string[] = ['-movflags', '+faststart']
+
+// ── force_style builder (§4.7 thuật toán) ────────────────────────────────────
+// Key từ subtitles.style; FontName CHỈ khi non-empty (rỗng = libass chọn system
+// font — an toàn cross-platform); Alignment=2 (căn giữa ngang) + Shadow=0 CỨNG
+// (Phụ lục A styling — không config key). Thứ tự deterministic.
+
+// Escape giá trị nằm trong quoted force_style: trong quoted filter value chỉ
+// `\` và `'` là đặc biệt (`,`/`:` được quote bảo vệ).
+function escapeFilterValue(value: string): string {
+	return value.replace(/\\/g, '\\\\').replace(/'/g, "\\'")
+}
+
+// Số config → chuỗi ffmpeg (24 → '24', 0.25 → '0.25') — chia sẻ với mux_dub
+export function formatNum(n: number): string {
+	return String(n)
+}
+
+export function buildForceStyle(style: SubtitleStyle): string {
+	const parts: string[] = []
+	if (style.fontName !== '') parts.push(`FontName=${escapeFilterValue(style.fontName)}`)
+	parts.push(`FontSize=${formatNum(style.fontSize)}`)
+	parts.push(`Outline=${formatNum(style.outline)}`)
+	parts.push(`Blur=${formatNum(style.blur)}`)
+	parts.push(`MarginV=${formatNum(style.marginV)}`)
+	parts.push('Alignment=2')
+	parts.push('Shadow=0')
+	parts.push(`PrimaryColour=${escapeFilterValue(style.primaryColour)}`)
+	parts.push(`OutlineColour=${escapeFilterValue(style.outlineColour)}`)
+	return parts.join(',')
+}
+
+// Giá trị `-vf` hoàn chỉnh — filename relative (ffmpeg chạy cwd = project dir).
+// force_style bọc trong '...' để dấu `,` bên trong không bị đọc thành separator
+// filter chain.
+export function buildSubtitlesVf(srtName: string, style: SubtitleStyle): string {
+	return `subtitles=${srtName}:force_style='${buildForceStyle(style)}'`
+}
+
+// ── Args builder — golden test chốt literal ──────────────────────────────────
+
+export interface MuxSubArgsInput {
+	mutedPath: string
+	wavPath: string
+	srtName: string // relative project dir ('vi.srt')
+	style: SubtitleStyle
+	outPath: string
+}
+
+export function buildMuxSubArgs(input: MuxSubArgsInput): string[] {
+	return [
+		'-y',
+		'-i', input.mutedPath,
+		'-i', input.wavPath,
+		'-map', '0:v:0',
+		'-map', '1:a:0',
+		'-vf', buildSubtitlesVf(input.srtName, input.style),
+		...VIDEO_BURN_ARGS,
+		...CONTAINER_MP4_ARGS,
+		...AUDIO_AAC_ARGS,
+		'-progress', 'pipe:1',
+		input.outPath
+	]
+}
+
+// ── Executor ─────────────────────────────────────────────────────────────────
+
+export const muxSubStage: StageExecutor = {
+	run: async (ctx: StageContext) => {
+		await ctx.setPhase('encode')
+
+		// Inputs — thiếu → HALT phase encode (§4.7 fail semantics)
+		const mutedPath = mutedMp4Path(ctx.projectId)
+		const wavPath = originalWavPath(ctx.projectId)
+		const srtPath = viSrtPath(ctx.projectId)
+		const outPath = subMp4Path(ctx.projectId)
+		for (const [label, p] of [
+			['muted.mp4', mutedPath],
+			['original.wav', wavPath],
+			['vi.srt', srtPath]
+		] as const) {
+			if (!(await Bun.file(p).exists())) {
+				throw stageError('encode', `${label} không tìm thấy trong project dir — demux/build_subtitles phải done trước`, {
+					stageId: 'mux_sub',
+					missing: label
+				})
+			}
+		}
+
+		// Snapshot config (style từ global §4.7). Duration metadata cho % progress —
+		// metadata vắng/thiếu → 0 (parser chỉ emit 100 ở progress=end, không crash).
+		const metadata = await readMetadata(ctx.projectId)
+		const duration = metadata && typeof metadata.duration === 'number' && metadata.duration > 0 ? metadata.duration : 0
+
+		const args = buildMuxSubArgs({
+			mutedPath,
+			wavPath,
+			srtName: 'vi.srt',
+			style: ctx.global.subtitles.style,
+			outPath
+		})
+		const opts: SpawnOptions = {
+			cwd: ctx.projectDir, // filename phụ đề relative — xem header
+			onStderrLine: (line) => ctx.publishLog(line),
+			onSpawn: (pid) => void ctx.setPid(pid),
+			onProgress: (percent) => ctx.publishProgress(percent),
+			progressDurationSeconds: duration
+		}
+		try {
+			const res = await runFfmpeg(args, 'encode', 'ffmpeg (mux_sub)', opts)
+			await ctx.setPid(null)
+			ensureExit('encode', 'ffmpeg (mux_sub)', res, { output: 'sub.mp4' })
+		} catch (error) {
+			await ctx.setPid(null)
+			// Không artifact nửa vời (§2.1) — dọn output trước khi HALT
+			await rm(outPath, { force: true }).catch(() => {})
+			throw error
+		}
+	}
+}
