@@ -86,11 +86,13 @@ export function ProjectDetailPage(props: { projectId: string }) {
 
 	const handleRerun = async (stageId: PipelineStage['stageId']) => {
 		const result = await rerunStage(props.projectId, stageId)
-		if (result === 'ok') {
-			notify(`Re-run ${stageId} — chạy lại thật (bỏ qua cache); downstream tự re-run theo cache key.`)
+		if (result.result === 'ok') {
+			notify(`Re-run ${stageId} — subtree về pending, artifacts + logs cũ đã xoá; chạy lại thật.`)
 			detail.reload()
-		} else if (result === 'conflict') {
-			notify('Run đang active — không Re-run được (409).')
+		} else if (result.result === 'conflict') {
+			// Guard mirror UI đã khoá nút khi có stage chạy — banner cho lượt bấm
+			// lọt qua: message gốc 409 liệt kê danh sách stage đang chạy
+			notify(result.message ? `Re-run bị chặn (409) — ${result.message}` : 'Re-run bị chặn (409) — đang có stage chạy.')
 		} else {
 			notify('Re-run thất bại — thử lại sau.')
 		}
@@ -222,6 +224,8 @@ export function ProjectDetailPage(props: { projectId: string }) {
 									inputFile={snapshot.inputFile}
 									subtitles={config?.outputs?.subtitles ?? true}
 									artifactReady={artifactReady}
+									// Mirror guard 409 re-run — bất kỳ stage chạy cũng khoá nút
+									anyStageRunning={snapshot.stages.some((s) => s.status === 'running')}
 									onRerun={handleRerun}
 									onStop={handleStopStage}
 								/>

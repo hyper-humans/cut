@@ -45,6 +45,9 @@ export function StageDetailCard(props: {
 	// "File có trên disk?" — suy từ status stage sinh ra (project-detail) — chip
 	// ready click được để preview/download
 	artifactReady: (name: string) => boolean
+	// Mirror guard 409 của re-run (pipeline-run-controls 03): ĐANG có BẤT KỶ
+	// stage chạy → nút Re-run khoá + tooltip (bấm cũng bị backend 409)
+	anyStageRunning: boolean
 	onRerun: (stageId: PipelineStage['stageId']) => void
 	// Stop 1 stage đang chạy (pipeline-run-controls 01) — chỉ render trên card running
 	onStop: (stageId: PipelineStage['stageId']) => void
@@ -52,10 +55,11 @@ export function StageDetailCard(props: {
 	const meta = stageMeta(props.stage.stageId)
 	const running = props.stage.status === 'running'
 	const done = props.stage.status === 'done'
-	// Re-run v2 (pipeline-run-controls 02): mọi status TRỪ running/skipped.
-	// Re-run luôn chạy thật (không cache hit) + reset EAGER downstream — guard
-	// "đang có stage running" mirror ở page + tooltip là việc ticket 03.
+	// Re-run v2 (pipeline-run-controls 02): mọi status TRỪ running/skipped —
+	// luôn chạy thật (không cache hit) + reset EAGER downstream. Guard mirror
+	// 409: project đang có stage chạy → khoá nút + tooltip chỉ đường stop.
 	const rerunnable = props.stage.status !== 'running' && props.stage.status !== 'skipped'
+	const rerunBlocked = props.anyStageRunning
 	// Placeholder glob → tên thật ('input.mp4', 'sub.mp4'…) — hiển thị + path /media
 	const resolveName = (name: string) =>
 		resolveArtifactName(name, { inputFile: props.inputFile, subtitles: props.subtitles })
@@ -160,7 +164,17 @@ export function StageDetailCard(props: {
 							<span aria-hidden="true">■</span> Stop
 						</Button>
 					)}
-					{rerunnable && <Button variant="secondary" size="sm" onClick={() => props.onRerun(props.stage.stageId)}>↺ Re-run</Button>}
+					{rerunnable && (
+						<Button
+							variant="secondary"
+							size="sm"
+							disabled={rerunBlocked}
+							title={rerunBlocked ? 'Đang có step chạy — stop nó trước' : undefined}
+							onClick={() => props.onRerun(props.stage.stageId)}
+						>
+							↺ Re-run
+						</Button>
+					)}
 				</div>
 			</div>
 			<p className="mt-1 text-xs text-slate-500">{meta.desc}</p>
@@ -176,7 +190,14 @@ export function StageDetailCard(props: {
 				<div className="mt-3 rounded-xl border border-red-300 bg-red-50 p-3">
 					<div className="flex items-center justify-between gap-2">
 						<p className="text-xs font-semibold text-red-800">Error log — errors/{errorFile.stage}.json</p>
-						<Button variant="danger" size="sm" onClick={() => props.onRerun(props.stage.stageId)}>
+						{/* Cùng mirror guard — backend 409 khi có stage chạy, khoá trước ở UI */}
+						<Button
+							variant="danger"
+							size="sm"
+							disabled={rerunBlocked}
+							title={rerunBlocked ? 'Đang có step chạy — stop nó trước' : undefined}
+							onClick={() => props.onRerun(props.stage.stageId)}
+						>
 							↺ Re-run
 						</Button>
 					</div>

@@ -54,8 +54,12 @@ export function PipelineDag(props: {
 
 	const statusOf = (stageId: string) => props.snapshot.stages.find((s) => s.stageId === stageId)?.status ?? 'pending'
 	// Gate gộp vào step — step đang giữ gate chờ duyệt (termbase trên
-	// extract_terms, subs trên build_subtitles)
+	// extract_terms, subs trên build_subtitles). Tím CHỈ khi stage giữ gate đang
+	// `done` + gate `awaiting-review` (v2 — pipeline-run-controls 02/03): re-run
+	// đè subtree chứa stage → gate null → node về pending thuần; gate chỉ chờ
+	// duyệt lại khi stage done lần nữa.
 	const gateAwaitingOf = (stageId: string): 'termbase' | 'subs' | undefined => {
+		if (statusOf(stageId) !== 'done') return undefined
 		if (stageId === 'extract_terms' && props.snapshot.gates.termbase === 'awaiting-review') return 'termbase'
 		if (stageId === 'build_subtitles' && props.snapshot.gates.subs === 'awaiting-review') return 'subs'
 		return undefined

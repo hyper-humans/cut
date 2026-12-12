@@ -87,10 +87,25 @@ export async function startPipeline(id: string): Promise<'ok' | 'conflict' | 'er
 	return status === 200 ? 'ok' : status === 409 ? 'conflict' : 'error'
 }
 
-// POST /api/projects/:id/stages/:stageId/run — re-run 1 stage (409 cùng nghĩa).
-export async function rerunStage(id: string, stageId: string): Promise<'ok' | 'conflict' | 'error'> {
-	const { status } = await client.api.projects({ id }).stages({ stageId }).run.post()
-	return status === 200 ? 'ok' : status === 409 ? 'conflict' : 'error'
+// POST /api/projects/:id/stages/:stageId/run — re-run v2 (pipeline-run-controls
+// 02/03): 409 khi BẤT KỶ stage đang running (body liệt kê danh sách) hoặc
+// project đang uploading. Conflict trả kèm message gốc 409 để banner UI nêu rõ
+// step nào đang chạy; ok → server reset EAGER subtree + 1 event `reset`.
+export type RerunResult =
+	| { result: 'ok' }
+	| { result: 'conflict'; message: string | null }
+	| { result: 'error' }
+
+export async function rerunStage(id: string, stageId: string): Promise<RerunResult> {
+	const { status, error } = await client.api.projects({ id }).stages({ stageId }).run.post()
+	if (status === 200) return { result: 'ok' }
+	if (status === 409) {
+		// Body 409: { error: 'stages currently running: …' } — `error` của treaty
+		// là union body mọi non-2xx nên đọc qua cast nhỏ tại biên này
+		const message = (error as { error?: string } | null)?.error ?? null
+		return { result: 'conflict', message }
+	}
+	return { result: 'error' }
 }
 
 // POST /api/projects/:id/stages/:stageId/stop — Stop 1 stage đang chạy (409 khi
