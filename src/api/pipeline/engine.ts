@@ -88,6 +88,14 @@ const inFlight = new Map<string, Set<StageId>>()
 // (flag tiêu thụ 1 lần — attempt kế không kế thừa stop cũ).
 const stopRequested = new Map<string, Set<StageId>>()
 
+// Invalidation flag (pipeline-run-controls 06): stage ĐANG CHẠY bị reset
+// subroutine đè lên (PATCH terms/cues giữa chừng — không 409, guard đó là của
+// re-run). Finalize thấy flag → attempt này chết chủ ý (inputs đã đổi sau khi
+// nó start) — KHÔNG nhận outputs làm done stale: xoá outputs, về pending,
+// cascade re-dispatch với inputs mới. Set bởi resetSubtreeStages; clear bởi
+// finalize (tiêu thụ 1 lần). Re-run không bao giờ gặp — busy guard 409 trước.
+const invalidated = new Map<string, Set<StageId>>()
+
 // Chuỗi cascade evaluate+dispatch per project — serialize decisions, không
 // serialize execution (nhánh độc lập vẫn chạy song song)
 const cascadeChains = new Map<string, Promise<void>>()
@@ -101,6 +109,7 @@ export function resetEngineForTests(): void {
 	inFlight.clear()
 	cascadeChains.clear()
 	stopRequested.clear()
+	invalidated.clear()
 }
 
 // ── Cascade chain — serialize evaluate/dispatch decisions per project ───────
@@ -491,6 +500,32 @@ async function finalizeStage(
 		await evaluateAndDispatch(projectId)
 		return
 	}
+	// Invalidation đè giữa chừng (pipeline-run-controls 06): flag set bởi
+	// resetSubtreeStages khi PATCH terms/cues reset qua stage đang chạy. Attempt
+	// này chết chủ ý — inputs đã đổi sau khi nó start — KHÔNG nhận outputs làm
+	// done stale: xoá sạch, về pending, cascade re-dispatch với inputs mới
+	// (story 17/18: "tự chạy lại" khớp dữ liệu user vừa sửa). Executor throw →
+	// fail như thường (lỗi thật phải lộ — flag vẫn tiêu thụ). Stop giữ ưu tiên
+	// cao hơn (return ở trên đã tiêu thụ stop trước khi tới đây).
+	const invalidatedSet = invalidated.get(projectId)
+	const wasInvalidated = invalidatedSet?.has(stageId) ?? false
+	if (wasInvalidated) {
+		invalidatedSet!.delete(stageId)
+		if (invalidatedSet!.size === 0) invalidated.delete(projectId)
+	}
+	if (wasInvalidated && caught === undefined) {
+		await deleteStageOutputs(projectId, stageId)
+		await db
+			.update(stageStates)
+			.set({ status: 'pending', phase: null, pid: null, updatedAt: new Date() })
+			.where(and(eq(stageStates.projectId, projectId), eq(stageStates.stageId, stageId)))
+		await removeStageError(projectId, stageId)
+		publishStageStatus(projectId, stageId, 'pending', { phase: null, error: false })
+		// Cascade re-dispatch: dispatchable (deps done + gates approved) → chạy
+		// lại ngay trong cùng run; hết in-flight → run kết thúc như thường
+		await evaluateAndDispatch(projectId)
+		return
+	}
 	if (caught !== undefined) {
 		const phase = (caught as StagePhaseError)?.phase ?? 'execute'
 		const message = caught instanceof Error ? caught.message : String(caught)
@@ -611,6 +646,19 @@ async function runningStagesOf(projectId: string): Promise<StageId[]> {
 // — ở đây chỉ phần đè trạng thái. Gate-null do caller (cần biết subtree).
 async function resetSubtreeStages(projectId: string, subtree: StageId[]): Promise<void> {
 	for (const stage of subtree) {
+		// Stage ĐANG CHẠY trong subtree (chỉ PATCH invalidation gặp — re-run bị
+		// busy guard 409 chặn trước): attempt đang xảy ra bị đè — đánh dấu để
+		// finalize KHÔNG nhận outputs attempt cũ làm done stale (inputs đã đổi
+		// sau khi nó start); finalize sẽ về pending + re-dispatch với inputs mới.
+		const running = inFlight.get(projectId)
+		if (running?.has(stage)) {
+			let set = invalidated.get(projectId)
+			if (!set) {
+				set = new Set()
+				invalidated.set(projectId, set)
+			}
+			set.add(stage)
+		}
 		// Artifacts outputs xoá khỏi disk (dub_tts xoá cả thư mục dub/tts) —
 		// attempt mới ghi đè trong trật tự, không để file cũ giả "có kết quả".
 		await deleteStageOutputs(projectId, stage)

@@ -297,3 +297,100 @@ describe('resetSubtreeAndRun belowOnly — invalidation cue (story 18)', () => {
 		expect(activeRunExists(pid)).toBe(false)
 	})
 })
+
+// ── Slice 4 — invalidation GIỮA CHỪNG (PATCH đè lên attempt đang chạy): ohne
+//    409 (guard đó là của re-run) — attempt cũ phải bị invalidated (không nhận
+//    done stale) và chạy lại với inputs mới trong CÙNG run ─────────────────────
+
+describe('resetSubtreeAndRun giữa chừng — attempt đang chạy bị invalidated', () => {
+	test('PATCH terms trong lúc translate chạy → attempt cũ không thành done stale; translate chạy LẠI với terms mới trong cùng run', async () => {
+		const state: CallState = { calls: {} as Record<StageId, number> }
+		installFakeExecutors(state)
+		const pid = await createProject()
+		await runFullPipeline(pid)
+		const before = { calls: { ...state.calls } }
+
+		// translate executor "đọc terms LÚC START, ghi outputs rồi mới giữ running"
+		// — attempt 1 chốt nội dung terms CŨ kể cả khi PATCH vào giữa chừng
+		const originals = new Map<StageId, StageExecutor>()
+		const swap = (stage: StageId, exec: StageExecutor) => {
+			originals.set(stage, STAGE_EXECUTORS[stage])
+			STAGE_EXECUTORS[stage] = exec
+		}
+		let release: () => void = () => {}
+		const held = new Promise<void>((r) => (release = r))
+		let translateAttempts = 0
+		swap('translate', {
+			run: async (ctx) => {
+				translateAttempts++
+				const attempt = translateAttempts
+				const terms = JSON.parse(await readFile(path.join(ctx.projectDir, 'terms.json'), 'utf8')) as {
+					version: number
+					entries: Array<{ vi: string }>
+				}
+				const captured = { version: terms.version, vi: terms.entries[0]?.vi ?? null }
+				for (const rel of stageOutputs('translate')) {
+					const abs = path.join(ctx.projectDir, rel)
+					await mkdir(path.dirname(abs), { recursive: true })
+					if (rel === 'translation.json') {
+						await writeFile(abs, JSON.stringify({ segments: [], captured, attempt }))
+						continue
+					}
+					await writeFile(abs, `translate#run-${attempt}`)
+				}
+				await held // giữ running — attempt 1 sắp bị PATCH đè giữa chừng
+			}
+		})
+		try {
+			// attempt 1 — held running (re-run mở run + event reset của NÓ — không
+			// thuộc invalidation PATCH nên subscription mở SAU khi attempt start)
+			expect((await runStage(pid, 'translate')).ok).toBe(true)
+			for (let i = 0; i < 500 && (await readStates(pid)).translate?.status !== 'running'; i++) await Bun.sleep(2)
+			const events: BusEvent[] = []
+			const unsubscribe = subscribe(pid, undefined, (e) => events.push(e))
+
+			// PATCH terms GIỮA CHỪNG attempt 1 — route analog: version++ + reset subtree
+			await writeTerms(pid, { version: 2, entries: [{ word: '小美', vi: 'Tiểu Mỹ (v2)' }] })
+			expect((await resetSubtreeAndRun(pid, 'translate')).ok).toBe(true)
+
+			// giữa chừng: translate về pending (reset EAGER) + outputs attempt cũ XOÁ
+			const mid = await readStates(pid)
+			expect(mid.translate?.status).toBe('pending')
+			expect(await Bun.file(path.join(dirOf(pid), 'translation.json')).exists()).toBe(false)
+			// run vẫn là run cũ — KHÔNG mở run thứ hai
+			expect(activeRunExists(pid)).toBe(true)
+
+			release()
+			await waitForIdle(pid)
+			unsubscribe()
+
+			// attempt 1 unwinds → finalize thấy invalidated → KHÔNG nhận done stale
+			// → translate chạy LẠI (attempt 2) ĐỌC terms mới
+			expect(translateAttempts).toBe(2)
+			const final = JSON.parse(await readFile(path.join(dirOf(pid), 'translation.json'), 'utf8')) as {
+				captured: { version: number; vi: string }
+				attempt: number
+			}
+			expect(final.attempt).toBe(2)
+			expect(final.captured).toEqual({ version: 2, vi: 'Tiểu Mỹ (v2)' })
+			const states = await readStates(pid)
+			expect(states.translate?.status).toBe('done')
+			expect(states.build_subtitles?.status).toBe('done')
+			// cascade dừng ở subs gate re-await (subtree chứa stage giữ gate)
+			expect(await gateStatesOf(pid)).toEqual({ termbase: 'approved', subs: 'awaiting-review' })
+			const delta = await callsDelta(before.calls, state.calls)
+			expect(delta.build_subtitles).toBe(1)
+			for (const stage of ['mux_sub', 'dub_plan', 'dub_tts', 'dub_fit', 'mux_dub'] as StageId[]) {
+				expect(delta[stage], `${stage} chờ duyệt`).toBe(0)
+			}
+			// ĐÚNG 1 event reset; KHÔNG có run thứ hai được mở sau invalidation
+			// (subscription bắt đầu khi run cũ đã active — mọi active:true mới = run
+			// mở thêm → phải 0)
+			expect(resetEventsOf(events)).toHaveLength(1)
+			expect(events.filter((e) => e.type === 'pipeline' && (e.payload as { active: boolean }).active)).toHaveLength(0)
+		} finally {
+			release() // phòng test fail giữa chừng — không treo run của test kế
+			for (const [stage, executor] of originals) STAGE_EXECUTORS[stage] = executor
+		}
+	})
+})
