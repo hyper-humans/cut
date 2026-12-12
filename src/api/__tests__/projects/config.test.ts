@@ -247,4 +247,29 @@ describe('PATCH outputs toggles — chỉ recompute skipped (ticket 05)', () => 
 		expect(activeRunExists(pid)).toBe(false) // không resume — KHÔNG tự chạy
 		expect((await statusesOf(pid)).mux_dub).toBe('pending') // chờ re-run/re-run kế
 	})
+
+	test('patch GIỐNG HỆT giá trị hiện có → KHÔNG evaluate (không recompute integrity), không mở run (story 21)', async () => {
+		const pid = await projectAllDone()
+		await patch(pid, { targetLanguage: 'vi' }) // ghi giá trị trước (evaluate vô hại — artifacts còn nguyên)
+
+		// demux mất artifact nhưng row vẫn 'done' — evaluate BẤT KỲ sẽ demote về
+		// pending (integrity); status giữ 'done' sau PATCH chứng minh không evaluate
+		await rm(path.join(tempDir, pid, stageOutputs('demux')[0]), { force: true })
+
+		const res = await patch(pid, { targetLanguage: 'vi' })
+		expect(res.status).toBe(200)
+		expect((await res.json()).targetLanguage).toBe('vi') // resolved vẫn trả đầy đủ
+		expect((await statusesOf(pid)).demux).toBe('done') // KHÔNG evaluate
+		expect(activeRunExists(pid)).toBe(false)
+
+		// {} rỗng cũng không đổi merged → no-op
+		expect((await patch(pid, {})).status).toBe(200)
+		expect((await statusesOf(pid)).demux).toBe('done')
+
+		// control: ĐỔI giá trị thật → evaluate chạy → demux rơi về pending
+		const res2 = await patch(pid, { targetLanguage: 'en' })
+		expect(res2.status).toBe(200)
+		expect((await statusesOf(pid)).demux).toBe('pending')
+		expect(activeRunExists(pid)).toBe(false) // idle → không tự mở run (story 21)
+	})
 })

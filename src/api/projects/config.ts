@@ -1,8 +1,9 @@
 // GET/PATCH /api/projects/:id/config (spec effort §9): GET trả resolved
 // (field nullable → default global); PATCH chỉ nhận fields định sẵn — key lạ →
-// 400. PATCH → evaluate + dispatch lại project (config nằm trong cache key →
-// re-run tự nhiên). Validate + merge là service `config/project-config.ts`
-// (boundary ticket 06 §1) — route chỉ orchestration HTTP, đối xứng config-put.
+// 400. PATCH ĐỔI giá trị → evaluate lại project (chỉ recompute skipped/integrity
+// — KHÔNG tự re-run, re-run tay là con đường duy nhất); GIỐNG giá trị → no-op.
+// Validate + merge là service `config/project-config.ts` (boundary ticket 06 §1)
+// — route chỉ orchestration HTTP, đối xứng config-put.
 import { eq } from 'drizzle-orm'
 import { Elysia } from 'elysia'
 
@@ -44,10 +45,17 @@ export const projectConfig = new Elysia({ name: 'project-config' })
 
 		const [row] = await db.select({ config: projects.config }).from(projects).where(eq(projects.id, params.id))
 		const merged = mergeProjectConfig(row?.config, result.value)
+		// Story 21: patch GIỐNG HỆT merged config hiện có → no-op — không ghi DB,
+		// không evaluate, không event (tránh recompute integrity vô nghĩa + spam
+		// khi UI gửi lại form nguyên vẹn). So sánh stringify đủ dùng ở cỡ này:
+		// merge giữ thứ tự key của current rồi mới append key mới nên 2 lần merge
+		// cùng patch ra cùng chuỗi.
+		if (JSON.stringify(row?.config ?? null) === JSON.stringify(merged)) {
+			return resolveProjectConfig(global, { config: merged }, { lenientProvider: true })
+		}
 		await db.update(projects).set({ config: merged }).where(eq(projects.id, params.id))
-		// Config nằm trong cache key → evaluate lại; run đang active → dispatch
-		// NGAY các stage ready (spec §4: đổi config → re-run tự nhiên)
+		// Đổi config → evaluate lại: run đang active → dispatch NGAY các stage
+		// dispatchable mới; idle → chỉ recompute skipped/pending, KHÔNG tự mở run
 		await queueEvaluateAndDispatch(params.id)
-		const [updated] = await db.select({ config: projects.config }).from(projects).where(eq(projects.id, params.id))
-		return resolveProjectConfig(global, { config: updated?.config ?? null }, { lenientProvider: true })
+		return resolveProjectConfig(global, { config: merged }, { lenientProvider: true })
 	})

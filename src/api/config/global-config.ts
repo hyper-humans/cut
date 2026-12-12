@@ -171,9 +171,9 @@ export function cpsTTSFor(cfg: { dubPlan: { cpsTTS: Record<string, number> } }, 
 
 // Provider entry theo providerName — STRICT: project chọn entry → entry PHẢI
 // tồn tại; tên lạ = lỗi cấu hình tường minh → throw (không fallback im lặng
-// sang default entry — cache key LLM đổi không tín hiệu). providerName null/
-// undefined → default entry; không có default → null (LLM stage fail lúc gọi
-// với thông báo rõ ràng — trách nhiệm executor surface).
+// sang default entry — dịch bằng provider khác mà user không biết). providerName
+// null/undefined → default entry; không có default → null (LLM stage fail lúc
+// gọi với thông báo rõ ràng — trách nhiệm executor surface).
 export function resolveProvider(global: GlobalConfig, providerName: string | null | undefined): ProviderEntry | null {
 	const entries = global.llmProviders.entries
 	if (providerName !== null && providerName !== undefined && providerName.length > 0) {
@@ -209,9 +209,13 @@ export interface ResolveProjectConfigOptions {
 }
 
 // Sync theo global truyền vào — caller fetch global 1 lần (không double-read).
-// Global CHỈ phục vụ credentials (provider entry theo providerName + hiển thị
-// defaultName khi project chưa chọn); mọi project field + section pipeline
-// resolve từ row — thiếu (row legacy/trước ticket 05) → default CODE.
+// Global CHỈ phục vụ credentials; mọi project field + section pipeline resolve
+// từ row — thiếu (row legacy/trước ticket 05) → default CODE. Fallback
+// `providerName ?? defaultName` dưới đây KHÔNG chỉ để hiển thị: với row chưa
+// chọn provider (null — đa số row legacy tạo trước materialization) thì
+// defaultName quyết định entry LLM dùng lúc chạy (resolveProvider cùng fallback
+// cho field `provider` — executor đọc credential từ đó). Giữ nguyên: bỏ fallback
+// là vỡ credential của các row legacy đó.
 export function resolveProjectConfig(
 	global: GlobalConfig,
 	row: Pick<Project, 'config'>,
