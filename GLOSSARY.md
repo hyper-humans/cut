@@ -23,7 +23,7 @@ Một bước biến đổi trong pipeline: đọc **Artifact** đầu vào, sin
 _Avoid_: step, node (khi nói bước biến đổi)
 
 **Artifact**:
-File kết quả bất biến giữa các **Stage**, sống trong project dir. Cache artifact là điều kiện cho **Re-entry**.
+File kết quả bất biến giữa các **Stage**, sống trong project dir. Outputs còn trên disk là điều kiện integrity cho `done` (state machine v2 — pipeline-run-controls 02).
 
 **Segment**:
 Câu trọn vẹn cắt từ transcript — đơn vị cho Translate và cho TTS đọc (**Dub unit**). 1 Segment → 1..n **Cue**.
@@ -55,11 +55,11 @@ _Avoid_: log history, audit log
 **Dataflow**:
 Cách pipeline chạy: stage đủ input **Artifact** là chạy, nhánh độc lập chạy song song. Không có khái niệm "product" — config chỉ chọn output mong muốn.
 
-**Re-entry**:
-Chạy lại chỉ phần thiếu hoặc thay đổi nhờ artifact cache — mở rộng sau (VD thêm dub vào project đã có subtitle) không redo stage trước.
+**Re-run**:
+Con đường DUY NHẤT chạy lại một phần pipeline (state machine v2 — pipeline-run-controls 02; cơ chế **Re-entry** theo cache key đã bỏ). Re-run luôn chạy thật: reset EAGER toàn bộ downstream bắc cầu về `pending`, xoá artifacts + error logs của chúng, gate trong subtree về `null`, publish 1 event `reset`. Đổi input/config KHÔNG tự chạy lại gì.
 
 **Run**:
-Một lần pipeline xử lý một **Project** từ trạng thái artifact hiện tại: các **Stage** chạy theo **Dataflow** cho đến khi không còn stage nào chạy được hoặc một stage `failed` dừng nhánh của nó. Trạng thái stage thuộc thời điểm hiện tại — run không tạo history, re-run ghi đè in-place (đúng **Re-entry**). Một Project có tối đa một run active tại một thời điểm.
+Một lần pipeline xử lý một **Project** từ trạng thái artifact hiện tại: các **Stage** chạy theo **Dataflow** cho đến khi không còn stage nào chạy được hoặc một stage `failed` dừng nhánh của nó. Trạng thái stage thuộc thời điểm hiện tại — run không tạo history, re-run ghi đè in-place (xem **Re-run**). Một Project có tối đa một run active tại một thời điểm.
 _Avoid_: job, task, session (khi nói pipeline chạy)
 
 **Subtitle-first**:
