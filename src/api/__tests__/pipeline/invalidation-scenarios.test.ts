@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 
 import { db } from '../../../db'
 import { projects, stageStates, type GateState, type ProjectConfigData, type StageStatus } from '../../../db/schema'
-import { readSubtitles, writeTerms, writeViSrt } from '@api/pipeline/artifacts'
+import { readSubtitles, writeSubtitles, writeTerms, writeViSrt } from '@api/pipeline/artifacts'
 import { clearProjectBusForTests, subscribe, type BusEvent } from '@api/pipeline/events'
 import { stageOutputs, STAGE_IDS, type StageId } from '@api/pipeline/graph'
 import {
@@ -236,6 +236,64 @@ describe('resetSubtreeAndRun — invalidation dùng chung routine re-run (idle)'
 		const states = await readStates(pid)
 		for (const stage of STAGE_IDS) expect(states[stage]?.status, stage).toBe('done')
 		expect(await gateStatesOf(pid)).toEqual({ termbase: 'approved', subs: 'approved' })
+		expect(activeRunExists(pid)).toBe(false)
+	})
+})
+
+// ── Slice 3 — belowOnly: PATCH cue reset pure-downstream (build_subtitles
+//    KHÔNG chạy lại — subtitles.json vừa được route ghi theo edit; subs gate
+//    stays approved vì subtree KHÔNG chứa stage giữ gate) ──────────────────────
+
+describe('resetSubtreeAndRun belowOnly — invalidation cue (story 18)', () => {
+	test('build_subtitles belowOnly: CHỈ fan-out (cả 2 nhánh) reset + re-run NGAY; build_subtitles giữ done; subs gate stays approved; 1 event reset đúng 5 stage fan-out', async () => {
+		const state: CallState = { calls: {} as Record<StageId, number> }
+		installFakeExecutors(state)
+		const pid = await createProject()
+		await runFullPipeline(pid)
+		const before = { calls: { ...state.calls } }
+		const dubBefore = await readFile(path.join(dirOf(pid), 'dub.mp4'), 'utf8')
+
+		// "PATCH cue" phần engine: route đã ghi subtitles.json + vi.srt theo edit —
+		// engine chỉ reset BELOW build_subtitles
+		const subs = await readSubtitles(pid)
+		expect(subs).not.toBeNull()
+		subs!.cues[0].text = 'cue đã sửa'
+		await writeSubtitles(pid, subs!)
+		await writeViSrt(pid, serializeViSrt(subs!.cues))
+
+		const events: BusEvent[] = []
+		const unsubscribe = subscribe(pid, undefined, (e) => events.push(e))
+		const result = await resetSubtreeAndRun(pid, 'build_subtitles', { belowOnly: true })
+		expect(result.ok).toBe(true)
+		await waitForIdle(pid)
+		unsubscribe()
+
+		// ĐÚNG 1 event reset — pure downstream (KHÔNG build_subtitles)
+		const resets = resetEventsOf(events)
+		expect(resets).toHaveLength(1)
+		expect(resets[0].payload).toEqual({
+			stageIds: ['mux_sub', 'dub_plan', 'dub_tts', 'dub_fit', 'mux_dub']
+		})
+
+		// fan-out re-run NGAY (không qua duyệt lại) — cả 2 nhánh hội tụ; upstream +
+		// build_subtitles không đụng
+		const delta = await callsDelta(before.calls, state.calls)
+		for (const stage of ['mux_sub', 'dub_plan', 'dub_tts', 'dub_fit', 'mux_dub'] as StageId[]) {
+			expect(delta[stage], `${stage} re-run`).toBe(1)
+		}
+		for (const stage of ['demux', 'separate', 'transcribe', 'extract_terms', 'translate', 'build_subtitles'] as StageId[]) {
+			expect(delta[stage], `không redo ${stage}`).toBe(0)
+		}
+		// subs gate stays approved — reset KHÔNG đụng gate (story 18: không bắt
+		// duyệt lại vì subtitles.json chính là bản user vừa sửa)
+		expect(await gateStatesOf(pid)).toEqual({ termbase: 'approved', subs: 'approved' })
+		// subtitles.json giữ nguyên bản edit (build_subtitles re-run sẽ ghi đè mất)
+		const subsAfter = await readSubtitles(pid)
+		expect(subsAfter?.cues[0]?.text).toBe('cue đã sửa')
+		// in-place regenerate: dub.mp4 mới
+		expect(await readFile(path.join(dirOf(pid), 'dub.mp4'), 'utf8')).not.toBe(dubBefore)
+		const states = await readStates(pid)
+		for (const stage of STAGE_IDS) expect(states[stage]?.status, stage).toBe('done')
 		expect(activeRunExists(pid)).toBe(false)
 	})
 })

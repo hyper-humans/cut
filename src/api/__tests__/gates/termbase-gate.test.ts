@@ -427,6 +427,7 @@ describe('PATCH /api/projects/:id/terms', () => {
 			await waitForIdle(pid)
 			expect(calls.translate).toBe(1)
 			const first = JSON.parse(await readFile(path.join(dirOf(pid), 'translation.json'), 'utf8')) as {
+				segments: unknown[]
 				termsVersion: number
 				firstTerm: string
 			}
@@ -458,6 +459,7 @@ describe('PATCH /api/projects/:id/terms', () => {
 			expect(calls.translate).toBe(2)
 			expect(calls.build_subtitles).toBe(2)
 			const second = JSON.parse(await readFile(path.join(dirOf(pid), 'translation.json'), 'utf8')) as {
+				segments: unknown[]
 				termsVersion: number
 				firstTerm: string
 			}
