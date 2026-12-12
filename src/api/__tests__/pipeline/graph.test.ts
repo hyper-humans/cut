@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 
-import type { ResolvedProjectConfig } from '@api/config/global-config'
+import { DEFAULT_GLOBAL_CONFIG, resolveProjectConfig, type ResolvedProjectConfig } from '@api/config/global-config'
 import {
 	DEPENDENCY_EDGES,
 	STAGE_IDS,
@@ -23,16 +23,11 @@ afterEach(() => {
 	delete process.env.PROJECTS_DIR
 })
 
+// Fixture resolve thật (ticket 05 — sections đầy đủ từ CODE defaults), override
+// từng field theo need của từng case.
 const config = (overrides: Partial<ResolvedProjectConfig> = {}): ResolvedProjectConfig => ({
-	sourceLanguage: 'zh',
-	targetLanguage: 'vi',
-	providerName: null,
-	provider: null,
+	...resolveProjectConfig(DEFAULT_GLOBAL_CONFIG, { config: null }),
 	voice: 'default-voice',
-	stylePrompt: null,
-	outputs: { subtitles: true, dub: true },
-	volumeVocal: 1.0,
-	backgroundVolume: 0.25,
 	...overrides
 })
 

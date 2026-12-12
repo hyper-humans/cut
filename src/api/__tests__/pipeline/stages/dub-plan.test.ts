@@ -6,7 +6,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import * as path from 'node:path'
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 
-import { DEFAULT_GLOBAL_CONFIG, type ResolvedProjectConfig } from '@api/config/global-config'
+import { DEFAULT_GLOBAL_CONFIG, resolveProjectConfig, type ResolvedProjectConfig } from '@api/config/global-config'
 import { dubPlanPath, readDubPlan, readTranscript, subtitlesPath, transcriptPath, writeSubtitles } from '@api/pipeline/artifacts'
 import type { StageContext } from '@api/pipeline/engine'
 import type { SubtitlesFile, Transcript } from '@api/pipeline/types'
@@ -14,17 +14,8 @@ import { dubPlanStage } from '@api/pipeline/stages/dub-plan'
 
 const PROJECT_ID = '22222222-2222-4222-8222-222222222222'
 
-const CONFIG: ResolvedProjectConfig = {
-	sourceLanguage: 'zh',
-	targetLanguage: 'vi',
-	providerName: null,
-	provider: null,
-	voice: 'unused', // dub_plan không dùng voice — resolve voice là việc config.ts
-	stylePrompt: null,
-	outputs: { subtitles: true, dub: true },
-	volumeVocal: 1,
-	backgroundVolume: 0.25
-}
+// Fixture resolve thật (ticket 05 — sections đầy đủ từ CODE defaults)
+const CONFIG: ResolvedProjectConfig = resolveProjectConfig(DEFAULT_GLOBAL_CONFIG, { config: null })
 
 const SUBTITLES: SubtitlesFile = {
 	segments: [

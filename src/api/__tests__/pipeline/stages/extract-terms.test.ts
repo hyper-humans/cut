@@ -6,7 +6,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import * as path from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test'
 
-import { DEFAULT_GLOBAL_CONFIG, type ProviderEntry, type ResolvedProjectConfig } from '@api/config/global-config'
+import { DEFAULT_GLOBAL_CONFIG, resolveProjectConfig, type ProviderEntry, type ResolvedProjectConfig } from '@api/config/global-config'
 import type { StageContext } from '@api/pipeline/engine'
 import type { Transcript } from '@api/pipeline/types'
 import { buildUserPrompt, chunkTranscriptByBudget, extractTermsStage, parseTermEntries } from '@api/pipeline/stages/extract-terms'
@@ -73,16 +73,12 @@ const transcript = (segments: Array<{ text: string; id?: string }>): Transcript 
 	}))
 })
 
+// Fixture resolve thật (ticket 05 — sections đầy đủ từ CODE defaults)
 const configOf = (provider: ProviderEntry | null): ResolvedProjectConfig => ({
-	sourceLanguage: 'zh',
-	targetLanguage: 'vi',
+	...resolveProjectConfig(DEFAULT_GLOBAL_CONFIG, { config: null }),
 	providerName: provider?.name ?? null,
 	provider,
-	voice: 'v',
-	stylePrompt: null,
-	outputs: { subtitles: true, dub: true },
-	volumeVocal: 1,
-	backgroundVolume: 0.25
+	voice: 'v'
 })
 
 let tempDir = ''

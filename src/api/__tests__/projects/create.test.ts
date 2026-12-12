@@ -4,9 +4,10 @@ import { eq, like } from 'drizzle-orm'
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 
 import { db } from '../../../db'
-import { projects } from '../../../db/schema'
+import { appConfig, projects } from '../../../db/schema'
 import { api } from '@api/index'
 import { inputPath } from '@api/shared/project-storage'
+import { saveGlobalConfig } from '@api/config/global-config'
 
 // Seam đã duyệt (ticket 02): HTTP seam — api.handle(new Request(...)), không cần
 // server listen. PROJECTS_DIR trỏ sang temp dir (getProjectsDir đọc env lúc gọi
@@ -17,11 +18,16 @@ let tempDir: string
 // sạch row test ngay cả khi test fail trước khi kịp push id vào projectRowIds.
 let runPrefix: string
 const projectRowIds: string[] = []
+// app_config singleton (DB dev dùng chung — row thật có API keys) — save & restore
+let priorConfigRow: { id: number; data: Record<string, unknown>; updatedAt: Date } | null = null
 
 beforeEach(async () => {
 	tempDir = await mkdtemp(path.join('/tmp', 'hypercut-projects-'))
 	process.env.PROJECTS_DIR = tempDir
 	runPrefix = `hypercut-p-${crypto.randomUUID().slice(0, 8)}-`
+	const [row] = await db.select().from(appConfig).where(eq(appConfig.id, 1))
+	priorConfigRow = row ?? null
+	if (row) await db.delete(appConfig).where(eq(appConfig.id, 1))
 })
 
 afterEach(async () => {
@@ -31,6 +37,13 @@ afterEach(async () => {
 	await db.delete(projects).where(like(projects.name, `${runPrefix}%`))
 	projectRowIds.length = 0
 	await rm(tempDir, { recursive: true, force: true })
+	await db.delete(appConfig).where(eq(appConfig.id, 1))
+	if (priorConfigRow) {
+		await db
+			.insert(appConfig)
+			.values({ id: priorConfigRow.id, data: priorConfigRow.data, updatedAt: priorConfigRow.updatedAt })
+		priorConfigRow = null
+	}
 })
 
 // Bun không tự set Content-Length khi tạo Request từ string body, còn XHR thật
@@ -219,5 +232,115 @@ describe('POST /api/projects', () => {
 		expect(await readdir(tempDir)).toEqual([])
 		const [row] = await db.select().from(projects).where(eq(projects.name, name))
 		expect(row).toBeUndefined()
+	})
+})
+
+// ── Ticket 05: global config là default template — lúc tạo project, config
+// được materialize ĐẦY ĐỦ từ global defaults tại thời điểm tạo lên row
+// (projects.config). Pipeline resolve config CHỈ từ project row từ đó về sau.
+
+async function createVideo(name: string): Promise<{ id: string }> {
+	const res = await create('materialize-bytes', {
+		'x-file-name': encodeURIComponent(name),
+		'content-type': 'video/mp4',
+		'content-length': '18'
+	})
+	expect(res.status).toBe(201)
+	const row = (await res.json()) as { id: string }
+	projectRowIds.push(row.id)
+	return row
+}
+
+async function configOf(pid: string): Promise<Record<string, unknown>> {
+	const [row] = await db.select().from(projects).where(eq(projects.id, pid))
+	return (row?.config ?? null) as Record<string, unknown>
+}
+
+describe('POST /api/projects — config materialize từ global lúc tạo (ticket 05)', () => {
+	test('app_config rỗng → materialize FULL config từ CODE defaults (không field nào bỏ trống)', async () => {
+		const { id } = await createVideo(`${runPrefix}materialize-defaults.mp4`)
+		const config = await configOf(id)
+		// Literal độc lập — worked example từ DEFAULT_GLOBAL_CONFIG (spec §4):
+		// mọi field của template đều có mặt trên row ngay từ lúc tạo.
+		expect(config).toEqual({
+			sourceLanguage: 'zh',
+			targetLanguage: 'vi',
+			providerName: null,
+			voice: 'hub:doanhdoanh-vietnamese-vi-nmh19xx',
+			stylePrompt: null,
+			outputs: { subtitles: true, dub: true },
+			volumeVocal: 1.0,
+			backgroundVolume: 0.25,
+			demux: { maxDuration: 14400 },
+			separate: { model: 'htdemucs', device: 'auto' },
+			transcribe: { model: 'qwen-audio-3.1-asr-flash-filetrans', pollIntervalMs: 3000, timeoutMs: 7200000 },
+			extractTerms: { tokenBudget: 8000, charsPerToken: 3.5 },
+			subtitles: {
+				constraints: {
+					vi: {
+						maxCharsPerLine: 42,
+						cps: 17,
+						minCueDuration: 0.625,
+						maxCueDuration: 7,
+						extensionMin: 0.5,
+						extensionMax: 2
+					}
+				},
+				style: {
+					fontName: '',
+					fontSize: 24,
+					outline: 1,
+					blur: 1,
+					marginV: 30,
+					primaryColour: '&H00FFFFFF',
+					outlineColour: '&H00000000'
+				}
+			},
+			dubPlan: { minUnitDur: 1.0, maxMergeGap: 0.8, cpsTTS: { vi: 13 } },
+			dubFit: { absorbRatio: 0.6, gapFloor: 1.2, speedTolerance: 0.2, maxSpeed: 1.4 }
+		})
+	})
+
+	test('global có data → materialize snapshot từ global LÚC TẠO; apiKey KHÔNG bao giờ lên project', async () => {
+		await saveGlobalConfig({
+			demux: { maxDuration: 600 },
+			separate: { model: 'custom-sep-model' },
+			transcribe: { model: 'asr-model-x', apiKey: 'sk-secret-do-not-materialize', pollIntervalMs: 1500, timeoutMs: 900000 },
+			llmProviders: {
+				entries: [{ name: 'prov-a', baseUrl: 'https://x/v1', apiKey: 'k-provider', model: 'm', concurrency: 2 }],
+				defaultName: 'prov-a'
+			},
+			extractTerms: { tokenBudget: 5000 },
+			subtitles: { style: { fontSize: 30 }, constraints: { vi: { cps: 19 } } },
+			dubPlan: { cpsTTS: { vi: 15 } },
+			dubFit: { maxSpeed: 1.9 },
+			tts: { defaultVoice: 'hub:custom-voice' },
+			mux: { volumeVocal: 0.7, backgroundVolume: 0.33 }
+		})
+
+		const { id } = await createVideo(`${runPrefix}materialize-snapshot.mp4`)
+		const config = await configOf(id)
+		// Scalar fields + sections từ global lúc tạo (đỉnh deep-merge với defaults)
+		expect(config.sourceLanguage).toBe('zh')
+		expect(config.targetLanguage).toBe('vi')
+		expect(config.providerName).toBe('prov-a') // defaultName chốt lúc tạo
+		expect(config.voice).toBe('hub:custom-voice')
+		expect(config.stylePrompt).toBeNull()
+		expect(config.outputs).toEqual({ subtitles: true, dub: true })
+		expect(config.volumeVocal).toBe(0.7)
+		expect(config.backgroundVolume).toBe(0.33)
+		expect(config.demux).toEqual({ maxDuration: 600 })
+		expect(config.separate).toEqual({ model: 'custom-sep-model', device: 'auto' })
+		expect(config.extractTerms).toEqual({ tokenBudget: 5000, charsPerToken: 3.5 })
+		expect(config.dubPlan).toEqual({ minUnitDur: 1.0, maxMergeGap: 0.8, cpsTTS: { vi: 15 } })
+		expect(config.dubFit).toEqual({ absorbRatio: 0.6, gapFloor: 1.2, speedTolerance: 0.2, maxSpeed: 1.9 })
+		expect((config.subtitles as { style: { fontSize: number } }).style.fontSize).toBe(30)
+		expect((config.subtitles as { constraints: { vi: { cps: number } } }).constraints.vi.cps).toBe(19)
+
+		// transcribe materialize KHÔNG apiKey — credential toàn cục, chỉ đọc lúc chạy
+		expect(config.transcribe).toEqual({ model: 'asr-model-x', pollIntervalMs: 1500, timeoutMs: 900000 })
+		const raw = JSON.stringify(config)
+		expect(raw).not.toContain('sk-secret-do-not-materialize')
+		expect(raw).not.toContain('k-provider')
 	})
 })

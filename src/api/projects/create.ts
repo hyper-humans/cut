@@ -16,6 +16,8 @@ import { projects } from '../../db/schema'
 import { inputPartPath, inputPath, projectDirPath } from '../shared/project-storage'
 import { deriveProjectName, resolveInputExtension } from './storage'
 import { MAX_FILE_SIZE } from '../shared/upload-limits'
+import { getGlobalConfig } from '../config/global-config'
+import { materializeProjectConfig } from '../config/project-config'
 
 export const projectsCreate = new Elysia({ name: 'projects-create' }).post(
 	'/projects',
@@ -85,9 +87,14 @@ export const projectsCreate = new Elysia({ name: 'projects-create' }).post(
 		// stream vào input.<ext>.part → rename → update 'ready'.
 		let rowId: string | null = null
 		try {
+			// Ticket 05: global config là default template — materialize ĐẦY ĐỦ config
+			// từ global TẠI THỜI ĐIỂM TẠO lên row. Pipeline resolve CHỈ từ project row
+			// từ đó về sau; đổi global sau này không đụng project đã tồn tại.
+			// (apiKey/llmProviders không materialize — credentials stay global-only.)
+			const global = await getGlobalConfig()
 			const [inserted] = await db
 				.insert(projects)
-				.values({ name, status: 'uploading' })
+				.values({ name, status: 'uploading', config: materializeProjectConfig(global) })
 				.returning()
 			rowId = inserted.id
 

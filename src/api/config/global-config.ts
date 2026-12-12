@@ -6,8 +6,18 @@ import { eq } from 'drizzle-orm'
 import { t, type TSchema } from 'elysia'
 
 import { db } from '../../db'
-import { appConfig, type Project, type ProjectConfigData } from '../../db/schema'
+import {
+	appConfig,
+	type Project,
+	type ProjectConfigData,
+	type SubtitleConstraint,
+	type SubtitleStyle
+} from '../../db/schema'
 import { isPlainObject } from '../shared/json'
+
+// Shape subtitle constraint/style sống ở db/schema.ts (storage dùng chung với
+// Project config materialized) — re-export giữ nguyên mặt import cũ.
+export type { SubtitleConstraint, SubtitleStyle } from '../../db/schema'
 
 // ── Types ───────────────────────────────────────────────────────────────────
 
@@ -19,25 +29,6 @@ export interface ProviderEntry {
 	apiKey: string
 	model: string
 	concurrency: number
-}
-
-export interface SubtitleConstraint {
-	maxCharsPerLine: number
-	cps: number
-	minCueDuration: number
-	maxCueDuration: number
-	extensionMin: number
-	extensionMax: number
-}
-
-export interface SubtitleStyle {
-	fontName: string
-	fontSize: number
-	outline: number
-	blur: number
-	marginV: number
-	primaryColour: string
-	outlineColour: string
 }
 
 // Global config v1 — đủ 17 keys theo bảng pipeline-step-spec §3. Shape phẳng
@@ -55,9 +46,11 @@ export interface GlobalConfig {
 	mux: { volumeVocal: number; backgroundVolume: number }
 }
 
-// Project config đã resolve (GLOSSARY Project config): field nullable của row
-// được thay bằng default Global config. `provider` là entry đã tra theo
-// providerName (cache key LLM stages cần baseUrl + model).
+// Project config đã resolve. Ticket 05 (pipeline-run-controls): global config
+// chỉ là default template — mọi PROJECT FIELD resolve CHỈ từ project row
+// (materialized đầy đủ lúc tạo; row legacy thiếu → default CODE, không merge
+// global lúc đọc). Riêng credentials vẫn toàn cục: `provider` tra từ global
+// theo providerName lúc gọi — key resolution giữ nguyên hành vi.
 export interface ResolvedProjectConfig {
 	sourceLanguage: string
 	targetLanguage: string
@@ -68,6 +61,15 @@ export interface ResolvedProjectConfig {
 	outputs: { subtitles: boolean; dub: boolean }
 	volumeVocal: number
 	backgroundVolume: number
+	// ── Sections pipeline materialized lúc tạo (resolve CHỈ từ project row) ──
+	demux: { maxDuration: number }
+	separate: { model: string; device: string }
+	// KHÔNG apiKey — executor đọc credential từ global snapshot lúc stage chạy
+	transcribe: { model: string; pollIntervalMs: number; timeoutMs: number }
+	extractTerms: { tokenBudget: number; charsPerToken: number }
+	subtitles: { constraints: Record<string, SubtitleConstraint>; style: SubtitleStyle }
+	dubPlan: { minUnitDur: number; maxMergeGap: number; cpsTTS: Record<string, number> }
+	dubFit: { absorbRatio: number; gapFloor: number; speedTolerance: number; maxSpeed: number }
 }
 
 // ── Defaults (canonical — bảng keys spec pipeline-step-spec §3) ─────────────
@@ -112,8 +114,9 @@ export const DEFAULT_GLOBAL_CONFIG: GlobalConfig = {
 
 // Default source/target language (pipeline-step-spec §3: sourceLanguage (zh),
 // targetLanguage (vi)); outputs mặc định full pipeline (cả 2 checkbox bật).
-const DEFAULT_SOURCE_LANGUAGE = 'zh'
-const DEFAULT_TARGET_LANGUAGE = 'vi'
+// Export cho materializeProjectConfig (ticket 05) — cùng defaults lúc resolve.
+export const DEFAULT_SOURCE_LANGUAGE = 'zh'
+export const DEFAULT_TARGET_LANGUAGE = 'vi'
 
 // ── Deep merge (object merge từng nhánh; array/scalar/null thay thế) ────────
 
@@ -150,16 +153,21 @@ export async function saveGlobalConfig(patch: Record<string, unknown>): Promise<
 }
 
 // ── Lookup theo ngôn ngữ — fallback `vi` (spec §4) ──────────────────────────
+// Nhận structurally cả GlobalConfig lẫn ResolvedProjectConfig (executors đọc
+// từ ctx.config sau ticket 05 — global chỉ còn credentials).
 
-export function subtitleConstraintsFor(global: GlobalConfig, lang: string): SubtitleConstraint {
-	return global.subtitles.constraints[lang] ?? global.subtitles.constraints.vi
+export function subtitleConstraintsFor(
+	cfg: { subtitles: { constraints: Record<string, SubtitleConstraint> } },
+	lang: string
+): SubtitleConstraint {
+	return cfg.subtitles.constraints[lang] ?? cfg.subtitles.constraints.vi
 }
 
-export function cpsTTSFor(global: GlobalConfig, lang: string): number {
-	return global.dubPlan.cpsTTS[lang] ?? global.dubPlan.cpsTTS.vi
+export function cpsTTSFor(cfg: { dubPlan: { cpsTTS: Record<string, number> } }, lang: string): number {
+	return cfg.dubPlan.cpsTTS[lang] ?? cfg.dubPlan.cpsTTS.vi
 }
 
-// ── Project config resolve (field nullable → default global, GLOSSARY) ──────
+// ── Project config resolve (ticket 05 — CHỈ project row) ────────────────────
 
 // Provider entry theo providerName — STRICT: project chọn entry → entry PHẢI
 // tồn tại; tên lạ = lỗi cấu hình tường minh → throw (không fallback im lặng
@@ -200,8 +208,10 @@ export interface ResolveProjectConfigOptions {
 	lenientProvider?: boolean
 }
 
-// Sync theo global truyền vào — caller fetch global 1 lần (không double-read;
-// global đổi giữa chừng là việc của lần evaluate/call kế).
+// Sync theo global truyền vào — caller fetch global 1 lần (không double-read).
+// Global CHỈ phục vụ credentials (provider entry theo providerName + hiển thị
+// defaultName khi project chưa chọn); mọi project field + section pipeline
+// resolve từ row — thiếu (row legacy/trước ticket 05) → default CODE.
 export function resolveProjectConfig(
 	global: GlobalConfig,
 	row: Pick<Project, 'config'>,
@@ -213,14 +223,26 @@ export function resolveProjectConfig(
 		targetLanguage: cfg.targetLanguage ?? DEFAULT_TARGET_LANGUAGE,
 		providerName: cfg.providerName ?? global.llmProviders.defaultName,
 		provider: opts.lenientProvider ? providerEntryOrNull(global, cfg.providerName) : resolveProvider(global, cfg.providerName),
-		voice: cfg.voice ?? global.tts.defaultVoice,
+		voice: cfg.voice ?? DEFAULT_GLOBAL_CONFIG.tts.defaultVoice,
 		stylePrompt: cfg.stylePrompt ?? null,
 		outputs: {
 			subtitles: cfg.outputs?.subtitles ?? true,
 			dub: cfg.outputs?.dub ?? true
 		},
-		volumeVocal: cfg.volumeVocal ?? global.mux.volumeVocal,
-		backgroundVolume: cfg.backgroundVolume ?? global.mux.backgroundVolume
+		volumeVocal: cfg.volumeVocal ?? DEFAULT_GLOBAL_CONFIG.mux.volumeVocal,
+		backgroundVolume: cfg.backgroundVolume ?? DEFAULT_GLOBAL_CONFIG.mux.backgroundVolume,
+		demux: deepMergeConfig(DEFAULT_GLOBAL_CONFIG.demux, cfg.demux ?? {}),
+		separate: deepMergeConfig(DEFAULT_GLOBAL_CONFIG.separate, cfg.separate ?? {}),
+		// apiKey cố tình vắng mặt ở đây — executor lấy từ global snapshot lúc chạy
+		transcribe: {
+			model: cfg.transcribe?.model ?? DEFAULT_GLOBAL_CONFIG.transcribe.model,
+			pollIntervalMs: cfg.transcribe?.pollIntervalMs ?? DEFAULT_GLOBAL_CONFIG.transcribe.pollIntervalMs,
+			timeoutMs: cfg.transcribe?.timeoutMs ?? DEFAULT_GLOBAL_CONFIG.transcribe.timeoutMs
+		},
+		extractTerms: deepMergeConfig(DEFAULT_GLOBAL_CONFIG.extractTerms, cfg.extractTerms ?? {}),
+		subtitles: deepMergeConfig(DEFAULT_GLOBAL_CONFIG.subtitles, cfg.subtitles ?? {}),
+		dubPlan: deepMergeConfig(DEFAULT_GLOBAL_CONFIG.dubPlan, cfg.dubPlan ?? {}),
+		dubFit: deepMergeConfig(DEFAULT_GLOBAL_CONFIG.dubFit, cfg.dubFit ?? {})
 	}
 }
 

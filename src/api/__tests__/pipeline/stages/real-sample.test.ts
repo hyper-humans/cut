@@ -12,7 +12,7 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import * as path from 'node:path'
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 
-import { DEFAULT_GLOBAL_CONFIG, type ResolvedProjectConfig } from '@api/config/global-config'
+import { DEFAULT_GLOBAL_CONFIG, resolveProjectConfig, type ResolvedProjectConfig } from '@api/config/global-config'
 import {
 	backgroundWavPath,
 	metadataPath,
@@ -51,17 +51,11 @@ const hasSample = await Bun.file(SAMPLE_PATH).exists()
 
 const PROJECT_ID = 'proj-00000000-0000-4000-8000-000000000000'
 
-const CONFIG_STUB = {
-	sourceLanguage: 'zh',
-	targetLanguage: 'vi',
-	providerName: null,
-	provider: null,
-	voice: 'test-voice',
-	stylePrompt: null,
-	outputs: { subtitles: true, dub: true },
-	volumeVocal: 1,
-	backgroundVolume: 0.25
-} as ResolvedProjectConfig
+// Fixture resolve thật (ticket 05 — sections đầy đủ từ CODE defaults)
+const CONFIG_STUB: ResolvedProjectConfig = {
+	...resolveProjectConfig(DEFAULT_GLOBAL_CONFIG, { config: null }),
+	voice: 'test-voice'
+}
 
 // mux verify dùng voice vi thật cho dub chain (dub_tts Piper)
 const CONFIG_MUX_STUB = { ...CONFIG_STUB, voice: PIPER_VOICE } as ResolvedProjectConfig

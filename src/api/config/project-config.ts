@@ -8,7 +8,12 @@
 // shape).
 import type { ProjectConfigData } from '../../db/schema'
 import { isPlainObject } from '../shared/json'
-import { PROJECT_CONFIG_PATCH_KEYS } from './global-config'
+import {
+	DEFAULT_SOURCE_LANGUAGE,
+	DEFAULT_TARGET_LANGUAGE,
+	PROJECT_CONFIG_PATCH_KEYS,
+	type GlobalConfig
+} from './global-config'
 
 type PatchResult = { ok: true; value: ProjectConfigData } | { ok: false; error: string }
 
@@ -61,9 +66,10 @@ export function validateProjectConfigPatch(raw: unknown): PatchResult {
 }
 
 // Merge patch vào raw config hiện có — field không đụng giữ nguyên; explicit
-// null ghi đè thành null (resolve sẽ lấy default global). Nhánh outputs merge
+// null ghi đè thành null (resolve lấy default). Nhánh outputs merge
 // SÂU từng sub-key — patch {outputs:{subtitles:false}} không được nhấn nút mất
-// outputs.dub (flip âm thầm).
+// outputs.dub (flip âm thầm). Các section materialized (ticket 05) không nằm
+// trong PATCH schema → giữ nguyên qua spread.
 export function mergeProjectConfig(
 	current: ProjectConfigData | null | undefined,
 	patch: ProjectConfigData
@@ -73,4 +79,38 @@ export function mergeProjectConfig(
 		merged.outputs = { ...(current?.outputs ?? {}), ...patch.outputs }
 	}
 	return merged
+}
+
+// ── Materialize lúc tạo project (ticket 05 — global config chỉ là template) ──
+//
+// Snapshot ĐẦY ĐỦ defaults pipeline từ global config TẠI THỜI ĐIỂM TẠO lên
+// project row. Từ đó pipeline resolve CHỈ từ project row — đổi global sau đó
+// không đụng project nào đã tồn tại (chỉ project MỚI nhận defaults mới).
+// CHỈ TRỪ credentials: `transcribe.apiKey` và `llmProviders.entries` không bao
+// giờ lên project (key resolution vẫn đọc global lúc chạy); `providerName`
+// materialize = defaultName của global lúc tạo (lựa chọn chốt lúc tạo — null
+// khi global chưa có default).
+export function materializeProjectConfig(global: GlobalConfig): ProjectConfigData {
+	return {
+		sourceLanguage: DEFAULT_SOURCE_LANGUAGE,
+		targetLanguage: DEFAULT_TARGET_LANGUAGE,
+		providerName: global.llmProviders.defaultName,
+		voice: global.tts.defaultVoice,
+		stylePrompt: null,
+		outputs: { subtitles: true, dub: true },
+		volumeVocal: global.mux.volumeVocal,
+		backgroundVolume: global.mux.backgroundVolume,
+		demux: structuredClone(global.demux),
+		separate: structuredClone(global.separate),
+		// apiKey bị loại CỐ Ý — credential toàn cục, không materialize xuống project
+		transcribe: {
+			model: global.transcribe.model,
+			pollIntervalMs: global.transcribe.pollIntervalMs,
+			timeoutMs: global.transcribe.timeoutMs
+		},
+		extractTerms: structuredClone(global.extractTerms),
+		subtitles: structuredClone(global.subtitles),
+		dubPlan: structuredClone(global.dubPlan),
+		dubFit: structuredClone(global.dubFit)
+	}
 }

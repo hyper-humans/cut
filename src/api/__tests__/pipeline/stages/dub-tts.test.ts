@@ -9,7 +9,7 @@ import { mkdir, mkdtemp, readdir, rm, stat } from 'node:fs/promises'
 import * as path from 'node:path'
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 
-import { DEFAULT_GLOBAL_CONFIG, type ResolvedProjectConfig } from '@api/config/global-config'
+import { DEFAULT_GLOBAL_CONFIG, resolveProjectConfig, type ResolvedProjectConfig } from '@api/config/global-config'
 import {
 	dubTtsDir,
 	dubTtsManifestPath,
@@ -27,16 +27,10 @@ import type { DubPlan } from '@api/pipeline/types'
 const PROJECT_ID = '33333333-3333-4333-8333-333333333333'
 const VOICE = 'test-voice'
 
+// Fixture resolve thật (ticket 05 — sections đầy đủ từ CODE defaults)
 const CONFIG: ResolvedProjectConfig = {
-	sourceLanguage: 'zh',
-	targetLanguage: 'vi',
-	providerName: null,
-	provider: null,
-	voice: VOICE,
-	stylePrompt: null,
-	outputs: { subtitles: true, dub: true },
-	volumeVocal: 1,
-	backgroundVolume: 0.25
+	...resolveProjectConfig(DEFAULT_GLOBAL_CONFIG, { config: null }),
+	voice: VOICE
 }
 
 const planOf3: DubPlan = {

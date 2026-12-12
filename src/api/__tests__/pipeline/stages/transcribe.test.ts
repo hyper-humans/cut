@@ -13,7 +13,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 
 import { db } from '../../../../db'
 import { appConfig, projects, stageStates } from '../../../../db/schema'
-import { DEFAULT_GLOBAL_CONFIG, type GlobalConfig, type ResolvedProjectConfig } from '@api/config/global-config'
+import { DEFAULT_GLOBAL_CONFIG, resolveProjectConfig, type GlobalConfig, type ResolvedProjectConfig } from '@api/config/global-config'
 import type { StageContext } from '@api/pipeline/engine'
 import { activeRunExists, evaluate, resetEngineForTests, runStage, waitForIdle } from '@api/pipeline/engine'
 import { clearProjectBusForTests } from '@api/pipeline/events'
@@ -111,16 +111,10 @@ function globalOf(overrides: Partial<GlobalConfig['transcribe']> = {}): GlobalCo
 	return global
 }
 
+// Fixture resolve thật (ticket 05 — sections đầy đủ từ CODE defaults)
 const configOf = (): ResolvedProjectConfig => ({
-	sourceLanguage: 'zh',
-	targetLanguage: 'vi',
-	providerName: null,
-	provider: null,
-	voice: 'v',
-	stylePrompt: null,
-	outputs: { subtitles: true, dub: true },
-	volumeVocal: 1,
-	backgroundVolume: 0.25
+	...resolveProjectConfig(DEFAULT_GLOBAL_CONFIG, { config: null }),
+	voice: 'v'
 })
 
 async function makeCtx(opts: { vocal?: 'ok' | 'missing' | 'corrupt'; global?: GlobalConfig } = {}): Promise<StageContext> {
