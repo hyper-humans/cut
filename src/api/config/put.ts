@@ -2,12 +2,12 @@
 // (spec effort §4). Validate thủ công qua validateGlobalConfigPatch — Elysia
 // 1.4 Clean/lenient trước handler (Value.Clean thay giá trị sai kiểu bằng {})
 // nên không thể 400 chính xác qua pipeline schema; schema vẫn là khai báo
-// canonical trong global-config.ts. Đổi config → evaluate + dispatch mọi
-// project có stage_states (config nằm trong cache key → done rơi về ready đúng
-// chỗ; run đang active → ready chạy ngay — spec §4 "re-run tự nhiên").
+// canonical trong global-config.ts. Ticket 05 (pipeline-run-controls): global
+// config chỉ là DEFAULT TEMPLATE — PUT KHÔNG đụng bất kỳ project nào đã tồn
+// tại (không config sweep — engine path đã xoá); chỉ project MỚI materialize
+// defaults mới lúc tạo.
 import { Elysia } from 'elysia'
 
-import { evaluateAllProjectsForConfigChange } from '../pipeline/engine'
 import {
 	deepMergeConfig,
 	getGlobalConfig,
@@ -34,8 +34,8 @@ export const configPut = new Elysia({ name: 'config-put' }).put('/config', async
 	}
 
 	const saved: GlobalConfig = await saveGlobalConfig(result.value)
-	// Evaluate + dispatch mọi project có stage_states — cache key chứa config →
-	// done rơi về ready đúng chỗ (re-entry tự nhiên; run active → chạy ngay)
-	await evaluateAllProjectsForConfigChange()
+	// KHÔNG evaluate/dispatch project nào (ticket 05): pipeline resolve config
+	// CHỈ từ project row materialized lúc tạo — đổi global sau tạo không đụng
+	// project đang tồn tại; re-run vẫn là con đường duy nhất chạy lại.
 	return saved
 })

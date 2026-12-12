@@ -15,7 +15,6 @@ import { STAGE_IDS, stageOutputs, type StageId } from '@api/pipeline/graph'
 import {
 	activeRunExists,
 	evaluate,
-	evaluateAllProjectsForConfigChange,
 	evaluateAndDispatchAfter,
 	resetEngineForTests,
 	runStage,
@@ -435,9 +434,9 @@ describe('termbase gate plumbing', () => {
 			}
 		}
 		try {
-			// config change path — evaluateAllProjectsForConfigChange không resume
-			const { evaluateAllProjectsForConfigChange } = await import('@api/pipeline/engine')
-			await evaluateAllProjectsForConfigChange([pid])
+			// config change path — evaluateAndDispatchAfter (PATCH project config,
+			// ticket 05) KHÔNG resume: idle → chỉ evaluate, không mở run
+			await evaluateAndDispatchAfter(pid)
 			expect(translateRuns).toBe(0) // idle → pending chờ run/re-run kế, không tự chạy
 			expect(activeRunExists(pid)).toBe(false)
 			expect((await readStates(pid)).translate?.status).toBe('pending')
@@ -446,59 +445,7 @@ describe('termbase gate plumbing', () => {
 		}
 	})
 
-	test('sweeper scope — evaluateAllProjectsForConfigChange chỉ đụng project được truyền vào', async () => {
-		// Regression: sweeper unscoped evaluate MỌI row trong stage_states — gồm
-		// project thật ngoài fixture. Process test trỏ PROJECTS_DIR vào temp dir
-		// rỗng → integrity sai → status project thật bị đè (từng phá project dev
-		// thật khi chạy `bun test`). Victim 'done' ngoài scope phải nguyên vẹn.
-		const [victim] = await db
-			.insert(projects)
-			.values({ name: `sweeper-victim-${crypto.randomUUID().slice(0, 8)}`, status: 'ready' })
-			.returning()
-		for (const stage of STAGE_IDS) {
-			await db
-				.insert(stageStates)
-				.values({ projectId: victim.id, stageId: stage, status: 'done' })
-		}
-		try {
-			const pid = await projectReadyForExtract()
-			await evaluateAllProjectsForConfigChange([pid])
-			const victimStates = await db.select().from(stageStates).where(eq(stageStates.projectId, victim.id))
-			expect(victimStates.length).toBe(STAGE_IDS.length)
-			for (const s of victimStates) {
-				expect(s.status).toBe('done')
-			}
-		} finally {
-			await db.delete(stageStates).where(eq(stageStates.projectId, victim.id))
-			await db.delete(projects).where(eq(projects.id, victim.id))
-		}
-	})
-
-	test('sweeper scope — unscoped (path PUT /api/config) bỏ qua project không có dir dưới PROJECTS_DIR', async () => {
-		// Regression 2: route PUT /api/config gọi sweeper KHÔNG truyền ids — trong
-		// process test (PROJECTS_DIR = temp dir của file khác do bun test chạy cùng
-		// process) đánh trúng project thật ngoài fixture: integrity sai → done bị
-		// đè. Rule: sweeper chỉ chạm project mà project dir của nó tồn tại dưới
-		// PROJECTS_DIR hiện tại — victim không có dir → bỏ qua nguyên vẹn.
-		const [victim] = await db
-			.insert(projects)
-			.values({ name: `sweeper-victim-${crypto.randomUUID().slice(0, 8)}`, status: 'ready' })
-			.returning()
-		for (const stage of STAGE_IDS) {
-			await db
-				.insert(stageStates)
-				.values({ projectId: victim.id, stageId: stage, status: 'done' })
-		}
-		try {
-			await evaluateAllProjectsForConfigChange() // unscoped — đúng path của route
-			const victimStates = await db.select().from(stageStates).where(eq(stageStates.projectId, victim.id))
-			expect(victimStates.length).toBe(STAGE_IDS.length)
-			for (const s of victimStates) {
-				expect(s.status).toBe('done')
-			}
-		} finally {
-			await db.delete(stageStates).where(eq(stageStates.projectId, victim.id))
-			await db.delete(projects).where(eq(projects.id, victim.id))
-		}
-	})
+	// (ticket 05) Config sweep toàn project đã xoá — evaluateAllProjectsForConfig
+	// Change không còn tồn tại; "PUT global không đụng project nào" được pin ở
+	// config/put.test.ts (HTTP seam — victim có dir + outputs vắng phải giữ done).
 })

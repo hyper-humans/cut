@@ -3,7 +3,6 @@
 // per Project), StageExecutor interface + wiring 11 stub. Chạy trong process
 // Elysia (ADR 0002) — không queue/worker.
 import { and, eq } from 'drizzle-orm'
-import { stat } from 'node:fs/promises'
 
 import { db } from '../../db'
 import { projects, stageStates, type GateState, type StageStatus } from '../../db/schema'
@@ -797,40 +796,12 @@ export async function buildPipelineDetail(projectId: string): Promise<PipelineDe
 
 // Config đổi → engine evaluate lại project (v2: chỉ recompute skipped +
 // integrity — KHÔNG tự invalidate/re-run gì; re-run là con đường duy nhất —
-// pipeline-run-controls 02). Dùng bởi config routes (PUT global → tất cả
-// project có stage_states; PATCH project → project đó). Run đang active →
-// dispatch NGAY các stage dispatchable mới (nếu có); không active → chỉ
-// evaluate (pending ngồi chờ run/re-run kế). Cùng dispatch path với gate
-// approve → chỉ cần evaluateAndDispatchAfter.
+// pipeline-run-controls 02). Dùng bởi PATCH project config + gate approve +
+// PATCH terms/cue. Run đang active → dispatch NGAY các stage dispatchable mới
+// (nếu có); không active → chỉ evaluate (pending ngồi chờ run/re-run kế).
 //
-// projectIds (optional) — scope phạm vi evaluate; bỏ qua = MỌI project có
-// stage_states (hành vi PUT global). Test truyền fixture ids: DB dev dùng chung
-// — sweeper unscoped trong process test (PROJECTS_DIR trỏ temp rỗng) từng đè
-// status project thật (regression 'sweeper scope' — engine-gate.test.ts).
-//
-// Guard 'sweeper scope' (regression 2 — path PUT /api/config không truyền ids):
-// chỉ evaluate project mà project dir của nó tồn tại dưới PROJECTS_DIR hiện tại.
-// bun test chạy nhiều file cùng process + hook async xen kẽ — khi route chạy,
-// PROJECTS_DIR có thể là temp dir của file test khác → integrity sai → project
-// thật bị đè status. Dir vắng (prod: project bị xoá ngoài engine) cũng bỏ qua
-// + warn thay vì đè status theo outputs vắng.
-export async function evaluateAllProjectsForConfigChange(projectIds?: string[]): Promise<void> {
-	const candidates =
-		projectIds ??
-		(await db.selectDistinct({ projectId: stageStates.projectId }).from(stageStates)).map((r) => r.projectId)
-	for (const id of candidates) {
-		if (!(await projectDirExists(id))) {
-			console.warn(`[engine] config sweep bỏ qua ${id} — project dir vắng: ${projectDirPath(id)}`)
-			continue
-		}
-		await evaluateAndDispatchAfter(id)
-	}
-}
-
-async function projectDirExists(id: string): Promise<boolean> {
-	try {
-		return (await stat(projectDirPath(id))).isDirectory()
-	} catch {
-		return false
-	}
-}
+// Ticket 05 (pipeline-run-controls): KHÔNG còn config sweep toàn project —
+// evaluateAllProjectsForConfigChange đã xoá. PUT /api/config không đụng project
+// nào (pipeline resolve config CHỈ từ project row materialized lúc tạo); đổi
+// config per-project đi qua PATCH /api/projects/:id/config →
+// evaluateAndDispatchAfter (path này).

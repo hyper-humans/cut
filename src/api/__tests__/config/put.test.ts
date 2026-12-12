@@ -1,9 +1,12 @@
+import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import * as path from 'node:path'
 import { eq } from 'drizzle-orm'
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 
 import { db } from '../../../db'
-import { appConfig } from '../../../db/schema'
+import { appConfig, projects, stageStates } from '../../../db/schema'
 import { api } from '@api/index'
+import { STAGE_IDS } from '@api/pipeline/graph'
 
 // app_config singleton — save & restore quanh test (DB dev dùng chung)
 let priorRow: { id: number; data: Record<string, unknown>; updatedAt: Date } | null = null
@@ -102,29 +105,45 @@ describe('PUT /api/config', () => {
 		expect(res.status).toBe(400)
 	})
 
-	test('sweeper scope — PUT config dưới PROJECTS_DIR ngoại lai không đè project không có dir', async () => {
-		// Regression (sweeper scope path 2 — config/put.ts:39): route PUT gọi
-		// evaluateAllProjectsForConfigChange() UNSCOPED. Process test khác
-		// (bun test chạy cùng process, hook async xen kẽ) hoặc worktree khác
-		// (cùng DATABASE_URL) có PROJECTS_DIR trỏ dir không chứa project thật →
-		// integrity sai theo PROJECTS_DIR lạ → status project thật bị đè. Sweeper
-		// chỉ được chạm project mà project dir tồn tại dưới PROJECTS_DIR hiện tại.
-		const { projects, stageStates } = await import('../../../db/schema')
-		const { STAGE_IDS } = await import('@api/pipeline/graph')
+	// ── Ticket 05: global config chỉ là default template — PUT KHÔNG đụng bất
+	// kỳ project nào đã tồn tại (config sweep toàn project chết hẳn); chỉ project
+	// MỚI (materialize lúc tạo) nhận defaults mới. ──
+
+	test('PUT config KHÔNG đụng project đã tồn tại — config lẫn stage status giữ nguyên', async () => {
+		// Victim có dir dưới PROJECTS_DIR + status done nhưng outputs VẮNG trên
+		// disk — nếu PUT còn evaluate project (sweep cũ) thì integrity flip
+		// done → pending ngay. Ticket 05: PUT không được đụng project nào.
+		const tempDir = await mkdtemp(path.join('/tmp', 'hypercut-config-put-'))
+		const priorEnv = process.env.PROJECTS_DIR
+		process.env.PROJECTS_DIR = tempDir
 		const [victim] = await db
 			.insert(projects)
-			.values({ name: `config-put-victim-${crypto.randomUUID().slice(0, 8)}`, status: 'ready' })
+			.values({
+				name: `config-put-victim-${crypto.randomUUID().slice(0, 8)}`,
+				status: 'ready',
+				// config materialized từ defaults CŨ lúc tạo — PUT global không được sửa
+				config: { voice: 'hub:old-voice', demux: { maxDuration: 3600 } } as never
+			})
 			.returning()
 		for (const stage of STAGE_IDS) {
-			await db
-				.insert(stageStates)
-				.values({ projectId: victim.id, stageId: stage, status: 'done' })
+			await db.insert(stageStates).values({ projectId: victim.id, stageId: stage, status: 'done' })
 		}
-		const priorEnv = process.env.PROJECTS_DIR
-		process.env.PROJECTS_DIR = '/tmp/hypercut-config-put-foreign-' + crypto.randomUUID().slice(0, 8)
+		await mkdir(path.join(tempDir, victim.id), { recursive: true })
 		try {
-			const res = await put({ demux: { maxDuration: 600 } })
+			const res = await put({ tts: { defaultVoice: 'hub:new-voice' }, demux: { maxDuration: 600 } })
 			expect(res.status).toBe(200)
+
+			// global thực sự đổi (PUT vẫn có tác dụng cho defaults MỚI)
+			const res2 = await api.handle(new Request('http://localhost/api/config'))
+			const global = (await res2.json()) as { tts: { defaultVoice: string }; demux: { maxDuration: number } }
+			expect(global.tts.defaultVoice).toBe('hub:new-voice')
+			expect(global.demux.maxDuration).toBe(600)
+
+			// project đã tồn tại: config NGUYÊN VẸN — snapshot lúc tạo không bị đụng
+			const [row] = await db.select().from(projects).where(eq(projects.id, victim.id))
+			expect(row.config).toEqual({ voice: 'hub:old-voice', demux: { maxDuration: 3600 } })
+
+			// status KHÔNG bị evaluate đè (outputs vắng trên disk — PUT không evaluate)
 			const victimStates = await db.select().from(stageStates).where(eq(stageStates.projectId, victim.id))
 			expect(victimStates.length).toBe(STAGE_IDS.length)
 			for (const s of victimStates) {
@@ -135,6 +154,46 @@ describe('PUT /api/config', () => {
 			else process.env.PROJECTS_DIR = priorEnv
 			await db.delete(stageStates).where(eq(stageStates.projectId, victim.id))
 			await db.delete(projects).where(eq(projects.id, victim.id))
+			await rm(tempDir, { recursive: true, force: true })
+		}
+	})
+
+	test('PUT config chỉ đụng project MỚI — project tạo sau PUT materialize defaults mới', async () => {
+		const tempDir = await mkdtemp(path.join('/tmp', 'hypercut-config-put-new-'))
+		const priorEnv = process.env.PROJECTS_DIR
+		process.env.PROJECTS_DIR = tempDir
+		let newId: string | null = null
+		try {
+			const res = await put({ tts: { defaultVoice: 'hub:new-defaults' }, mux: { volumeVocal: 0.66 } })
+			expect(res.status).toBe(200)
+
+			// Project MỚI qua POST /api/projects — materialize FULL defaults MỚI lúc tạo
+			const createRes = await api.handle(
+				new Request('http://localhost/api/projects', {
+					method: 'POST',
+					body: 'new-defaults',
+					headers: {
+						'x-file-name': encodeURIComponent('after-put.mp4'),
+						'content-type': 'video/mp4',
+						'content-length': '12'
+					}
+				})
+			)
+			expect(createRes.status).toBe(201)
+			const created = (await createRes.json()) as { id: string }
+			newId = created.id
+			const [row] = await db.select().from(projects).where(eq(projects.id, created.id))
+			expect(row.config?.voice).toBe('hub:new-defaults')
+			expect(row.config?.volumeVocal).toBe(0.66)
+			expect(row.config?.demux).toEqual({ maxDuration: 14400 }) // phần không đụng → default
+		} finally {
+			if (priorEnv === undefined) delete process.env.PROJECTS_DIR
+			else process.env.PROJECTS_DIR = priorEnv
+			if (newId) {
+				await db.delete(projects).where(eq(projects.id, newId))
+				await rm(path.join(tempDir, newId), { recursive: true, force: true })
+			}
+			await rm(tempDir, { recursive: true, force: true })
 		}
 	})
 })
