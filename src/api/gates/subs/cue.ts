@@ -34,10 +34,12 @@ export const cuePatch = new Elysia({ name: 'cue-patch' }).patch(
 		const [row] = await db.select().from(projects).where(eq(projects.id, params.id))
 		// Global fetch 1 lần — resolve nhận global làm param (không double-read).
 		// Lenient provider: cue edit chỉ cần constraints theo targetLanguage —
-		// providerName lạ (entry bị xoá) không chặn sửa text.
+		// providerName lạ (entry bị xoá) không chặn sửa text. Ticket 05:
+		// constraints từ PROJECT config (materialized lúc tạo), global chỉ còn
+		// vai trò credentials cho resolve.
 		const global = await getGlobalConfig()
 		const config = resolveProjectConfig(global, row, { lenientProvider: true })
-		const constraints = subtitleConstraintsFor(global, config.targetLanguage)
+		const constraints = subtitleConstraintsFor(config, config.targetLanguage)
 
 		const edited = applyCueTextEdit(subtitles, params.cueId, body.text, constraints)
 		if (!edited) return status(404, { error: `không có cue ${params.cueId}` })

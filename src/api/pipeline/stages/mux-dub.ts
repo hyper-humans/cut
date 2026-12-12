@@ -200,7 +200,7 @@ export const muxDubStage: StageExecutor = {
 			vocalPath: fittedPath,
 			backgroundPath,
 			srtName: subtitlesOn ? null : 'vi.srt',
-			style: ctx.global.subtitles.style,
+			style: ctx.config.subtitles.style, // ticket 05 — project config
 			mixFilter: mix,
 			outPath
 		})

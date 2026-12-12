@@ -2,7 +2,7 @@
 // approved + transcript.json (word timestamps) → dub/plan.json. 1 unit per
 // segment, merge forward-only, estDur chỉ để flag — KHÔNG trim/split (v1).
 // Pure compute — không fs/db/Elysia; executor (stages/dub-plan.ts) lo IO.
-import { cpsTTSFor, type GlobalConfig, type ResolvedProjectConfig } from '../../config/global-config'
+import { cpsTTSFor, type ResolvedProjectConfig } from '../../config/global-config'
 import { speechWindow } from './cue-timing'
 import type { DubPlan, DubPlanFlag, DubUnit, SubtitleCue, SubtitleSegment, TranscriptSegment } from '../types'
 
@@ -109,11 +109,12 @@ export function planDubUnits(input: PlanUnitsInput): DubPlan {
 	return { units }
 }
 
-// Config planner từ snapshot config lúc stage start (nguyên tắc 13)
-export function planConfigOf(global: GlobalConfig, config: ResolvedProjectConfig): PlanUnitConfig {
+// Config planner từ snapshot project config lúc stage start (nguyên tắc 13;
+// ticket 05 — dubPlan/cpsTTS thuộc project config materialized, không còn global)
+export function planConfigOf(config: ResolvedProjectConfig): PlanUnitConfig {
 	return {
-		minUnitDur: global.dubPlan.minUnitDur,
-		maxMergeGap: global.dubPlan.maxMergeGap,
-		cpsTTS: cpsTTSFor(global, config.targetLanguage)
+		minUnitDur: config.dubPlan.minUnitDur,
+		maxMergeGap: config.dubPlan.maxMergeGap,
+		cpsTTS: cpsTTSFor(config, config.targetLanguage)
 	}
 }

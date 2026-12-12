@@ -86,11 +86,12 @@ export const separateStage: StageExecutor = {
 		} catch {
 			throw stageError('load', 'original.wav không đọc được — demux phải done trước', { stageId: 'separate' })
 		}
-		const device = await resolveDevice(ctx.global.separate.device, {
+		// Ticket 05: model/device từ ctx.config (project row materialized)
+		const device = await resolveDevice(ctx.config.separate.device, {
 			platform: process.platform,
 			hasCuda: detectCuda
 		})
-		ctx.publishLog(`separate: device=${device} model=${ctx.global.separate.model}`)
+		ctx.publishLog(`separate: device=${device} model=${ctx.config.separate.model}`)
 
 		// ── Phase infer — uvx demucs two-stems ─────────────────────────────────
 		await ctx.setPhase('infer')
@@ -108,7 +109,7 @@ export const separateStage: StageExecutor = {
 					'demucs',
 					'--two-stems=vocals',
 					'-n',
-					ctx.global.separate.model,
+					ctx.config.separate.model,
 					'--device',
 					device,
 					'--segment',
@@ -129,11 +130,11 @@ export const separateStage: StageExecutor = {
 				}
 			)
 			await ctx.setPid(null)
-			ensureExit('infer', 'uvx demucs', res, { model: ctx.global.separate.model, device })
+			ensureExit('infer', 'uvx demucs', res, { model: ctx.config.separate.model, device })
 
 			// Stems demucs: <out>/<model>/<track>/vocals.wav + no_vocals.wav
 			// (track = tên file input không extension — original.wav → 'original')
-			const stemDir = path.join(demucsDir, ctx.global.separate.model, 'original')
+			const stemDir = path.join(demucsDir, ctx.config.separate.model, 'original')
 			const vocalsPath = path.join(stemDir, 'vocals.wav')
 			const noVocalsPath = path.join(stemDir, 'no_vocals.wav')
 			for (const stem of [vocalsPath, noVocalsPath]) {
@@ -142,7 +143,7 @@ export const separateStage: StageExecutor = {
 				} catch {
 					const entries = await readdir(stemDir).catch(() => [] as string[])
 					throw stageError('infer', `demucs không sinh stem ${path.basename(stem)}`, {
-						model: ctx.global.separate.model,
+						model: ctx.config.separate.model,
 						stemDir,
 						found: entries
 					})

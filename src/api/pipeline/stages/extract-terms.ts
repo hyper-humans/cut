@@ -199,7 +199,7 @@ export const extractTermsStage: StageExecutor = {
 		)
 		await ctx.setPhase('extract')
 
-		const { tokenBudget, charsPerToken } = ctx.global.extractTerms
+		const { tokenBudget, charsPerToken } = ctx.config.extractTerms // ticket 05 — project config
 		const chunks = chunkTranscriptByBudget(transcript.segments, tokenBudget, charsPerToken)
 		const limiter = createConcurrencyLimiter(entry.concurrency)
 

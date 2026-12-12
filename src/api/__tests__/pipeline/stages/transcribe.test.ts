@@ -117,7 +117,11 @@ const configOf = (): ResolvedProjectConfig => ({
 	voice: 'v'
 })
 
-async function makeCtx(opts: { vocal?: 'ok' | 'missing' | 'corrupt'; global?: GlobalConfig } = {}): Promise<StageContext> {
+async function makeCtx(opts: {
+	vocal?: 'ok' | 'missing' | 'corrupt'
+	global?: GlobalConfig
+	config?: ResolvedProjectConfig
+} = {}): Promise<StageContext> {
 	await mkdir(projectDir, { recursive: true })
 	if (opts.vocal === 'ok' || opts.vocal === undefined) await genFixtureWav(path.join(projectDir, 'vocal.wav'))
 	else if (opts.vocal === 'corrupt') await writeFile(path.join(projectDir, 'vocal.wav'), 'đây không phải wav')
@@ -126,7 +130,7 @@ async function makeCtx(opts: { vocal?: 'ok' | 'missing' | 'corrupt'; global?: Gl
 		stageId: 'transcribe',
 		projectDir,
 		global: opts.global ?? globalOf(),
-		config: configOf(),
+		config: opts.config ?? configOf(),
 		publishLog: (line) => logs.push(line),
 		publishProgress: () => {},
 		setPhase: async (phase) => {
@@ -382,7 +386,12 @@ describe('phase poll', () => {
 	})
 
 	test('quá transcribe.timeoutMs → throw phase poll (không poll vô hạn)', async () => {
-		const ctx = await makeCtx({ global: globalOf({ pollIntervalMs: 3000, timeoutMs: 10_000 }) })
+		// ticket 05: model/poll/timeout đọc từ ctx.config (project row) — global
+		// chỉ còn transcribe.apiKey
+		const base = configOf()
+		const ctx = await makeCtx({
+			config: { ...base, transcribe: { ...base.transcribe, pollIntervalMs: 3000, timeoutMs: 10_000 } }
+		})
 		const error = await runTranscribe(ctx, makeDeps()).catch((e: unknown) => e)
 		expect(phaseOf(error)).toBe('poll')
 		expect((error as Error).message).toContain('timeout')

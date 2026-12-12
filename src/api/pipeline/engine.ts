@@ -37,8 +37,10 @@ export interface StageContext {
 	projectId: string
 	stageId: StageId
 	projectDir: string
-	// Snapshot config LÚC STAGE START — stage giữ nguyên giá trị tới khi xong
-	// (nguyên tắc 13 pipeline-step-spec)
+	// Snapshot LÚC STAGE START — stage giữ nguyên giá trị tới khi xong (nguyên
+	// tắc 13 pipeline-step-spec). Ticket 05: `config` (project, materialized lúc
+	// tạo) là nguồn truth cho mọi giá trị pipeline; `global` CHỈ còn credentials
+	// (transcribe.apiKey) — llmProviders entries đi qua config.provider.
 	global: GlobalConfig
 	config: ResolvedProjectConfig
 	publishLog: (line: string) => void

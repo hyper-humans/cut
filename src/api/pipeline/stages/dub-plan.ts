@@ -32,7 +32,7 @@ export const dubPlanStage: StageExecutor = {
 				segments: subtitles.segments,
 				cues: subtitles.cues,
 				transcriptSegments: transcript.segments,
-				config: planConfigOf(ctx.global, ctx.config)
+				config: planConfigOf(ctx.config) // ticket 05 — project config
 			})
 		} catch (error) {
 			throw stageError('plan', error instanceof Error ? error.message : String(error), {

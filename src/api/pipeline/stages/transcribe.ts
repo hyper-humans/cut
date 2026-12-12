@@ -187,7 +187,10 @@ async function probeWavDurationSeconds(wavPath: string, ctx: StageContext): Prom
 // ── Core 6 phases — executor thật gọi với deps thật; test inject deps ───────
 
 export async function runTranscribe(ctx: StageContext, deps: TranscribeDeps): Promise<void> {
-	const cfg = ctx.global.transcribe
+	// Ticket 05: model/pollIntervalMs/timeoutMs từ ctx.config (project row
+	// materialized lúc tạo); CHỈ apiKey là credential — vẫn đọc global snapshot
+	const cfg = ctx.config.transcribe
+	const apiKey = ctx.global.transcribe.apiKey
 	const language = ctx.config.sourceLanguage
 	const vocalPath = vocalWavPath(ctx.projectId)
 	const tempDir = path.join(ctx.projectDir, TRANSCRIBE_TEMP_DIR)
@@ -200,7 +203,7 @@ export async function runTranscribe(ctx: StageContext, deps: TranscribeDeps): Pr
 	} catch {
 		throw stageError('encode', 'vocal.wav không đọc được — separate phải done trước', { stageId: 'transcribe' })
 	}
-	if (!cfg.apiKey) {
+	if (!apiKey) {
 		throw stageError('submit', 'transcribe.apiKey chưa set — PUT /api/config {"transcribe":{"apiKey":"…"}}', {
 			stageId: 'transcribe',
 			model: cfg.model
@@ -260,7 +263,7 @@ export async function runTranscribe(ctx: StageContext, deps: TranscribeDeps): Pr
 		await ctx.setPhase('submit')
 		const submit = await submitFileTranscription({
 			gateway: deps.dashscopeGateway,
-			apiKey: cfg.apiKey,
+			apiKey,
 			model: cfg.model,
 			fileUrl: publicUrl,
 			language
@@ -271,7 +274,7 @@ export async function runTranscribe(ctx: StageContext, deps: TranscribeDeps): Pr
 		await ctx.setPhase('poll')
 		const outcome = await pollTask(deps, {
 			gateway: deps.dashscopeGateway,
-			apiKey: cfg.apiKey,
+			apiKey,
 			taskId: submit.taskId,
 			pollIntervalMs: cfg.pollIntervalMs,
 			timeoutMs: cfg.timeoutMs,

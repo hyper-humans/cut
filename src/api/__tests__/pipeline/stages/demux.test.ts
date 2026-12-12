@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import * as path from 'node:path'
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 
-import { DEFAULT_GLOBAL_CONFIG, type ResolvedProjectConfig } from '@api/config/global-config'
+import { DEFAULT_GLOBAL_CONFIG, resolveProjectConfig, type ResolvedProjectConfig } from '@api/config/global-config'
 import { metadataPath, originalWavPath, mutedMp4Path } from '@api/pipeline/artifacts'
 import type { MetadataFile, MetadataInput } from '@api/pipeline/types'
 import type { StageContext } from '@api/pipeline/engine'
@@ -179,17 +179,11 @@ afterEach(async () => {
 	await rm(tempDir, { recursive: true, force: true })
 })
 
-const CONFIG_STUB = {
-	sourceLanguage: 'zh',
-	targetLanguage: 'vi',
-	providerName: null,
-	provider: null,
-	voice: 'test-voice',
-	stylePrompt: null,
-	outputs: { subtitles: true, dub: true },
-	volumeVocal: 1,
-	backgroundVolume: 0.25
-} as ResolvedProjectConfig
+// Fixture resolve thật (ticket 05 — sections đầy đủ từ CODE defaults)
+const CONFIG_STUB: ResolvedProjectConfig = {
+	...resolveProjectConfig(DEFAULT_GLOBAL_CONFIG, { config: null }),
+	voice: 'test-voice'
+}
 
 interface CtxRecorder {
 	ctx: StageContext
@@ -199,19 +193,22 @@ interface CtxRecorder {
 	pids: Array<number | null>
 }
 
-function makeCtx(globalDemuxMaxDuration?: number): CtxRecorder {
+function makeCtx(configDemuxMaxDuration?: number): CtxRecorder {
 	const phases: string[] = []
 	const logs: string[] = []
 	const progress: number[] = []
 	const pids: Array<number | null> = []
 	const global = structuredClone(DEFAULT_GLOBAL_CONFIG)
-	if (globalDemuxMaxDuration !== undefined) global.demux.maxDuration = globalDemuxMaxDuration
+	// ticket 05: pipeline values đọc từ ctx.config (project row materialized) —
+	// ctx.global chỉ còn credentials
+	const config: ResolvedProjectConfig = { ...CONFIG_STUB }
+	if (configDemuxMaxDuration !== undefined) config.demux = { maxDuration: configDemuxMaxDuration }
 	const ctx: StageContext = {
 		projectId: 'proj-00000000-0000-4000-8000-000000000000',
 		stageId: 'demux',
 		projectDir,
 		global,
-		config: CONFIG_STUB,
+		config,
 		publishLog: (line) => logs.push(line),
 		publishProgress: (p) => progress.push(p),
 		setPhase: async (p) => {
@@ -389,7 +386,7 @@ describe('demuxStage.run — preflight fail thật qua executor', () => {
 		expect((detail as { checks: Array<{ check: string }> }).checks.some((c) => c.check === 'no-video-stream')).toBe(true)
 	})
 
-	test('duration 1s > demux.maxDuration 0.5 (config qua ctx.global) → check5', async () => {
+	test('duration 1s > demux.maxDuration 0.5 (config qua ctx.config — ticket 05) → check5', async () => {
 		await genValidMp4()
 		const { detail } = await expectPreflightFail(0.5)
 		expect((detail as { checks: Array<{ check: string }> }).checks.some((c) => c.check === 'duration-out-of-range')).toBe(true)
