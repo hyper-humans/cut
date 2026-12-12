@@ -33,7 +33,7 @@ const FADE_SECONDS = 0.05 // fade out 50 ms khi truncate (Phụ lục A)
 const FIT_TEMP_DIR = '.fit-tmp'
 
 function fitConfigOf(ctx: StageContext): FitUnitConfig {
-	const fit = ctx.global.dubFit
+	const fit = ctx.config.dubFit // ticket 05 — project config, không phải global
 	return { absorbRatio: fit.absorbRatio, gapFloor: fit.gapFloor, speedTolerance: fit.speedTolerance, maxSpeed: fit.maxSpeed }
 }
 

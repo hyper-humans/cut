@@ -193,7 +193,7 @@ async function readJson(path: string, message: string): Promise<unknown> {
 
 export const buildSubtitlesStage: StageExecutor = {
   async run(ctx: StageContext): Promise<void> {
-    const constraints = subtitleConstraintsFor(ctx.global, ctx.config.targetLanguage);
+    const constraints = subtitleConstraintsFor(ctx.config, ctx.config.targetLanguage); // ticket 05 — project config
     const maxCueChars = 2 * constraints.maxCharsPerLine; // ceiling 84 = 2×42 (Phụ lục A)
 
     // ── Phase prepare ─────────────────────────────────────────────────────

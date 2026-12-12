@@ -8,7 +8,7 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import * as path from 'node:path'
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 
-import { DEFAULT_GLOBAL_CONFIG, type ResolvedProjectConfig, type SubtitleStyle } from '@api/config/global-config'
+import { DEFAULT_GLOBAL_CONFIG, resolveProjectConfig, type ResolvedProjectConfig, type SubtitleStyle } from '@api/config/global-config'
 import { metadataPath, mutedMp4Path, originalWavPath, subMp4Path, viSrtPath } from '@api/pipeline/artifacts'
 import { runSpawn } from '@api/pipeline/spawn'
 import { probeMediaJson } from '@api/pipeline/stages/demux'
@@ -25,16 +25,10 @@ const SRT_CONTENT = '1\r\n00:00:00,000 --> 00:00:00,900\r\nXin chào thế giớ
 
 const PROJECT_ID = '55555555-5555-5555-8555-555555555555'
 
+// Fixture resolve thật (ticket 05 — sections đầy đủ từ CODE defaults)
 const CONFIG: ResolvedProjectConfig = {
-	sourceLanguage: 'zh',
-	targetLanguage: 'vi',
-	providerName: null,
-	provider: null,
-	voice: 'test-voice',
-	stylePrompt: null,
-	outputs: { subtitles: true, dub: true },
-	volumeVocal: 1,
-	backgroundVolume: 0.25
+	...resolveProjectConfig(DEFAULT_GLOBAL_CONFIG, { config: null }),
+	voice: 'test-voice'
 }
 
 const METADATA: MetadataFile = {

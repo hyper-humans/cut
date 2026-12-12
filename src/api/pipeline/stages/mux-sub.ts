@@ -126,7 +126,7 @@ export const muxSubStage: StageExecutor = {
 			mutedPath,
 			wavPath,
 			srtName: 'vi.srt',
-			style: ctx.global.subtitles.style,
+			style: ctx.config.subtitles.style, // ticket 05 — project config
 			outPath
 		})
 		const opts: SpawnOptions = {

@@ -1,11 +1,15 @@
-// PATCH /api/projects/:id/cues/:cueId (ticket 06 — subs gate §5.2): chỉnh CHỈ
-// text — route = HTTP orchestration (guard 404/400, read/write artifacts,
-// resolve config + constraints, gọi service, dispatch engine khi gate
-// approved); domain logic (normalize text, re-derive lines/cps, recompute
-// CPS_VIOLATION, re-ghép textFinal) ở service cue-edit.ts. vi.srt luôn
-// regenerate (derivation luôn đồng bộ với subtitles.json — nguồn burn). Gate
-// approved → engine evaluate lại (cache key downstream lệch → re-run).
-// merge/split cue/sửa timing → 400 (v1 không cho — provenance sạch).
+// PATCH /api/projects/:id/cues/:cueId (ticket 06 — subs gate §5.2): chỉnh
+// CHỈ text — route = HTTP orchestration (guard 404/400, read/write artifacts,
+// resolve config + constraints, gọi service, invalidation khi gate approved);
+// domain logic (normalize text, re-derive lines/cps, recompute CPS_VIOLATION,
+// re-ghép textFinal) ở service cue-edit.ts. vi.srt luôn regenerate (derivation
+// luôn đồng bộ với subtitles.json — nguồn burn). Gate approved → invalidation
+// TƯỜNG MINH dùng chung routine re-run v2 (resetSubtreeAndRun belowOnly):
+// subtree BELOW build_subtitles (cả 2 nhánh fan-out — mux_sub + dub chain) về
+// pending EAGER (xoá artifacts/logs + event reset) rồi resume ngầm — build_subtitles
+// KHÔNG chạy lại (subtitles.json vừa được route ghi theo edit) và subs gate
+// stays approved (subtree không chứa stage giữ gate — story 18). merge/split
+// cue/sửa timing → 400 (v1 không cho — provenance sạch).
 // Lỗi: 404 project/subtitles/cue; 400 body sai.
 import { eq } from 'drizzle-orm'
 import { Elysia } from 'elysia'
@@ -16,7 +20,7 @@ import { findProjectRow } from '../../shared/project-storage'
 import { readJsonBody } from '../../shared/json'
 import { readSubtitles, writeSubtitles } from '../../pipeline/artifacts'
 import { getGlobalConfig, resolveProjectConfig, subtitleConstraintsFor } from '../../config/global-config'
-import { evaluateAndDispatchAfter } from '../../pipeline/engine'
+import { resetSubtreeAndRun } from '../../pipeline/engine'
 import { applyCueTextEdit, syncViSrt, validateCueText } from './cue-edit'
 
 export const cuePatch = new Elysia({ name: 'cue-patch' }).patch(
@@ -34,19 +38,25 @@ export const cuePatch = new Elysia({ name: 'cue-patch' }).patch(
 		const [row] = await db.select().from(projects).where(eq(projects.id, params.id))
 		// Global fetch 1 lần — resolve nhận global làm param (không double-read).
 		// Lenient provider: cue edit chỉ cần constraints theo targetLanguage —
-		// providerName lạ (entry bị xoá) không chặn sửa text.
+		// providerName lạ (entry bị xoá) không chặn sửa text. Ticket 05:
+		// constraints từ PROJECT config (materialized lúc tạo), global chỉ còn
+		// vai trò credentials cho resolve.
 		const global = await getGlobalConfig()
 		const config = resolveProjectConfig(global, row, { lenientProvider: true })
-		const constraints = subtitleConstraintsFor(global, config.targetLanguage)
+		const constraints = subtitleConstraintsFor(config, config.targetLanguage)
 
 		const edited = applyCueTextEdit(subtitles, params.cueId, body.text, constraints)
 		if (!edited) return status(404, { error: `không có cue ${params.cueId}` })
 
 		await writeSubtitles(params.id, subtitles)
 		await syncViSrt(params.id, subtitles.cues)
-		// gate approved → subtitle edit đổi artifact downstream consume → evaluate
-		// + resume (cache key lệch → fan-out re-run ngay, kể cả khi không run active)
-		if (row?.subsGate === 'approved') await evaluateAndDispatchAfter(params.id, { resume: true })
+		// gate approved → invalidation tường minh: reset fan-out bên dưới rồi
+		// resume ngầm (run active → cascade hiện hữu nhặt khi đủ điều kiện, không
+		// mở run thứ hai; idle → mở run). Không 409 busy — guard đó là của re-run.
+		if (row?.subsGate === 'approved') {
+			const result = await resetSubtreeAndRun(params.id, 'build_subtitles', { belowOnly: true })
+			if (!result.ok && result.reason === 'not-found') return status(404)
+		}
 		return { cue: edited.cue, textFinal: edited.textFinal, gate: row?.subsGate ?? null }
 	}
 )

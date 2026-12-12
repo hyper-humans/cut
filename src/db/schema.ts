@@ -29,9 +29,36 @@ export type StageStatus = 'pending' | 'running' | 'done' | 'failed' | 'stopped' 
 // tới lượt trên đường đi
 export type GateState = 'awaiting-review' | 'approved'
 
+// Subtitle constraint theo ngôn ngữ (map key = targetLanguage) + style burn-in
+// ASS — shape storage dùng chung bởi Global config lẫn Project config
+// materialized (ticket 05); định nghĩa ở schema (layer db) để cả 2 phía import
+// không cycle. Giá trị canonical trong DEFAULT_GLOBAL_CONFIG (global-config.ts).
+export interface SubtitleConstraint {
+	maxCharsPerLine: number
+	cps: number
+	minCueDuration: number
+	maxCueDuration: number
+	extensionMin: number
+	extensionMax: number
+}
+
+export interface SubtitleStyle {
+	fontName: string
+	fontSize: number
+	outline: number
+	blur: number
+	marginV: number
+	primaryColour: string
+	outlineColour: string
+}
+
 // Project config (pipeline-step-spec §3) — CHỈ fields định sẵn, không generic
-// override; field thiếu/null → lấy default từ Global config lúc resolve
-// (src/api/config/global-config.ts). Shape storage thô — mọi field optional.
+// override. Ticket 05 (pipeline-run-controls): global config chỉ là DEFAULT
+// TEMPLATE — lúc tạo project, config được materialize ĐẦY ĐỦ từ global defaults
+// lên row này (kể cả các section pipeline: demux/separate/transcribe — KHÔNG
+// apiKey — credential toàn cục); pipeline resolve CHỈ từ project row. Field
+// thiếu/null chỉ còn trên row legacy (trước ticket 05) → resolve lấy default
+// CODE (src/api/config/global-config.ts). Shape storage thô — mọi field optional.
 export interface ProjectConfigData {
 	sourceLanguage?: string | null
 	targetLanguage?: string | null
@@ -41,6 +68,15 @@ export interface ProjectConfigData {
 	outputs?: { subtitles?: boolean | null; dub?: boolean | null }
 	volumeVocal?: number | null
 	backgroundVolume?: number | null
+	// ── Sections pipeline materialized từ global lúc tạo (ticket 05) ──
+	demux?: { maxDuration?: number }
+	separate?: { model?: string; device?: string }
+	// KHÔNG có apiKey — credential stays global-only, resolve lúc stage chạy
+	transcribe?: { model?: string; pollIntervalMs?: number; timeoutMs?: number }
+	extractTerms?: { tokenBudget?: number; charsPerToken?: number }
+	subtitles?: { constraints?: Record<string, SubtitleConstraint>; style?: SubtitleStyle }
+	dubPlan?: { minUnitDur?: number; maxMergeGap?: number; cpsTTS?: Record<string, number> }
+	dubFit?: { absorbRatio?: number; gapFloor?: number; speedTolerance?: number; maxSpeed?: number }
 }
 
 export const projects = pgTable('projects', {

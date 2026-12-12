@@ -1,23 +1,35 @@
-import { eq, like } from 'drizzle-orm'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import * as path from 'node:path'
+import { and, eq, like } from 'drizzle-orm'
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 
 import { db } from '../../../db'
-import { appConfig, projects } from '../../../db/schema'
+import { appConfig, projects, stageStates } from '../../../db/schema'
 import { api } from '@api/index'
+import { stageOutputs, STAGE_IDS, type StageId } from '@api/pipeline/graph'
+import { activeRunExists, buildSnapshot, resetEngineForTests } from '@api/pipeline/engine'
+import { clearProjectBusForTests } from '@api/pipeline/events'
 
 // DB dev dùng chung: restore app_config singleton + xoá đúng row project test
 let priorConfigRow: { id: number; data: Record<string, unknown>; updatedAt: Date } | null = null
 let runPrefix: string
 const projectRowIds: string[] = []
+// PATCH outputs toggle đụng engine thật — PROJECTS_DIR trỏ temp dir riêng
+let tempDir: string
 
 beforeEach(async () => {
 	const [row] = await db.select().from(appConfig).where(eq(appConfig.id, 1))
 	priorConfigRow = row ?? null
 	if (row) await db.delete(appConfig).where(eq(appConfig.id, 1))
 	runPrefix = `hypercut-pcfg-${crypto.randomUUID().slice(0, 8)}-`
+	tempDir = await mkdtemp(path.join('/tmp', 'hypercut-pcfg-'))
+	process.env.PROJECTS_DIR = tempDir
 })
 
 afterEach(async () => {
+	resetEngineForTests()
+	clearProjectBusForTests()
+	delete process.env.PROJECTS_DIR
 	for (const id of projectRowIds) await db.delete(projects).where(eq(projects.id, id))
 	await db.delete(projects).where(like(projects.name, `${runPrefix}%`))
 	projectRowIds.length = 0
@@ -28,6 +40,7 @@ afterEach(async () => {
 			.values({ id: priorConfigRow.id, data: priorConfigRow.data, updatedAt: priorConfigRow.updatedAt })
 		priorConfigRow = null
 	}
+	await rm(tempDir, { recursive: true, force: true })
 })
 
 async function createProject(config?: Record<string, unknown>): Promise<string> {
@@ -139,5 +152,99 @@ describe('PATCH /api/projects/:id/config', () => {
 	test('project không tồn tại → 404', async () => {
 		const res = await patch('22222222-2222-4222-8222-222222222222', { targetLanguage: 'en' })
 		expect(res.status).toBe(404)
+	})
+})
+
+// ── Ticket 05 (story 19/21): PATCH outputs toggles → CHỈ recompute skipped;
+// bật lại outputs mà artifacts còn trên disk → done trở lại (integrity —
+// evaluate v2 outputs-presence); KHÔNG reset status khác; KHÔNG auto re-run
+// (idle → không mở run, re-run tay là con đường duy nhất). HTTP seam — route
+// gọi engine thật, executor registry không đụng (không có gì được dispatch). ──
+
+async function projectAllDone(): Promise<string> {
+	const pid = await createProject()
+	await mkdir(path.join(tempDir, pid), { recursive: true })
+	for (const stage of STAGE_IDS) {
+		for (const rel of stageOutputs(stage)) {
+			const abs = path.join(tempDir, pid, rel)
+			await mkdir(path.dirname(abs), { recursive: true })
+			await writeFile(abs, `done-${stage}`)
+		}
+		await db
+			.insert(stageStates)
+			.values({ projectId: pid, stageId: stage, status: 'done', phase: null })
+	}
+	await db.update(projects).set({ termbaseGate: 'approved', subsGate: 'approved' }).where(eq(projects.id, pid))
+	return pid
+}
+
+async function statusesOf(pid: string): Promise<Record<string, string>> {
+	const rows = await db.select().from(stageStates).where(eq(stageStates.projectId, pid))
+	const map: Record<string, string> = {}
+	for (const r of rows) map[r.stageId] = r.status
+	return map
+}
+
+const DUB_CHAIN: StageId[] = ['dub_plan', 'dub_tts', 'dub_fit', 'mux_dub']
+
+describe('PATCH outputs toggles — chỉ recompute skipped (ticket 05)', () => {
+	test('dub OFF → dub chain skipped; nhánh khác giữ done; KHÔNG mở run; artifact không bị xoá', async () => {
+		const pid = await projectAllDone()
+
+		const res = await patch(pid, { outputs: { dub: false } })
+		expect(res.status).toBe(200)
+
+		const states = await statusesOf(pid)
+		for (const stage of DUB_CHAIN) expect(states[stage], stage).toBe('skipped')
+		expect(states.mux_sub).toBe('done') // nhánh sub không đụng
+		expect(states.demux).toBe('done') // trunk giữ nguyên — KHÔNG reset status khác
+		expect(states.transcribe).toBe('done')
+
+		expect(activeRunExists(pid)).toBe(false) // không auto re-run
+		const snap = await buildSnapshot(pid)
+		expect(snap?.active).toBe(false)
+		// artifacts không đụng — tắt checkbox không phá thành quả cũ (story 19)
+		expect(await Bun.file(path.join(tempDir, pid, 'dub.mp4')).exists()).toBe(true)
+	})
+
+	test('dub bật lại → done TRỞ LẠI (artifacts còn trên disk — integrity, không attempt mới)', async () => {
+		const pid = await projectAllDone()
+		await patch(pid, { outputs: { dub: false } })
+		expect((await statusesOf(pid)).mux_dub).toBe('skipped')
+
+		const dubMp4 = path.join(tempDir, pid, 'dub.mp4')
+		const before = await Bun.file(dubMp4).text()
+
+		const res = await patch(pid, { outputs: { dub: true } })
+		expect(res.status).toBe(200)
+		const states = await statusesOf(pid)
+		for (const stage of DUB_CHAIN) expect(states[stage], stage).toBe('done')
+		expect(await Bun.file(dubMp4).text()).toBe(before) // cùng artifact — không chạy lại
+		expect(activeRunExists(pid)).toBe(false)
+	})
+
+	test('subtitles OFF → mux_sub skipped; mux_dub (dub ON) giữ done — integrity theo outputs', async () => {
+		const pid = await projectAllDone()
+		const res = await patch(pid, { outputs: { subtitles: false } })
+		expect(res.status).toBe(200)
+		const states = await statusesOf(pid)
+		expect(states.mux_sub).toBe('skipped')
+		expect(states.mux_dub).toBe('done') // dub bật + dub.mp4 còn trên disk
+		expect(states.dub_plan).toBe('done')
+	})
+
+	test('idle có stage dispatchable (pending) → PATCH KHÔNG mở run, stage chờ re-run tay (story 21)', async () => {
+		const pid = await projectAllDone()
+		// mux_dub xoá artifact + về pending — đủ điều kiện dispatch nếu có run
+		await rm(path.join(tempDir, pid, 'dub.mp4'), { force: true })
+		await db
+			.update(stageStates)
+			.set({ status: 'pending', phase: null })
+			.where(and(eq(stageStates.projectId, pid), eq(stageStates.stageId, 'mux_dub')))
+
+		const res = await patch(pid, { outputs: { dub: true } })
+		expect(res.status).toBe(200)
+		expect(activeRunExists(pid)).toBe(false) // không resume — KHÔNG tự chạy
+		expect((await statusesOf(pid)).mux_dub).toBe('pending') // chờ re-run/re-run kế
 	})
 })

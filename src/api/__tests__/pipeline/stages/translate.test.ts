@@ -13,7 +13,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } fr
 
 import { db } from '../../../../db'
 import { appConfig, projects, stageStates } from '../../../../db/schema'
-import { DEFAULT_GLOBAL_CONFIG, type ProviderEntry, type ResolvedProjectConfig } from '@api/config/global-config'
+import { DEFAULT_GLOBAL_CONFIG, resolveProjectConfig, type ProviderEntry, type ResolvedProjectConfig } from '@api/config/global-config'
 import type { StageContext } from '@api/pipeline/engine'
 import { activeRunExists, evaluate, resetEngineForTests, runStage, waitForIdle } from '@api/pipeline/engine'
 import { clearProjectBusForTests } from '@api/pipeline/events'
@@ -86,16 +86,12 @@ const transcript = (segments: Array<{ text: string; id?: string }>): Transcript 
 	}))
 })
 
+// Fixture resolve thật (ticket 05 — sections đầy đủ từ CODE defaults)
 const configOf = (provider: ProviderEntry | null): ResolvedProjectConfig => ({
-	sourceLanguage: 'zh',
-	targetLanguage: 'vi',
+	...resolveProjectConfig(DEFAULT_GLOBAL_CONFIG, { config: null }),
 	providerName: provider?.name ?? null,
 	provider,
-	voice: 'v',
-	stylePrompt: null,
-	outputs: { subtitles: true, dub: true },
-	volumeVocal: 1,
-	backgroundVolume: 0.25
+	voice: 'v'
 })
 
 const entry = (concurrency = 2): ProviderEntry => ({ name: 'mock', baseUrl, apiKey: 'k', model: 'm', concurrency })

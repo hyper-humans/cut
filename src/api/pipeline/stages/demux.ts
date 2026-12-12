@@ -221,7 +221,7 @@ export const demuxStage: StageExecutor = {
 			throw stageError('preflight', `input ${input.name} không đọc được (stat fail)`, { stageId: 'demux' })
 		}
 		const probe = await probeMediaJson(input.path, io)
-		const failures = preflightFailures({ sizeBytes, probe: probe.json }, ctx.global.demux.maxDuration)
+		const failures = preflightFailures({ sizeBytes, probe: probe.json }, ctx.config.demux.maxDuration)
 		if (failures.length > 0) {
 			const first = failures[0]
 			throw stageError('preflight', `pre-flight fail: ${first.message}`, {

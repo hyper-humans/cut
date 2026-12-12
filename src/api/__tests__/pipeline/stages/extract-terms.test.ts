@@ -6,7 +6,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import * as path from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test'
 
-import { DEFAULT_GLOBAL_CONFIG, type ProviderEntry, type ResolvedProjectConfig } from '@api/config/global-config'
+import { DEFAULT_GLOBAL_CONFIG, resolveProjectConfig, type ProviderEntry, type ResolvedProjectConfig } from '@api/config/global-config'
 import type { StageContext } from '@api/pipeline/engine'
 import type { Transcript } from '@api/pipeline/types'
 import { buildUserPrompt, chunkTranscriptByBudget, extractTermsStage, parseTermEntries } from '@api/pipeline/stages/extract-terms'
@@ -73,16 +73,12 @@ const transcript = (segments: Array<{ text: string; id?: string }>): Transcript 
 	}))
 })
 
+// Fixture resolve thật (ticket 05 — sections đầy đủ từ CODE defaults)
 const configOf = (provider: ProviderEntry | null): ResolvedProjectConfig => ({
-	sourceLanguage: 'zh',
-	targetLanguage: 'vi',
+	...resolveProjectConfig(DEFAULT_GLOBAL_CONFIG, { config: null }),
 	providerName: provider?.name ?? null,
 	provider,
-	voice: 'v',
-	stylePrompt: null,
-	outputs: { subtitles: true, dub: true },
-	volumeVocal: 1,
-	backgroundVolume: 0.25
+	voice: 'v'
 })
 
 let tempDir = ''
@@ -109,13 +105,15 @@ async function makeCtx(opts: { transcript?: Transcript | 'missing'; extractTerms
 		await writeFile(path.join(dir, 'transcript.json'), JSON.stringify(opts.transcript ?? transcript([{ text: '小美去了江湖' }])))
 	}
 	const global = structuredClone(DEFAULT_GLOBAL_CONFIG)
-	if (opts.extractTerms) global.extractTerms = opts.extractTerms
+	// ticket 05: extractTerms đọc từ ctx.config (project row materialized)
+	const config = configOf(opts.provider === undefined ? entry() : opts.provider)
+	if (opts.extractTerms) config.extractTerms = opts.extractTerms
 	return {
 		projectId: pid,
 		stageId: 'extract_terms',
 		projectDir: dir,
 		global,
-		config: configOf(opts.provider === undefined ? entry() : opts.provider),
+		config,
 		publishLog: (line) => logs.push(line),
 		publishProgress: () => {},
 		setPhase: async (phase) => {

@@ -13,6 +13,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } fr
 
 import {
   DEFAULT_GLOBAL_CONFIG,
+  resolveProjectConfig,
   type ProviderEntry,
   type ResolvedProjectConfig,
 } from "@api/config/global-config";
@@ -98,19 +99,16 @@ const transcriptOf = (
   })),
 });
 
+// Fixture resolve thật (ticket 05 — sections đầy đủ từ CODE defaults)
 const configOf = (
   provider: ProviderEntry | null,
   stylePrompt: string | null = null,
 ): ResolvedProjectConfig => ({
-  sourceLanguage: "zh",
-  targetLanguage: "vi",
+  ...resolveProjectConfig(DEFAULT_GLOBAL_CONFIG, { config: null }),
   providerName: provider?.name ?? null,
   provider,
   voice: "v",
   stylePrompt,
-  outputs: { subtitles: true, dub: true },
-  volumeVocal: 1,
-  backgroundVolume: 0.25,
 });
 
 const entry = (concurrency = 2): ProviderEntry => ({

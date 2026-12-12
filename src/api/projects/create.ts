@@ -14,8 +14,11 @@ import { Elysia } from 'elysia'
 import { db } from '../../db'
 import { projects } from '../../db/schema'
 import { inputPartPath, inputPath, projectDirPath } from '../shared/project-storage'
+import { startPipeline } from '../pipeline/engine'
 import { deriveProjectName, resolveInputExtension } from './storage'
 import { MAX_FILE_SIZE } from '../shared/upload-limits'
+import { getGlobalConfig } from '../config/global-config'
+import { materializeProjectConfig } from '../config/project-config'
 
 export const projectsCreate = new Elysia({ name: 'projects-create' }).post(
 	'/projects',
@@ -85,9 +88,14 @@ export const projectsCreate = new Elysia({ name: 'projects-create' }).post(
 		// stream vào input.<ext>.part → rename → update 'ready'.
 		let rowId: string | null = null
 		try {
+			// Ticket 05: global config là default template — materialize ĐẦY ĐỦ config
+			// từ global TẠI THỜI ĐIỂM TẠO lên row. Pipeline resolve CHỈ từ project row
+			// từ đó về sau; đổi global sau này không đụng project đã tồn tại.
+			// (apiKey/llmProviders không materialize — credentials stay global-only.)
+			const global = await getGlobalConfig()
 			const [inserted] = await db
 				.insert(projects)
-				.values({ name, status: 'uploading' })
+				.values({ name, status: 'uploading', config: materializeProjectConfig(global) })
 				.returning()
 			rowId = inserted.id
 
@@ -103,6 +111,27 @@ export const projectsCreate = new Elysia({ name: 'projects-create' }).post(
 				.set({ status: 'ready' })
 				.where(eq(projects.id, rowId))
 				.returning()
+
+			// ── Auto-start (pipeline-run-controls 04) ─────────────────────────────
+			// Upload xong + row ready → mở run + dispatch demux NGAY trong cùng
+			// request, TRƯỚC khi trả 201 (spec Q3: không chặn khi thiếu API key —
+			// demux/separate không cần key; stage thiếu điều kiện tự failed với
+			// error log rõ ràng trên UI qua failStage của engine). Lỗi auto-start
+			// (hiếm) chỉ log warn — create KHÔNG fail. Hook nằm SAU ready-transition
+			// nên upload đứt giữa chừng (nhảy vào catch phía dưới) không bao giờ
+			// để lại run active. startPipeline trả ok:false cũng chỉ warn — với
+			// project vừa tạo là bất khả thi (vừa ready, chưa có run).
+			try {
+				const startResult = await startPipeline(rowId)
+				if (!startResult.ok) {
+					console.warn(
+						`[projects-create] auto-start từ chối (${startResult.reason}) — bỏ qua, project ${rowId} vẫn tạo thành công`
+					)
+				}
+			} catch (autoStartError) {
+				console.warn('[projects-create] auto-start thất bại (bỏ qua — create vẫn 201):', autoStartError)
+			}
+			// ── Kết thúc auto-start ───────────────────────────────────────────────
 
 			return status(201, { id: ready.id, name: ready.name, status: ready.status, createdAt: ready.createdAt })
 		} catch (error) {

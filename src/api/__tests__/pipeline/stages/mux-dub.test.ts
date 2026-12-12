@@ -12,7 +12,7 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import * as path from 'node:path'
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 
-import { DEFAULT_GLOBAL_CONFIG, type ResolvedProjectConfig, type SubtitleStyle } from '@api/config/global-config'
+import { DEFAULT_GLOBAL_CONFIG, resolveProjectConfig, type ResolvedProjectConfig, type SubtitleStyle } from '@api/config/global-config'
 import {
 	backgroundWavPath,
 	dubMp4Path,
@@ -44,17 +44,12 @@ const METADATA: MetadataFile = {
 	audio: { codec: 'aac', sampleRate: 44100, channels: 2, streamIndex: 0 }
 }
 
+// Fixture resolve thật (ticket 05 — sections đầy đủ từ CODE defaults)
 function makeConfig(outputs: { subtitles: boolean; dub: boolean }): ResolvedProjectConfig {
 	return {
-		sourceLanguage: 'zh',
-		targetLanguage: 'vi',
-		providerName: null,
-		provider: null,
+		...resolveProjectConfig(DEFAULT_GLOBAL_CONFIG, { config: null }),
 		voice: 'test-voice',
-		stylePrompt: null,
-		outputs,
-		volumeVocal: 1,
-		backgroundVolume: 0.25
+		outputs
 	}
 }
 

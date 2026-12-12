@@ -1,12 +1,23 @@
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import * as path from 'node:path'
 import { eq, like } from 'drizzle-orm'
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 
 import { db } from '../../../db'
-import { projects } from '../../../db/schema'
+import { appConfig, projects } from '../../../db/schema'
 import { api } from '@api/index'
 import { inputPath } from '@api/shared/project-storage'
+import { saveGlobalConfig } from '@api/config/global-config'
+import { STAGE_IDS, stageOutputs, type StageId } from '@api/pipeline/graph'
+import {
+	activeRunExists,
+	resetEngineForTests,
+	waitForIdle,
+	type StageExecutor
+} from '@api/pipeline/engine'
+import { STAGE_EXECUTORS } from '@api/pipeline/stages/registry'
+import { clearProjectBusForTests } from '@api/pipeline/events'
+import { stageError } from '@api/pipeline/spawn'
 
 // Seam đã duyệt (ticket 02): HTTP seam — api.handle(new Request(...)), không cần
 // server listen. PROJECTS_DIR trỏ sang temp dir (getProjectsDir đọc env lúc gọi
@@ -17,11 +28,32 @@ let tempDir: string
 // sạch row test ngay cả khi test fail trước khi kịp push id vào projectRowIds.
 let runPrefix: string
 const projectRowIds: string[] = []
+// app_config singleton (DB dev dùng chung — row thật có API keys) — save & restore
+let priorConfigRow: { id: number; data: Record<string, unknown>; updatedAt: Date } | null = null
+const executorOriginals = new Map<StageId, StageExecutor>()
+let releaseStages: () => void = () => {}
 
 beforeEach(async () => {
 	tempDir = await mkdtemp(path.join('/tmp', 'hypercut-projects-'))
 	process.env.PROJECTS_DIR = tempDir
 	runPrefix = `hypercut-p-${crypto.randomUUID().slice(0, 8)}-`
+	const [row] = await db.select().from(appConfig).where(eq(appConfig.id, 1))
+	priorConfigRow = row ?? null
+	if (row) await db.delete(appConfig).where(eq(appConfig.id, 1))
+	// Executor seam (tests-map — registry mutable có chủ ý): auto-start (ticket
+	// 04) mở run + dispatch ngay LÚC create — mặc định treo CẢ 11 executor trên
+	// gate promise: project dir giữ nguyên trạng thái upload (không executor thật
+	// chạy ffmpeg trên input rác, không error file đè shape dir mà các test
+	// upload assert). Test flow auto-start ở dưới swap sang fixture chạy thật.
+	const gate = new Promise<void>((r) => (releaseStages = r))
+	for (const stage of STAGE_IDS) {
+		if (!executorOriginals.has(stage)) executorOriginals.set(stage, STAGE_EXECUTORS[stage])
+		STAGE_EXECUTORS[stage] = {
+			run: async () => {
+				await gate
+			}
+		}
+	}
 })
 
 afterEach(async () => {
@@ -30,8 +62,44 @@ afterEach(async () => {
 	for (const id of projectRowIds) await db.delete(projects).where(eq(projects.id, id))
 	await db.delete(projects).where(like(projects.name, `${runPrefix}%`))
 	projectRowIds.length = 0
+	// Release SAU khi row đã xoá — executor treo hồi tiếp → finalizeStage thấy
+	// project mất → bail (không ghi gì vào tempDir trước khi rm). Engine map
+	// reset — không run/cascade nào sót sang test kế.
+	releaseStages()
+	for (const [stage, executor] of executorOriginals) STAGE_EXECUTORS[stage] = executor
+	executorOriginals.clear()
+	resetEngineForTests()
+	clearProjectBusForTests()
 	await rm(tempDir, { recursive: true, force: true })
+	await db.delete(appConfig).where(eq(appConfig.id, 1))
+	if (priorConfigRow) {
+		await db
+			.insert(appConfig)
+			.values({ id: priorConfigRow.id, data: priorConfigRow.data, updatedAt: priorConfigRow.updatedAt })
+		priorConfigRow = null
+	}
 })
+
+// Fixture executors kiểu e2e-smoke (tests-map): ghi ĐỦ stageOutputs (finalize
+// verify integrity presence — v2 không còn cache key), đếm calls; `failOn`
+// throw StagePhaseError — giả lập stage thiếu điều kiện (Q3: thiếu API key →
+// failed + error log rõ ràng, KHÔNG chặn auto-start của các stage trước nó).
+function installRunExecutors(calls: Record<string, number>, failOn?: StageId): void {
+	for (const stage of STAGE_IDS) {
+		if (!executorOriginals.has(stage)) executorOriginals.set(stage, STAGE_EXECUTORS[stage])
+		STAGE_EXECUTORS[stage] = {
+			run: async (ctx) => {
+				calls[stage] = (calls[stage] ?? 0) + 1
+				if (stage === failOn) throw stageError('missing-key', `thiếu API key cho ${stage}`)
+				for (const rel of stageOutputs(stage)) {
+					const abs = path.join(ctx.projectDir, rel)
+					await mkdir(path.dirname(abs), { recursive: true })
+					await writeFile(abs, `${stage} fixture`)
+				}
+			}
+		}
+	}
+}
 
 // Bun không tự set Content-Length khi tạo Request từ string body, còn XHR thật
 // luôn gửi — nên helper cho phép truyền header tuỳ ý.
@@ -219,5 +287,242 @@ describe('POST /api/projects', () => {
 		expect(await readdir(tempDir)).toEqual([])
 		const [row] = await db.select().from(projects).where(eq(projects.name, name))
 		expect(row).toBeUndefined()
+	})
+})
+
+// ── Ticket 05: global config là default template — lúc tạo project, config
+// được materialize ĐẦY ĐỦ từ global defaults tại thời điểm tạo lên row
+// (projects.config). Pipeline resolve config CHỈ từ project row từ đó về sau.
+
+async function createVideo(name: string): Promise<{ id: string }> {
+	const res = await create('materialize-bytes', {
+		'x-file-name': encodeURIComponent(name),
+		'content-type': 'video/mp4',
+		'content-length': '18'
+	})
+	expect(res.status).toBe(201)
+	const row = (await res.json()) as { id: string }
+	projectRowIds.push(row.id)
+	return row
+}
+
+async function configOf(pid: string): Promise<Record<string, unknown>> {
+	const [row] = await db.select().from(projects).where(eq(projects.id, pid))
+	return (row?.config ?? null) as Record<string, unknown>
+}
+
+describe('POST /api/projects — config materialize từ global lúc tạo (ticket 05)', () => {
+	test('app_config rỗng → materialize FULL config từ CODE defaults (không field nào bỏ trống)', async () => {
+		const { id } = await createVideo(`${runPrefix}materialize-defaults.mp4`)
+		const config = await configOf(id)
+		// Literal độc lập — worked example từ DEFAULT_GLOBAL_CONFIG (spec §4):
+		// mọi field của template đều có mặt trên row ngay từ lúc tạo.
+		expect(config).toEqual({
+			sourceLanguage: 'zh',
+			targetLanguage: 'vi',
+			providerName: null,
+			voice: 'hub:doanhdoanh-vietnamese-vi-nmh19xx',
+			stylePrompt: null,
+			outputs: { subtitles: true, dub: true },
+			volumeVocal: 1.0,
+			backgroundVolume: 0.25,
+			demux: { maxDuration: 14400 },
+			separate: { model: 'htdemucs', device: 'auto' },
+			transcribe: { model: 'qwen-audio-3.1-asr-flash-filetrans', pollIntervalMs: 3000, timeoutMs: 7200000 },
+			extractTerms: { tokenBudget: 8000, charsPerToken: 3.5 },
+			subtitles: {
+				constraints: {
+					vi: {
+						maxCharsPerLine: 42,
+						cps: 17,
+						minCueDuration: 0.625,
+						maxCueDuration: 7,
+						extensionMin: 0.5,
+						extensionMax: 2
+					}
+				},
+				style: {
+					fontName: '',
+					fontSize: 24,
+					outline: 1,
+					blur: 1,
+					marginV: 30,
+					primaryColour: '&H00FFFFFF',
+					outlineColour: '&H00000000'
+				}
+			},
+			dubPlan: { minUnitDur: 1.0, maxMergeGap: 0.8, cpsTTS: { vi: 13 } },
+			dubFit: { absorbRatio: 0.6, gapFloor: 1.2, speedTolerance: 0.2, maxSpeed: 1.4 }
+		})
+	})
+
+	test('global có data → materialize snapshot từ global LÚC TẠO; apiKey KHÔNG bao giờ lên project', async () => {
+		await saveGlobalConfig({
+			demux: { maxDuration: 600 },
+			separate: { model: 'custom-sep-model' },
+			transcribe: { model: 'asr-model-x', apiKey: 'sk-secret-do-not-materialize', pollIntervalMs: 1500, timeoutMs: 900000 },
+			llmProviders: {
+				entries: [{ name: 'prov-a', baseUrl: 'https://x/v1', apiKey: 'k-provider', model: 'm', concurrency: 2 }],
+				defaultName: 'prov-a'
+			},
+			extractTerms: { tokenBudget: 5000 },
+			subtitles: { style: { fontSize: 30 }, constraints: { vi: { cps: 19 } } },
+			dubPlan: { cpsTTS: { vi: 15 } },
+			dubFit: { maxSpeed: 1.9 },
+			tts: { defaultVoice: 'hub:custom-voice' },
+			mux: { volumeVocal: 0.7, backgroundVolume: 0.33 }
+		})
+
+		const { id } = await createVideo(`${runPrefix}materialize-snapshot.mp4`)
+		const config = await configOf(id)
+		// Scalar fields + sections từ global lúc tạo (đỉnh deep-merge với defaults)
+		expect(config.sourceLanguage).toBe('zh')
+		expect(config.targetLanguage).toBe('vi')
+		expect(config.providerName).toBe('prov-a') // defaultName chốt lúc tạo
+		expect(config.voice).toBe('hub:custom-voice')
+		expect(config.stylePrompt).toBeNull()
+		expect(config.outputs).toEqual({ subtitles: true, dub: true })
+		expect(config.volumeVocal).toBe(0.7)
+		expect(config.backgroundVolume).toBe(0.33)
+		expect(config.demux).toEqual({ maxDuration: 600 })
+		expect(config.separate).toEqual({ model: 'custom-sep-model', device: 'auto' })
+		expect(config.extractTerms).toEqual({ tokenBudget: 5000, charsPerToken: 3.5 })
+		expect(config.dubPlan).toEqual({ minUnitDur: 1.0, maxMergeGap: 0.8, cpsTTS: { vi: 15 } })
+		expect(config.dubFit).toEqual({ absorbRatio: 0.6, gapFloor: 1.2, speedTolerance: 0.2, maxSpeed: 1.9 })
+		expect((config.subtitles as { style: { fontSize: number } }).style.fontSize).toBe(30)
+		expect((config.subtitles as { constraints: { vi: { cps: number } } }).constraints.vi.cps).toBe(19)
+
+		// transcribe materialize KHÔNG apiKey — credential toàn cục, chỉ đọc lúc chạy
+		expect(config.transcribe).toEqual({ model: 'asr-model-x', pollIntervalMs: 1500, timeoutMs: 900000 })
+		const raw = JSON.stringify(config)
+		expect(raw).not.toContain('sk-secret-do-not-materialize')
+		expect(raw).not.toContain('k-provider')
+	})
+})
+
+// ── Auto-start khi create (pipeline-run-controls 04) ────────────────────────
+// Tạo project xong (upload xong, row ready) → pipeline mở run + dispatch demux
+// NGAY TRONG cùng request, trước khi trả 201 — không cần bấm Start. Nút Start
+// vẫn giữ cho ngữ cảnh resume (sau stop/fail/gate-halt — gate test ở dưới mô
+// phỏng đúng ngữ cảnh này).
+describe('Auto-start khi create (pipeline-run-controls 04)', () => {
+	test('create 201 → run mở + demux dispatched, KHÔNG gọi start API — cascade tới gate termbase', async () => {
+		const calls: Record<string, number> = {}
+		installRunExecutors(calls)
+		const res = await create('auto-start-bytes', {
+			'x-file-name': encodeURIComponent(`${runPrefix}auto-start.mp4`),
+			'content-type': 'video/mp4',
+			'content-length': String('auto-start-bytes'.length)
+		})
+
+		expect(res.status).toBe(201)
+		const row = (await res.json()) as { id: string; status: string }
+		projectRowIds.push(row.id)
+		expect(row.status).toBe('ready')
+
+		// Dispatch đã xảy ra TRƯỚC khi response trả về: run active ngay tại lần
+		// GET /pipeline đầu tiên — trong toàn bộ test này không hề gọi
+		// POST /pipeline/start (engine surface — flows theo tests-map)
+		const snap = (await (
+			await api.handle(new Request(`http://localhost/api/projects/${row.id}/pipeline`))
+		).json()) as { active: boolean; startedAt: string | null }
+		expect(snap.active).toBe(true)
+		expect(typeof snap.startedAt).toBe('string')
+
+		// Cascade tự chạy tới gate termbase — ngữ cảnh resume của nút Start
+		await waitForIdle(row.id)
+		const detail = (await (
+			await api.handle(new Request(`http://localhost/api/projects/${row.id}/pipeline`))
+		).json()) as {
+			active: boolean
+			gates: { termbase: string | null; subs: string | null }
+			stages: Array<{ stageId: string; status: string }>
+		}
+		expect(detail.active).toBe(false)
+		expect(detail.gates.termbase).toBe('awaiting-review')
+		for (const stage of ['demux', 'separate', 'transcribe', 'extract_terms']) {
+			expect(calls[stage], stage).toBe(1)
+			expect(detail.stages.find((s) => s.stageId === stage)!.status).toBe('done')
+		}
+		expect(calls.translate ?? 0).toBe(0) // gate chặn — chờ duyệt, không attempt
+	})
+
+	test('Q3: stage thiếu key → auto-start vẫn chạy, transcribe failed + error log rõ ràng', async () => {
+		const calls: Record<string, number> = {}
+		installRunExecutors(calls, 'transcribe')
+		const res = await create('missing-key-bytes', {
+			'x-file-name': encodeURIComponent(`${runPrefix}missing-key.mp4`),
+			'content-type': 'video/mp4',
+			'content-length': String('missing-key-bytes'.length)
+		})
+
+		// Stage fail KHÔNG làm fail create (auto-start không chặn khi thiếu key)
+		expect(res.status).toBe(201)
+		const row = (await res.json()) as { id: string }
+		projectRowIds.push(row.id)
+		await waitForIdle(row.id)
+
+		// demux/separate không cần key — vẫn chạy; transcribe fail rõ ràng
+		expect(calls.demux).toBe(1)
+		expect(calls.separate).toBe(1)
+		expect(calls.transcribe).toBe(1)
+		expect(calls.extract_terms ?? 0).toBe(0) // dep failed → không dispatch
+
+		const errRes = await api.handle(
+			new Request(`http://localhost/api/projects/${row.id}/stages/transcribe/error`)
+		)
+		expect(errRes.status).toBe(200)
+		const { stageError: logged } = (await errRes.json()) as {
+			stageError: { phase: string; message: string } | null
+		}
+		expect(logged?.phase).toBe('missing-key')
+		expect(logged?.message).toContain('API key')
+	})
+
+	test('upload đứt giữa chừng → 500 + KHÔNG để lại run active', async () => {
+		const name = `${runPrefix}aborted-no-run.mp4`
+		let release: () => void = () => {}
+		const gate = new Promise<void>((r) => (release = r))
+		// Stream đợi gate ở pull — handler park giữa chừng, cho test poll DB bắt
+		// id của row uploading TRƯỚC khi stream error (id không có trong response
+		// lỗi — cleanup xoá row)
+		const body = new ReadableStream({
+			start(c) {
+				c.enqueue(new TextEncoder().encode('partial'))
+			},
+			async pull(c) {
+				await gate
+				c.error(new Error('client aborted'))
+			}
+		})
+		const resPromise = create(body, {
+			'x-file-name': encodeURIComponent(name),
+			'content-type': 'video/mp4',
+			'content-length': '100'
+		})
+		let capturedId: string | null = null
+		// name trên DB là bản derive (không extension) — poll đúng cột name
+		const rowName = name.replace(/\.mp4$/, '')
+		for (let i = 0; i < 500; i++) {
+			const [row] = await db.select({ id: projects.id }).from(projects).where(eq(projects.name, rowName))
+			if (row) {
+				capturedId = row.id
+				break
+			}
+			await Bun.sleep(2)
+		}
+		expect(capturedId).not.toBeNull()
+		release()
+
+		const res = await resPromise
+		expect(res.status).toBe(500)
+		expect(await readdir(tempDir)).toEqual([]) // dir sạch — không rác
+		const [gone] = await db.select().from(projects).where(eq(projects.name, name))
+		expect(gone).toBeUndefined()
+
+		// Không run nào còn active cho project đã chết (engine surface —
+		// activeRunExists là nguồn của summary badge)
+		expect(activeRunExists(capturedId!)).toBe(false)
+		await waitForIdle(capturedId!) // hygiene — resolves ngay khi không còn gì
 	})
 })

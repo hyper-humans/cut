@@ -8,7 +8,7 @@ import { mkdir, mkdtemp, readdir, rm } from 'node:fs/promises'
 import * as path from 'node:path'
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 
-import { DEFAULT_GLOBAL_CONFIG, type ResolvedProjectConfig } from '@api/config/global-config'
+import { DEFAULT_GLOBAL_CONFIG, resolveProjectConfig, type ResolvedProjectConfig } from '@api/config/global-config'
 import {
 	dubTtsDir,
 	dubVocalFittedPath,
@@ -28,16 +28,10 @@ import type { MetadataFile, SubtitlesFile, Transcript } from '@api/pipeline/type
 const PROJECT_ID = '55555555-5555-4555-8555-555555555555'
 const VOICE = DEFAULT_GLOBAL_CONFIG.tts.defaultVoice
 
+// Fixture resolve thật (ticket 05 — sections đầy đủ từ CODE defaults)
 const CONFIG: ResolvedProjectConfig = {
-	sourceLanguage: 'zh',
-	targetLanguage: 'vi',
-	providerName: null,
-	provider: null,
-	voice: VOICE,
-	stylePrompt: null,
-	outputs: { subtitles: true, dub: true },
-	volumeVocal: 1,
-	backgroundVolume: 0.25
+	...resolveProjectConfig(DEFAULT_GLOBAL_CONFIG, { config: null }),
+	voice: VOICE
 }
 
 const SUBTITLES: SubtitlesFile = {

@@ -2,7 +2,7 @@ import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises
 import * as path from 'node:path'
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 
-import { DEFAULT_GLOBAL_CONFIG, type ResolvedProjectConfig } from '@api/config/global-config'
+import { DEFAULT_GLOBAL_CONFIG, resolveProjectConfig, type ResolvedProjectConfig } from '@api/config/global-config'
 import { backgroundWavPath, originalWavPath, vocalWavPath } from '@api/pipeline/artifacts'
 import type { StageContext } from '@api/pipeline/engine'
 import type { GlobalConfig } from '@api/config/global-config'
@@ -107,17 +107,11 @@ let fakeBinDir: string
 let originalPathEnv: string | undefined
 let fixtureWav: string
 
-const CONFIG_STUB = {
-	sourceLanguage: 'zh',
-	targetLanguage: 'vi',
-	providerName: null,
-	provider: null,
-	voice: 'test-voice',
-	stylePrompt: null,
-	outputs: { subtitles: true, dub: true },
-	volumeVocal: 1,
-	backgroundVolume: 0.25
-} as ResolvedProjectConfig
+// Fixture resolve thật (ticket 05 — sections đầy đủ từ CODE defaults)
+const CONFIG_STUB: ResolvedProjectConfig = {
+	...resolveProjectConfig(DEFAULT_GLOBAL_CONFIG, { config: null }),
+	voice: 'test-voice'
+}
 
 interface CtxRecorder {
 	ctx: StageContext
@@ -133,13 +127,15 @@ function makeCtx(device?: string): CtxRecorder {
 	const progress: number[] = []
 	const pids: Array<number | null> = []
 	const global: GlobalConfig = structuredClone(DEFAULT_GLOBAL_CONFIG)
-	if (device !== undefined) global.separate.device = device
+	// ticket 05: pipeline values đọc từ ctx.config (project row materialized)
+	const config: ResolvedProjectConfig = { ...CONFIG_STUB }
+	if (device !== undefined) config.separate = { ...CONFIG_STUB.separate, device }
 	const ctx: StageContext = {
 		projectId: PROJECT_ID,
 		stageId: 'separate',
 		projectDir,
 		global,
-		config: CONFIG_STUB,
+		config,
 		publishLog: (line) => logs.push(line),
 		publishProgress: (p) => progress.push(p),
 		setPhase: async (p) => {
