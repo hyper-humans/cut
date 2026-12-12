@@ -605,41 +605,11 @@ async function runningStagesOf(projectId: string): Promise<StageId[]> {
 	return STAGE_IDS.filter((s) => running.has(s))
 }
 
-// Re-run v2 (pipeline-run-controls 02): guard 409 nếu BẤT KỶ stage đang chạy
-// (kèm danh sách) → reset EAGER subtree — chính stage + toàn bộ downstream
-// bắc cầu về pending NGAY LỨC TÍ, xoá artifacts outputs + error logs + phase;
-// gate nằm trong subtree về null (review cũ áp cho artifacts đã xoá — vô
-// nghĩa); publish ĐÚNG 1 event `reset { stageIds }` — rồi mở run + dispatch.
-// Re-run LUÔN chạy thật (không bao giờ cache hit), và là con đường DUY NHẤT
-// chạy lại: đổi input/config KHÔNG tự invalidate nữa.
-export async function runStage(projectId: string, stageId: StageId): Promise<StartRunResult> {
-	if (!STAGE_IDS.includes(stageId)) return { ok: false, reason: 'bad-stage' }
-	const [project] = await db.select().from(projects).where(eq(projects.id, projectId))
-	if (!project) return { ok: false, reason: 'not-found' }
-	if (project.status === 'uploading') return { ok: false, reason: 'uploading' }
-	const running = await runningStagesOf(projectId)
-	if (running.length > 0) return { ok: false, reason: 'active', runningStages: running }
-	if (activeRuns.has(projectId)) return { ok: false, reason: 'active' }
-
-	// Config cho subtree walk (lenient như evaluate — providerName lạ không chặn
-	// reset; strict resolve của executeStage sẽ fail stage với error file đúng cách)
-	const global = await getGlobalConfig()
-	let config: ResolvedProjectConfig
-	try {
-		config = resolveProjectConfig(global, project)
-	} catch (error) {
-		console.error(`[engine] ${projectId} resolveProjectConfig:`, error)
-		config = resolveProjectConfig(global, project, { lenientProvider: true })
-	}
-
-	// Subtree = chính stage + downstream bắc cầu theo activeDeps hiện hành (gồm
-	// edge mux_sub → mux_dub có điều kiện) — topo order deterministic.
-	const subtree = [stageId, ...downstreamOf(stageId, config)]
-
-	// 1 event `reset` duy nhất TRƯỚC các stage event — client xoá logs + progress
-	// của subtree từ event này (replay từ ring buffer cũng thấy đúng thứ tự).
-	publish(projectId, 'reset', { stageIds: subtree })
-
+// Reset EAGER 1 subtree (pipeline-run-controls 02/06): xoá artifacts outputs
+// (dub_tts xoá cả thư mục dub/tts) + error logs + phase, upsert pending, publish
+// stage pending per-stage. event `reset { stageIds }` publish TRƯỚC bởi caller
+// — ở đây chỉ phần đè trạng thái. Gate-null do caller (cần biết subtree).
+async function resetSubtreeStages(projectId: string, subtree: StageId[]): Promise<void> {
 	for (const stage of subtree) {
 		// Artifacts outputs xoá khỏi disk (dub_tts xoá cả thư mục dub/tts) —
 		// attempt mới ghi đè trong trật tự, không để file cũ giả "có kết quả".
@@ -659,18 +629,80 @@ export async function runStage(projectId: string, stageId: StageId): Promise<Sta
 		// phase:null + error:false — client xoá phase + error box attempt cũ live
 		publishStageStatus(projectId, stage, 'pending', { phase: null, error: false })
 	}
+}
 
-	// Gate nằm trong subtree → null ("chưa tới lượt"): extract_terms giữ termbase,
-	// build_subtitles giữ subs. Gate chỉ awaiting-review lại khi stage giữ gate
-	// done lần nữa (onStageCompleted).
-	if (subtree.includes('extract_terms')) await resetGateState(projectId, 'termbase')
-	if (subtree.includes('build_subtitles')) await resetGateState(projectId, 'subs')
+// Reset routine DÙNG CHUNG (pipeline-run-controls 06 — tickets PATCH terms/cues
+// gọi cùng routine re-run, không code 2 lần): reset EAGER subtree — chính stage
+// (trừ opts.belowOnly: CHỈ downstream — PATCH cue: subtitles.json VỪA được route
+// ghi theo edit, build_subtitles không chạy lại) + toàn bộ downstream bắc cầu về
+// pending NGAY LỨC TÍ, xoá artifacts outputs + error logs + phase; gate nằm
+// trong subtree về null; publish ĐÚNG 1 event `reset { stageIds }` — rồi resume
+// ngầm: run đang active → cascade hiện hữu nhặt các stage pending mới khi đủ
+// điều kiện (KHÔNG mở run thứ hai); idle → evaluateAndDispatch(resume) tự mở
+// run khi có stage dispatchable (cùng path gate approve). KHÔNG guard busy-409
+// — đó là guard UI của re-run thôi; invalidation giữa chừng là hành vi chính
+// thức của PATCH (spec story 17/18).
+export async function resetSubtreeAndRun(
+	projectId: string,
+	stageId: StageId,
+	opts: { belowOnly?: boolean } = {}
+): Promise<StartRunResult> {
+	if (!STAGE_IDS.includes(stageId)) return { ok: false, reason: 'bad-stage' }
+	const [project] = await db.select().from(projects).where(eq(projects.id, projectId))
+	if (!project) return { ok: false, reason: 'not-found' }
+	if (project.status === 'uploading') return { ok: false, reason: 'uploading' }
 
-	const startedAt = new Date().toISOString()
-	activeRuns.set(projectId, { startedAt, kind: 'stage' })
-	publish(projectId, 'pipeline', { active: true, startedAt })
-	await enqueueCascade(projectId, () => evaluateAndDispatch(projectId))
+	await enqueueCascade(projectId, async () => {
+		// Config cho subtree walk (lenient như evaluate — providerName lạ không chặn
+		// reset; strict resolve của executeStage sẽ fail stage với error file đúng cách)
+		const global = await getGlobalConfig()
+		let config: ResolvedProjectConfig
+		try {
+			config = resolveProjectConfig(global, project)
+		} catch (error) {
+			console.error(`[engine] ${projectId} resolveProjectConfig:`, error)
+			config = resolveProjectConfig(global, project, { lenientProvider: true })
+		}
+
+		// Subtree theo activeDeps hiện hành (gồm edge mux_sub → mux_dub có điều
+		// kiện) — topo order deterministic. belowOnly = pure downstream (contract
+		// downstreamOf: không gồm origin).
+		const subtree = opts.belowOnly ? downstreamOf(stageId, config) : [stageId, ...downstreamOf(stageId, config)]
+
+		// 1 event `reset` duy nhất TRƯỚC các stage event — client xoá logs + progress
+		// của subtree từ event này (replay từ ring buffer cũng thấy đúng thứ tự).
+		publish(projectId, 'reset', { stageIds: subtree })
+		await resetSubtreeStages(projectId, subtree)
+
+		// Gate nằm trong subtree → null ("chưa tới lượt"): extract_terms giữ termbase,
+		// build_subtitles giữ subs. belowOnly không chứa origin → gate của origin giữ
+		// nguyên (PATCH cue: subs gate stays approved). Gate chỉ awaiting-review lại
+		// khi stage giữ gate done lần nữa (onStageCompleted).
+		if (subtree.includes('extract_terms')) await resetGateState(projectId, 'termbase')
+		if (subtree.includes('build_subtitles')) await resetGateState(projectId, 'subs')
+
+		// Resume ngầm — run active → dispatch nhặt stage pending đủ điều kiện;
+		// idle + có dispatchable → mở run ngầm rồi dispatch (không bao giờ mở run
+		// thứ hai đè lên run hiện hữu).
+		await evaluateAndDispatch(projectId, { resume: true })
+	})
 	return { ok: true }
+}
+
+// Re-run v2 (pipeline-run-controls 02): guard 409 nếu BẤT KỶ stage đang chạy
+// (kèm danh sách) — guard UI re-run thôi (hai luồng dữ liệu đè nhau), reset
+// routine nằm ở resetSubtreeAndRun (dùng chung với PATCH invalidation — ticket
+// 06). Re-run LUÔN chạy thật (không bao giờ cache hit), và là con đường DUY
+// NHẤT chạy lại: đổi input/config KHÔNG tự invalidate nữa.
+export async function runStage(projectId: string, stageId: StageId): Promise<StartRunResult> {
+	if (!STAGE_IDS.includes(stageId)) return { ok: false, reason: 'bad-stage' }
+	const [project] = await db.select().from(projects).where(eq(projects.id, projectId))
+	if (!project) return { ok: false, reason: 'not-found' }
+	if (project.status === 'uploading') return { ok: false, reason: 'uploading' }
+	const running = await runningStagesOf(projectId)
+	if (running.length > 0) return { ok: false, reason: 'active', runningStages: running }
+	if (activeRuns.has(projectId)) return { ok: false, reason: 'active' }
+	return resetSubtreeAndRun(projectId, stageId)
 }
 
 // ── Stop (pipeline-run-controls 01) ─────────────────────────────────────────
