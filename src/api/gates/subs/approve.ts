@@ -11,7 +11,7 @@ import { db } from '../../../db'
 import { projects } from '../../../db/schema'
 import { findProjectRow } from '../../shared/project-storage'
 import { readSubtitles } from '../../pipeline/artifacts'
-import { evaluateAndDispatchAfter, setGateState } from '../../pipeline/engine'
+import { queueEvaluateAndDispatch, setGateState } from '../../pipeline/engine'
 import { syncViSrt } from './cue-edit'
 
 export const subsGateApprove = new Elysia({ name: 'subs-gate-approve' }).post(
@@ -36,7 +36,7 @@ export const subsGateApprove = new Elysia({ name: 'subs-gate-approve' }).post(
 		// nhất quán (mux_sub/mux_dub key tính từ vi.srt)
 		await syncViSrt(params.id, subtitles.cues)
 		await setGateState(params.id, 'subs', 'approved') // publish event `gate`
-		await evaluateAndDispatchAfter(params.id, { resume: true }) // §5.2 Approve = resume
+		await queueEvaluateAndDispatch(params.id, { resume: true }) // §5.2 Approve = resume
 		return { gate: 'approved', cues: subtitles.cues.length }
 	}
 )

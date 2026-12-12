@@ -70,6 +70,11 @@ export type StartRunResult =
 			runningStages?: StageId[]
 	  }
 
+// Result của reset routine (resetSubtreeAndRun) — KHÔNG bao giờ có runningStages:
+// routine không guard busy-409 (invalidation giữa chừng là hành vi chính thức của
+// PATCH). Chỉ runStage mở rộng bằng variant 'active' + runningStages.
+export type ResetSubtreeResult = { ok: true } | { ok: false; reason: 'not-found' | 'uploading' | 'bad-stage' }
+
 export type StopStageResult = { ok: true } | { ok: false; reason: 'not-found' | 'not-running' | 'bad-stage' }
 
 export type StopAllResult = { ok: true; stopped: StageId[] } | { ok: false; reason: 'not-found' }
@@ -100,6 +105,17 @@ const invalidated = new Map<string, Set<StageId>>()
 // Chuỗi cascade evaluate+dispatch per project — serialize decisions, không
 // serialize execution (nhánh độc lập vẫn chạy song song)
 const cascadeChains = new Map<string, Promise<void>>()
+
+// Get-or-create Set per project cho các map flag (inFlight/stopRequested/
+// invalidated) — pattern lặp 3 lần, gom một chỗ
+function stageSetOf(map: Map<string, Set<StageId>>, projectId: string): Set<StageId> {
+	let set = map.get(projectId)
+	if (!set) {
+		set = new Set()
+		map.set(projectId, set)
+	}
+	return set
+}
 
 export function activeRunExists(projectId: string): boolean {
 	return activeRuns.has(projectId)
@@ -287,23 +303,19 @@ export async function evaluate(projectId: string): Promise<EvaluateResult | null
 		} else {
 			// 3. pending/done/row-missing: integrity theo outputs trên disk.
 			const outputsPresent = await checkOutputsPresent(projectId, stage)
-			if (!outputsPresent) {
-				// outputs vắng → pending (integrity — done ⟺ outputs còn trên disk)
-				status = 'pending'
-				const depsOk = await dependenciesSatisfied(stage, config, computed)
-				// dispatchable khi deps đủ + gates phía trên đường đi approved — đủ
-				// input là trách nhiệm của dep (outputs dep = input mình) + executor
-				// (thiếu input → fail với error file rõ ràng).
-				if (depsOk && gatesApproved(stage, project)) dispatchable.add(stage)
-			} else if (priorStatus === 'done' || priorStatus === 'skipped') {
+			if (outputsPresent && (priorStatus === 'done' || priorStatus === 'skipped')) {
 				// outputs đủ + prior done/skipped → done NGAY (lần chạy gần nhất thành
 				// công + artifacts còn). KHÔNG check gates/deps ở đây — gate chỉ chặn
 				// dispatch; re-run subtree chứa stage sẽ reset + xoá artifacts nên
 				// không có done stale (eager reset là lưới an toàn duy nhất cần).
 				status = 'done'
 			} else {
+				// outputs vắng → pending (integrity — done ⟺ outputs còn trên disk);
 				// outputs đủ nhưng stage chưa từng done/skipped — chưa có attempt hợp
-				// lệ ghi nhận → pending, dispatch theo deps + gates như thường.
+				// lệ ghi nhận → pending luôn. Cả hai: dispatchable khi deps đủ + gates
+				// phía trên đường đi approved — đủ input là trách nhiệm của dep
+				// (outputs dep = input mình) + executor (thiếu input → fail với error
+				// file rõ ràng).
 				status = 'pending'
 				const depsOk = await dependenciesSatisfied(stage, config, computed)
 				if (depsOk && gatesApproved(stage, project)) dispatchable.add(stage)
@@ -397,12 +409,7 @@ async function evaluateAndDispatch(projectId: string, opts: { resume?: boolean }
 }
 
 async function executeStage(projectId: string, stageId: StageId): Promise<void> {
-	let set = inFlight.get(projectId)
-	if (!set) {
-		set = new Set()
-		inFlight.set(projectId, set)
-	}
-	set.add(stageId)
+	stageSetOf(inFlight, projectId).add(stageId)
 	// Executor throw giữ lại — finalize trong cascade chain xử lý (status/phase
 	// phải serialize với evaluate của sibling, không update DB giữa chừng)
 	let caught: unknown
@@ -474,6 +481,26 @@ async function executeStage(projectId: string, stageId: StageId): Promise<void> 
 	}
 }
 
+// Finalize attempt CHẾT CHỦ Ý (stop request / invalidated) — shape dùng chung:
+// xoá outputs nửa vời (attempt chết không được để lại outputs giả "có kết quả")
+// → row về status terminal chỉ định (phase/pid null — thông tin attempt cũ không
+// đeo sang lần kế) → dọn error cũ + error:false (UI tắt error box) → cascade
+// evaluate/dispatch như finalize thường (hết in-flight → run kết thúc).
+async function finalizeAbortedStage(
+	projectId: string,
+	stageId: StageId,
+	status: Extract<StageStatus, 'stopped' | 'pending'>
+): Promise<void> {
+	await deleteStageOutputs(projectId, stageId)
+	await db
+		.update(stageStates)
+		.set({ status, phase: null, pid: null, updatedAt: new Date() })
+		.where(and(eq(stageStates.projectId, projectId), eq(stageStates.stageId, stageId)))
+	await removeStageError(projectId, stageId)
+	publishStageStatus(projectId, stageId, status, { phase: null, error: false })
+	await evaluateAndDispatch(projectId)
+}
+
 // Tail hoàn tất của executeStage — chạy trong cascade chain, serialize với
 // evaluate/dispatch của mọi stage khác trong project.
 async function finalizeStage(
@@ -492,17 +519,9 @@ async function finalizeStage(
 	if (requested?.has(stageId)) {
 		requested.delete(stageId)
 		if (requested.size === 0) stopRequested.delete(projectId)
-		await deleteStageOutputs(projectId, stageId)
-		await db
-			.update(stageStates)
-			.set({ status: 'stopped', phase: null, pid: null, updatedAt: new Date() })
-			.where(and(eq(stageStates.projectId, projectId), eq(stageStates.stageId, stageId)))
-		// error cũ (nếu từng fail trước) cũng dọn + error:false — UI tắt error box
-		await removeStageError(projectId, stageId)
-		publishStageStatus(projectId, stageId, 'stopped', { phase: null, error: false })
-		// Cascade như finalize thường: nhánh khác tiếp tục, downstream stopped
+		// Cascade trong helper: nhánh khác tiếp tục, downstream stopped
 		// giữ pending (evaluate sticky), hết in-flight → run kết thúc
-		await evaluateAndDispatch(projectId)
+		await finalizeAbortedStage(projectId, stageId, 'stopped')
 		return
 	}
 	// Invalidation đè giữa chừng (pipeline-run-controls 06): flag set bởi
@@ -519,16 +538,9 @@ async function finalizeStage(
 		if (invalidatedSet!.size === 0) invalidated.delete(projectId)
 	}
 	if (wasInvalidated && caught === undefined) {
-		await deleteStageOutputs(projectId, stageId)
-		await db
-			.update(stageStates)
-			.set({ status: 'pending', phase: null, pid: null, updatedAt: new Date() })
-			.where(and(eq(stageStates.projectId, projectId), eq(stageStates.stageId, stageId)))
-		await removeStageError(projectId, stageId)
-		publishStageStatus(projectId, stageId, 'pending', { phase: null, error: false })
 		// Cascade re-dispatch: dispatchable (deps done + gates approved) → chạy
 		// lại ngay trong cùng run; hết in-flight → run kết thúc như thường
-		await evaluateAndDispatch(projectId)
+		await finalizeAbortedStage(projectId, stageId, 'pending')
 		return
 	}
 	if (caught !== undefined) {
@@ -605,7 +617,7 @@ async function failStage(
 // → opts.resume (gate approve / PATCH terms / PATCH cue: pipeline-step-spec §5.2
 // "Approve = resume") mở run ngầm + dispatch; mặc định (config change, spec
 // effort §4 "engine evaluate") chỉ cập nhật status — ready chờ run tiếp theo.
-export async function evaluateAndDispatchAfter(
+export async function queueEvaluateAndDispatch(
 	projectId: string,
 	opts: { resume?: boolean } = {}
 ): Promise<void> {
@@ -657,12 +669,7 @@ async function resetSubtreeStages(projectId: string, subtree: StageId[]): Promis
 		// sau khi nó start); finalize sẽ về pending + re-dispatch với inputs mới.
 		const running = inFlight.get(projectId)
 		if (running?.has(stage)) {
-			let set = invalidated.get(projectId)
-			if (!set) {
-				set = new Set()
-				invalidated.set(projectId, set)
-			}
-			set.add(stage)
+			stageSetOf(invalidated, projectId).add(stage)
 		}
 		// Artifacts outputs xoá khỏi disk (dub_tts xoá cả thư mục dub/tts) —
 		// attempt mới ghi đè trong trật tự, không để file cũ giả "có kết quả".
@@ -699,7 +706,7 @@ export async function resetSubtreeAndRun(
 	projectId: string,
 	stageId: StageId,
 	opts: { belowOnly?: boolean } = {}
-): Promise<StartRunResult> {
+): Promise<ResetSubtreeResult> {
 	if (!STAGE_IDS.includes(stageId)) return { ok: false, reason: 'bad-stage' }
 	const [project] = await db.select().from(projects).where(eq(projects.id, projectId))
 	if (!project) return { ok: false, reason: 'not-found' }
@@ -765,12 +772,7 @@ export async function runStage(projectId: string, stageId: StageId): Promise<Sta
 // chết (hoặc hết await hiện tại) → finalizeStage thấy flag → `stopped`. Không
 // đụng DB status ở đây — stage còn 'running' tới khi executor thật sự dừng.
 async function requestStop(projectId: string, stageId: StageId): Promise<void> {
-	let set = stopRequested.get(projectId)
-	if (!set) {
-		set = new Set()
-		stopRequested.set(projectId, set)
-	}
-	set.add(stageId)
+	stageSetOf(stopRequested, projectId).add(stageId)
 	const [row] = await db
 		.select({ pid: stageStates.pid })
 		.from(stageStates)
@@ -890,4 +892,4 @@ export async function buildPipelineDetail(projectId: string): Promise<PipelineDe
 // evaluateAllProjectsForConfigChange đã xoá. PUT /api/config không đụng project
 // nào (pipeline resolve config CHỈ từ project row materialized lúc tạo); đổi
 // config per-project đi qua PATCH /api/projects/:id/config →
-// evaluateAndDispatchAfter (path này).
+// queueEvaluateAndDispatch (path này).

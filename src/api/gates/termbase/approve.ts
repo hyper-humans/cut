@@ -12,7 +12,7 @@ import { findProjectRow } from '../../shared/project-storage'
 import { readJsonBody } from '../../shared/json'
 import { validateTermsEntries } from './validate'
 import { writeTerms } from '../../pipeline/artifacts'
-import { evaluateAndDispatchAfter, setGateState } from '../../pipeline/engine'
+import { queueEvaluateAndDispatch, setGateState } from '../../pipeline/engine'
 import type { TermsFile } from '../../pipeline/types'
 
 export const termbaseApprove = new Elysia({ name: 'termbase-approve' }).post(
@@ -38,7 +38,7 @@ export const termbaseApprove = new Elysia({ name: 'termbase-approve' }).post(
 		const terms: TermsFile = { version: 1, entries: entries.value }
 		await writeTerms(params.id, terms)
 		await setGateState(params.id, 'termbase', 'approved') // publish event `gate`
-		await evaluateAndDispatchAfter(params.id, { resume: true }) // §5.2 Approve = resume
+		await queueEvaluateAndDispatch(params.id, { resume: true }) // §5.2 Approve = resume
 		return { version: terms.version, entries: terms.entries, gate: 'approved' }
 	}
 )

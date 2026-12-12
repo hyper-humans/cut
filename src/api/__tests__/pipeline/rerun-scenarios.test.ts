@@ -17,7 +17,7 @@ import { clearProjectBusForTests, subscribe, type BusEvent } from '@api/pipeline
 import { stageOutputs, STAGE_IDS, type StageId } from '@api/pipeline/graph'
 import {
 	activeRunExists,
-	evaluateAndDispatchAfter,
+	queueEvaluateAndDispatch,
 	resetEngineForTests,
 	runStage,
 	setGateState,
@@ -159,7 +159,7 @@ async function patchProjectConfig(pid: string, patch: ProjectConfigData): Promis
 		.update(projects)
 		.set({ config: { ...row?.config, ...patch } })
 		.where(eq(projects.id, pid))
-	await evaluateAndDispatchAfter(pid)
+	await queueEvaluateAndDispatch(pid)
 }
 
 // Approve termbase (mô phỏng route POST /gates/termbase/approve: ghi terms.json
@@ -167,7 +167,7 @@ async function patchProjectConfig(pid: string, patch: ProjectConfigData): Promis
 async function approveTermbase(pid: string): Promise<void> {
 	await writeTerms(pid, { version: 1, entries: [] })
 	await setGateState(pid, 'termbase', 'approved')
-	await evaluateAndDispatchAfter(pid, { resume: true })
+	await queueEvaluateAndDispatch(pid, { resume: true })
 }
 
 // Approve subs (mô phỏng route POST /gates/subs/approve: regenerate vi.srt từ
@@ -177,7 +177,7 @@ async function approveSubs(pid: string): Promise<void> {
 	expect(subs).not.toBeNull()
 	await writeViSrt(pid, serializeViSrt(subs!.cues))
 	await setGateState(pid, 'subs', 'approved')
-	await evaluateAndDispatchAfter(pid, { resume: true })
+	await queueEvaluateAndDispatch(pid, { resume: true })
 }
 
 // Đến lượt gate thì approve — resume ngầm tự chạy tiếp tới gate kế (v2: approve

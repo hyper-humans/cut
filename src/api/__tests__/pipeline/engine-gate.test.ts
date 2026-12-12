@@ -15,7 +15,7 @@ import { STAGE_IDS, stageOutputs, type StageId } from '@api/pipeline/graph'
 import {
 	activeRunExists,
 	evaluate,
-	evaluateAndDispatchAfter,
+	queueEvaluateAndDispatch,
 	resetEngineForTests,
 	runStage,
 	setGateState,
@@ -241,7 +241,7 @@ describe('termbase gate plumbing', () => {
 		expect(states.translate?.status).toBe('pending')
 	})
 
-	test('approve (setGateState + evaluateAndDispatchAfter) → gate approved + translate dispatchable; startPipeline → translate chạy done', async () => {
+	test('approve (setGateState + queueEvaluateAndDispatch) → gate approved + translate dispatchable; startPipeline → translate chạy done', async () => {
 		const pid = await projectReadyForExtract()
 		reply = chatWithTheme('[{"word":"小美","vi":"Tiểu Mỹ"}]')
 		// chạy extract_terms thật trước → done + gate awaiting-review
@@ -262,7 +262,7 @@ describe('termbase gate plumbing', () => {
 		try {
 			await setGateState(pid, 'termbase', 'approved')
 			expect(await gateOf(pid)).toBe('approved')
-			await evaluateAndDispatchAfter(pid) // run KHÔNG active → chỉ evaluate
+			await queueEvaluateAndDispatch(pid) // run KHÔNG active → chỉ evaluate
 			expect((await readStates(pid)).translate?.status).toBe('pending') // đủ điều kiện, chờ run
 
 			// startPipeline → dispatch translate → done
@@ -353,7 +353,7 @@ describe('termbase gate plumbing', () => {
 			// approve lần 1 → terms.json version 1 (mô phỏng artifact của route approve)
 			await setGateState(pid, 'termbase', 'approved')
 			await put(pid, 'terms.json', JSON.stringify({ version: 1, entries: [{ word: '小美', vi: 'Tiểu Mỹ' }] }))
-			await evaluateAndDispatchAfter(pid, { resume: true })
+			await queueEvaluateAndDispatch(pid, { resume: true })
 			await waitForIdle(pid)
 			expect((await readStates(pid)).translate?.status).toBe('done') // resume đã chạy
 
@@ -400,7 +400,7 @@ describe('termbase gate plumbing', () => {
 		STAGE_EXECUTORS.build_subtitles = notImplementedExecutor('build_subtitles')
 		try {
 			await setGateState(pid, 'termbase', 'approved')
-			await evaluateAndDispatchAfter(pid, { resume: true })
+			await queueEvaluateAndDispatch(pid, { resume: true })
 			// resume mở run ngầm — không cần startPipeline nữa
 			expect(activeRunExists(pid)).toBe(true)
 			await waitForIdle(pid)
@@ -434,9 +434,9 @@ describe('termbase gate plumbing', () => {
 			}
 		}
 		try {
-			// config change path — evaluateAndDispatchAfter (PATCH project config,
+			// config change path — queueEvaluateAndDispatch (PATCH project config,
 			// ticket 05) KHÔNG resume: idle → chỉ evaluate, không mở run
-			await evaluateAndDispatchAfter(pid)
+			await queueEvaluateAndDispatch(pid)
 			expect(translateRuns).toBe(0) // idle → pending chờ run/re-run kế, không tự chạy
 			expect(activeRunExists(pid)).toBe(false)
 			expect((await readStates(pid)).translate?.status).toBe('pending')

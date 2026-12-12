@@ -12,7 +12,7 @@ import { findProjectRow } from '../shared/project-storage'
 import { readJsonBody } from '../shared/json'
 import { mergeProjectConfig, validateProjectConfigPatch } from '../config/project-config'
 import { getGlobalConfig, resolveProjectConfig } from '../config/global-config'
-import { evaluateAndDispatchAfter } from '../pipeline/engine'
+import { queueEvaluateAndDispatch } from '../pipeline/engine'
 
 export const projectConfig = new Elysia({ name: 'project-config' })
 	.get('/projects/:id/config', async ({ params, status }) => {
@@ -47,7 +47,7 @@ export const projectConfig = new Elysia({ name: 'project-config' })
 		await db.update(projects).set({ config: merged }).where(eq(projects.id, params.id))
 		// Config nằm trong cache key → evaluate lại; run đang active → dispatch
 		// NGAY các stage ready (spec §4: đổi config → re-run tự nhiên)
-		await evaluateAndDispatchAfter(params.id)
+		await queueEvaluateAndDispatch(params.id)
 		const [updated] = await db.select({ config: projects.config }).from(projects).where(eq(projects.id, params.id))
 		return resolveProjectConfig(global, { config: updated?.config ?? null }, { lenientProvider: true })
 	})

@@ -17,7 +17,7 @@ import { stageOutputs, STAGE_IDS, type StageId } from '@api/pipeline/graph'
 import {
 	activeRunExists,
 	buildSnapshot,
-	evaluateAndDispatchAfter,
+	queueEvaluateAndDispatch,
 	resetEngineForTests,
 	resetSubtreeAndRun,
 	runStage,
@@ -148,7 +148,7 @@ async function gateStatesOf(pid: string): Promise<{ termbase: GateState | null; 
 async function approveTermbase(pid: string): Promise<void> {
 	await writeTerms(pid, { version: 1, entries: [] })
 	await setGateState(pid, 'termbase', 'approved')
-	await evaluateAndDispatchAfter(pid, { resume: true })
+	await queueEvaluateAndDispatch(pid, { resume: true })
 }
 
 async function approveSubs(pid: string): Promise<void> {
@@ -156,7 +156,7 @@ async function approveSubs(pid: string): Promise<void> {
 	expect(subs).not.toBeNull()
 	await writeViSrt(pid, serializeViSrt(subs!.cues))
 	await setGateState(pid, 'subs', 'approved')
-	await evaluateAndDispatchAfter(pid, { resume: true })
+	await queueEvaluateAndDispatch(pid, { resume: true })
 }
 
 // Full pipeline qua 2 gate — mọi stage done đúng 1 lần (như rerun-scenarios)
