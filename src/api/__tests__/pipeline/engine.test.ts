@@ -368,6 +368,64 @@ describe('evaluate v2 — integrity theo outputs trên disk + skipped derived', 
 		expect(result?.dispatchable).toEqual(['build_subtitles'])
 	})
 
+	// ── Ticket 05: PATCH outputs toggle chỉ recompute skipped — executor-owned
+	// ('running') + sticky ('failed'/'stopped') KHÔNG bị outputs config flip
+	// đè giữa chừng; finalize + lượt evaluate kế mới phản ánh config mới.
+
+	test('mux_sub đang running + outputs.subtitles flip OFF → giữ running (không clobber giữa chừng)', async () => {
+		const pid = await createProject()
+		await evaluate(pid)
+		await fakeDone(pid, 'demux')
+		await fakeDone(pid, 'separate')
+		await fakeDone(pid, 'transcribe')
+		await fakeDone(pid, 'extract_terms')
+		await fakeDone(pid, 'translate')
+		await fakeDone(pid, 'build_subtitles')
+		await setGate(pid, 'termbaseGate', 'approved')
+		await setGate(pid, 'subsGate', 'approved')
+		await db
+			.update(stageStates)
+			.set({ status: 'running', phase: 'encode' })
+			.where(and(eq(stageStates.projectId, pid), eq(stageStates.stageId, 'mux_sub')))
+		await setOutputs(pid, { subtitles: false })
+		const result = await evaluate(pid)
+		const states = await readStates(pid)
+		expect(states.mux_sub?.status).toBe('running') // executor sở hữu transition
+		// mux_dub edge OFF (subtitles) + dub chain đầu chưa done → nhánh dub độc
+		// lập đi dataflow bình thường: dub_plan dispatchable; mux_sub không bị đụng
+		expect(result?.dispatchable).toEqual(['dub_plan'])
+	})
+
+	test('mux_dub failed + outputs.dub flip OFF → giữ failed (KHÔNG xoá failure thành skipped)', async () => {
+		const pid = await createProject()
+		await evaluate(pid)
+		for (const s of STAGE_IDS) if (s !== 'mux_dub') await fakeDone(pid, s)
+		await setGate(pid, 'termbaseGate', 'approved')
+		await setGate(pid, 'subsGate', 'approved')
+		await db
+			.update(stageStates)
+			.set({ status: 'failed', phase: 'encode' })
+			.where(and(eq(stageStates.projectId, pid), eq(stageStates.stageId, 'mux_dub')))
+		await setOutputs(pid, { dub: false })
+		await evaluate(pid)
+		expect((await readStates(pid)).mux_dub?.status).toBe('failed') // sticky — không bị đè
+	})
+
+	test('mux_dub stopped + outputs.dub flip OFF → giữ stopped (sticky)', async () => {
+		const pid = await createProject()
+		await evaluate(pid)
+		for (const s of STAGE_IDS) if (s !== 'mux_dub') await fakeDone(pid, s)
+		await setGate(pid, 'termbaseGate', 'approved')
+		await setGate(pid, 'subsGate', 'approved')
+		await db
+			.update(stageStates)
+			.set({ status: 'stopped', phase: null })
+			.where(and(eq(stageStates.projectId, pid), eq(stageStates.stageId, 'mux_dub')))
+		await setOutputs(pid, { dub: false })
+		await evaluate(pid)
+		expect((await readStates(pid)).mux_dub?.status).toBe('stopped')
+	})
+
 	test('mux_sub failed (sticky) → mux_dub pending không dispatch dù dub chain done', async () => {
 		const pid = await createProject()
 		await evaluate(pid)

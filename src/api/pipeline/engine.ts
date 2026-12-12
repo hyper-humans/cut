@@ -208,10 +208,11 @@ async function resetGateState(projectId: string, gate: GateId): Promise<void> {
 // ── evaluate v2 — tính lại status toàn đồ thị (pipeline-run-controls 02) ────
 //
 // Mỗi lượt evaluate: 1 pass topo theo STAGE_IDS, nhánh quyết theo thứ tự:
-//   skipped (outputs config) → running giữ (executor sở hữu) → failed sticky →
-//   stopped sticky → còn lại: outputs VẮNG trên disk → pending (integrity);
-//   outputs đủ + deps prior done/skipped → done; else pending (+dispatchable
-//   khi deps done + gates approved).
+//   running giữ (executor sở hữu) → failed/stopped sticky → skipped (outputs
+//   config — ticket 05: chỉ nhánh này phản ánh outputs toggle, và KHÔNG đè
+//   executor-owned/sticky) → còn lại: outputs VẮNG trên disk → pending
+//   (integrity); outputs đủ + prior done/skipped → done; else pending
+//   (+dispatchable khi deps done + gates approved).
 // KHÔNG còn fingerprint/cache key match/invalidation propagation/HALT dataflow
 // — downstream được reset EAGER bởi re-run nên không tồn tại 'done' stale.
 
@@ -261,16 +262,19 @@ export async function evaluate(projectId: string): Promise<EvaluateResult | null
 		const priorStatus: StageStatus = row?.status ?? 'pending'
 
 		let status: StageStatus
-		// 1. skip theo outputs config (derived mỗi lượt evaluate — pipeline-run-
-		//    controls 02: bật/tắt outputs chỉ tính lại skipped, không đụng trạng
-		//    thái khác; bật lại → outputs còn trên disk → done ngay, không attempt mới)
-		if (isSkipped(stage, config)) {
-			status = 'skipped'
-		} else if (priorStatus === 'running' || priorStatus === 'failed' || priorStatus === 'stopped') {
-			// 2. executor-owned ('running') + sticky ('failed' không auto-retry,
-			//    'stopped' chết chủ ý — pipeline-run-controls 01). Chỉ re-run tường
-			//    minh đưa stage này vào dataflow lại.
+		// 1. executor-owned ('running') + sticky ('failed' không auto-retry,
+		//    'stopped' chết chủ ý — pipeline-run-controls 01). Ticket 05: check
+		//    TRƯỚC skip-branch — PATCH outputs flip giữa chừng không được clobber
+		//    stage đang chạy, không xoá failure/stop (chỉ recompute skipped);
+		//    finalize + attempt kế mới phản ánh config mới. Chỉ re-run tường
+		//    minh đưa stage này vào dataflow lại.
+		if (priorStatus === 'running' || priorStatus === 'failed' || priorStatus === 'stopped') {
 			status = priorStatus
+		} else if (isSkipped(stage, config)) {
+			// 2. skip theo outputs config (derived mỗi lượt evaluate — pipeline-run-
+			//    controls 02: bật/tắt outputs chỉ tính lại skipped, không đụng trạng
+			//    thái khác; bật lại → outputs còn trên disk → done ngay, không attempt mới)
+			status = 'skipped'
 		} else {
 			// 3. pending/done/row-missing: integrity theo outputs trên disk.
 			const outputsPresent = await checkOutputsPresent(projectId, stage)
