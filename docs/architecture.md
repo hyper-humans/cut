@@ -173,6 +173,8 @@ Code mới đặt đâu — quyết theo thứ tự:
      pipeline/wav-fixture.test-helper.ts
    ```
 
+   Web tests cùng quy ước mirror: test của `src/web/<path>/<name>.ts` = `src/web/__tests__/<path>/<name>.test.ts`, imports `@web/*` (không relative) — tiền lệ `src/web/__tests__/projects/follow-selection.test.ts`.
+
 7. **Web placement.** Page + hooks + feature components + api-client functions → `src/web/<feature>/` (đối xứng 1:1 với api modules). Route file mới → `routes/` (chỉ route thật, import page component từ feature folder). Component dùng chéo ≥ 2 route → `components/`; dumb primitives → `components/ui/`. Helper dùng chéo ≥ 2 features → `shared/`; hooks + feature-specific logic (thumbnail trio) giữ trong feature folder — revisit khi feature thứ 3 xuất hiện. Không extract helper cho 1 caller duy nhất.
 8. **Eden + exceptions.** Frontend nói chuyện với server duy nhất qua Eden treaty, instance duy nhất ở `web/shared/api-client.ts`. Exceptions có chủ ý: upload progress dùng XHR `upload.onprogress` (`fetch` không có upload progress — hôm nay chỉ POST /api/projects đi XHR); `<img src>` / `<video src>` / preview artifact load bytes trực tiếp (`/api/files/:id/content`, `/api/files/:id/thumbnail`, `/media/projects/:id/*`) — browser tag cần URL, không treaty call; SSE pipeline (`GET /api/projects/:id/events`) dùng native `EventSource` (fetch không có event-stream client — `use-pipeline-events.ts`, payload shapes mirror `src/api/pipeline/events.ts` tại biên).
 9. **Composition roots chỉ wiring.** `src/index.ts` (mount api + media + static, fail-fast, sweeps) + `src/api/index.ts` (mount modules, inline routes bậc root). Logic không nằm composition root.

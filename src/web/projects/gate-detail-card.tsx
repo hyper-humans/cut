@@ -1,8 +1,10 @@
 // Chi tiết GATE đang chọn (ticket pipeline-ui 05): Termbase — bảng candidates
 // EDITABLE (sửa word/vi, thêm/xoá dòng; review sống trong step extract_terms —
-// pipeline-ui 07); Subs — cues read-only (cps + flags chỉ flag mềm, không dừng).
-// Gate awaiting → Approve gửi entries ĐÃ SỬA (approve body nhận sửa thoải mái);
-// đã approved → Lưu thay đổi qua PATCH /terms (version++ → translate re-run).
+// pipeline-ui 07); Subs — cues read-only (cps + flags chỉ flag mềm, không dừng)
+// + nút Duyệt khi awaiting (pipeline-run-controls 08 — quyết định UX tách pure
+// ở subs-gate-actions). Gate awaiting → Approve gửi entries ĐÃ SỬA (approve
+// body nhận sửa thoải mái); đã approved → Lưu thay đổi qua PATCH /terms
+// (version++ → translate re-run).
 import { useEffect, useState } from 'react'
 
 import {
@@ -15,6 +17,7 @@ import {
 	type TermEntry
 } from './api-client'
 import { GATES, type GateMeta } from './pipeline-graph'
+import { subsApproveNotice, subsGateAction } from './subs-gate-actions'
 import type { GateIdView } from './use-project-detail'
 import { Button } from '../components/ui/button'
 
@@ -91,9 +94,25 @@ export function GateDetailCard(props: {
 		}
 	}
 
+	// Subs: approve không body (server regen vi.srt) — gate approved + engine
+	// dispatch cascade; resume thấy được qua SSE (stages pending → running).
+	const handleApproveSubs = async () => {
+		setBusy(true)
+		try {
+			const result = await approveSubs(props.projectId)
+			if (result === 'ok') setApproved(true)
+			props.onNotify(subsApproveNotice(result))
+		} finally {
+			setBusy(false)
+		}
+	}
+
 	const awaiting = props.gateState === 'awaiting-review'
 	const isApproved = props.gateState === 'approved' || approved
 	const isTermbase = props.gateId === 'termbase'
+	// Nút Duyệt chỉ cho subs gate (termbase có nút riêng ở branch trên);
+	// null = không ở awaiting (hint dưới) — file test: subs-gate-actions.
+	const subsAction = isTermbase ? null : subsGateAction(props.gateState, approved, busy)
 	// Server 400 word/vi rỗng — chặn nút trước, kèm hint
 	const invalidRows = isTermbase && entries !== null ? entries.filter((e) => !e.word.trim() || !e.vi.trim()).length : 0
 	const canSave = isTermbase && entries !== null && invalidRows === 0 && !busy
@@ -141,6 +160,10 @@ export function GateDetailCard(props: {
 					{isTermbase && entries !== null && (awaiting || isApproved) ? (
 						<Button size="sm" className="bg-purple-600 hover:bg-purple-700" disabled={!canSave} onClick={handleSave}>
 							{busy ? 'Đang lưu…' : awaiting ? 'Duyệt — chạy tiếp' : 'Lưu thay đổi'}
+						</Button>
+					) : subsAction ? (
+						<Button size="sm" className="bg-purple-600 hover:bg-purple-700" disabled={busy} onClick={handleApproveSubs}>
+							{subsAction.label}
 						</Button>
 					) : (
 						<span className="text-[10.5px] text-slate-400">
