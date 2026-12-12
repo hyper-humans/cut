@@ -87,13 +87,13 @@ Cách sinh **textFinal**: timing neo vào window speech gốc, LLM được cho 
 _Avoid_: forced alignment (khi nói timing cue v1)
 
 **Global config**:
-Cấu hình system-wide của pipeline: thresholds/ngưỡng thuật toán, model/tool defaults, secrets (API keys), styling burn-in, danh sách ngôn ngữ nguồn/đích + giọng đọc khả dụng, và defaults được đánh dấu tường minh cho các field **Project config** nullable. Không đổi theo từng video; đổi chỉ ảnh hưởng các **Stage** bắt đầu sau (stage đang chạy giữ giá trị lúc start). Env chỉ chứa infra deploy — params pipeline không nằm env.
-_Avoid_: env config, hardcode (khi nói nguồn params pipeline)
+Cấu hình system-wide của pipeline: thresholds/ngưỡng thuật toán, model/tool defaults, secrets (API keys), styling burn-in, danh sách ngôn ngữ nguồn/đích + giọng đọc khả dụng. Ticket 05 (pipeline-run-controls): global config chỉ là **default template** — lúc tạo **Project**, config được materialize đầy đủ từ global defaults lên project row; đổi global sau đó KHÔNG ảnh hưởng project nào đã tồn tại (chỉ project mới nhận defaults mới). Riêng secrets (API keys) là credentials toàn cục — không materialize, resolve lúc **Stage** chạy. Env chỉ chứa infra deploy — params pipeline không nằm env.
+_Avoid_: env config, hardcode (khi nói nguồn params pipeline); config sweep (đã xoá — không còn evaluate toàn project khi đổi global)
 
 **Project config**:
-Cấu hình riêng mỗi **Project**, đổi theo video/nguồn: sourceLanguage/targetLanguage, **Provider entry** được chọn, voice, stylePrompt, output checkboxes, volumes. Field nullable — thiếu thì lấy default từ **Global config**; project không đè bất kỳ key global nào.
-_Avoid_: override global (khi nói quan hệ project → global)
+Cấu hình riêng mỗi **Project**, đổi theo video/nguồn: sourceLanguage/targetLanguage, providerName, voice, stylePrompt, output checkboxes, volumes + toàn bộ section pipeline (demux/separate/transcribe/extractTerms/subtitles/dubPlan/dubFit) — materialized ĐẦY ĐỦ từ **Global config** lúc tạo. Pipeline resolve config CHỈ từ project row (field thiếu trên row legacy → default CODE); PATCH project config (v1: outputs toggles) chỉ recompute `skipped` — re-run tay là con đường chạy lại duy nhất.
+_Avoid_: override global (khi nói quan hệ project → global); merge global lúc đọc (đã bỏ — resolve không fallback live global)
 
 **Provider entry**:
-Một LLM provider trong **Global config**: `{name, baseUrl, apiKey, model, concurrency}`; một entry được gắn default. **Project** chọn 1 entry lúc tạo — mọi LLM call của pipeline (extract terms, translate, polish) đi qua entry đó.
+Một LLM provider trong **Global config**: `{name, baseUrl, apiKey, model, concurrency}`; một entry được gắn default. **Project** materialize providerName (defaultName) lúc tạo — entry credential tra từ global theo tên lúc Stage chạy; mọi LLM call của pipeline (extract terms, translate, polish) đi qua entry đó.
 _Avoid_: LLM config (khi nói entry cụ thể)
