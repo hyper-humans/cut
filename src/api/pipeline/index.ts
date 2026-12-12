@@ -7,12 +7,16 @@ import { Elysia } from 'elysia'
 import { metadataGet } from './metadata'
 import { pipelineGet } from './get'
 import { pipelineStart } from './start'
+import { pipelineStopAll } from './stop-all'
 import { stageErrorGet } from './stage-error'
 import { stageRun } from './stage-run'
+import { stageStop } from './stage-stop'
 
 export const pipeline = new Elysia({ name: 'pipeline' })
 	.use(pipelineStart)
 	.use(pipelineGet)
 	.use(stageRun)
+	.use(stageStop)
+	.use(pipelineStopAll)
 	.use(stageErrorGet)
 	.use(metadataGet)

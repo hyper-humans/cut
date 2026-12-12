@@ -44,6 +44,9 @@ export function DetailHeader(props: {
 	startBusy: boolean
 	startConflict: boolean
 	onStart: () => void
+	// Stop all (pipeline-run-controls 01) — dừng MỌI stage đang running; chỉ render
+	// khi run active (không có gì chạy thì nút vô nghĩa)
+	onStopAll: () => void
 	onDelete: () => void
 }) {
 	const { project, metadata, snapshot } = props
@@ -76,6 +79,13 @@ export function DetailHeader(props: {
 				</div>
 				<div className="flex shrink-0 items-center gap-2">
 						{timerChip}
+					{/* Stop all — chỉ khi run active; cạnh Start (disabled lúc active) để
+						cụm điều khiển run gò một chỗ */}
+					{active && (
+						<Button variant="danger" size="md" onClick={props.onStopAll}>
+							<span aria-hidden="true">■</span> Stop all
+						</Button>
+					)}
 					{/* Xoá — variant ghost + hover đỏ tự thêm (Button không hard-code hover
 						cho ghost đúng để caller không va chạm utility); confirm do page owns */}
 					<Button

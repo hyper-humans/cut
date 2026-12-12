@@ -386,3 +386,10 @@ export async function artifactExistsRel(projectId: string, relPath: string): Pro
 		return false
 	}
 }
+
+// Xoá 1 artifact theo path relative project dir (force — idempotent, file vắng
+// là ok). Consumer: Stop dọn outputs nửa vời của attempt chết (pipeline-run-
+// controls 01) — không để file dở dang giả "có kết quả" trên disk.
+export async function removeArtifactRel(projectId: string, relPath: string): Promise<void> {
+	await rm(path.join(projectDirPath(projectId), relPath), { force: true })
+}

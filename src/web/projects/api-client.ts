@@ -92,6 +92,20 @@ export async function rerunStage(id: string, stageId: string): Promise<'ok' | 'c
 	return status === 200 ? 'ok' : status === 409 ? 'conflict' : 'error'
 }
 
+// POST /api/projects/:id/stages/:stageId/stop — Stop 1 stage đang chạy (409 khi
+// stage không running — nút chỉ render trên card running nên hiếm khi gặp).
+export async function stopStage(id: string, stageId: string): Promise<'ok' | 'conflict' | 'error'> {
+	const { status } = await client.api.projects({ id }).stages({ stageId }).stop.post()
+	return status === 200 ? 'ok' : status === 409 ? 'conflict' : 'error'
+}
+
+// POST /api/projects/:id/pipeline/stop-all — dừng MỌI stage đang running; không
+// có gì chạy → no-op vô hại (200) nên không có nhánh conflict.
+export async function stopAllStages(id: string): Promise<'ok' | 'error'> {
+	const { status } = await client.api.projects({ id }).pipeline['stop-all'].post()
+	return status === 200 ? 'ok' : 'error'
+}
+
 // GET /api/projects/:id/terms/candidates — 404 khi extract_terms chưa xong → null.
 export async function getTermCandidates(id: string) {
 	const { data } = await client.api.projects({ id }).terms.candidates.get()

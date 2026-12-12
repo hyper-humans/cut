@@ -16,6 +16,7 @@ const STAGE_NODE_CLASS: Record<string, string> = {
 	done: 'bg-emerald-50 border-emerald-300 text-emerald-800',
 	running: 'bg-indigo-600 border-indigo-600 text-white',
 	failed: 'bg-red-50 border-red-400 text-red-700',
+	stopped: 'bg-amber-50 border-amber-300 text-amber-800',
 	ready: 'bg-white border-slate-300 text-slate-700',
 	blocked: 'bg-slate-100 border-slate-200 text-slate-400 border-dashed',
 	skipped: 'bg-slate-50 border-slate-200 text-slate-400'
@@ -33,6 +34,7 @@ const STAGE_NUM_CLASS: Record<string, string> = {
 	done: 'bg-emerald-200/60 border-emerald-300 text-emerald-900',
 	running: 'bg-indigo-500 border-indigo-400 text-white',
 	failed: 'bg-red-100 border-red-300 text-red-700',
+	stopped: 'bg-amber-100 border-amber-300 text-amber-700',
 	ready: 'bg-slate-100 border-slate-300 text-slate-500',
 	blocked: 'bg-slate-200/70 border-slate-200 text-slate-400',
 	skipped: 'bg-slate-100 border-slate-200 text-slate-400'
@@ -206,6 +208,7 @@ export function DagLegend() {
 			{item('border-purple-500 bg-purple-500', 'chờ duyệt')}
 			{item('border-emerald-300 bg-emerald-50', 'done')}
 			{item('border-red-400 bg-red-50', 'failed')}
+			{item('border-amber-300 bg-amber-50', 'stopped')}
 		</div>
 	)
 }

@@ -19,8 +19,10 @@ export type ProjectStatus = 'uploading' | 'ready'
 
 // ── Module pipeline-backend (spec effort: §3 DB schema) ─────────────────────
 
-// Trạng thái 1 stage (pipeline-step-spec §2.1) — engine evaluate tính lại toàn đồ thị
-export type StageStatus = 'blocked' | 'ready' | 'running' | 'done' | 'failed' | 'skipped'
+// Trạng thái 1 stage (pipeline-step-spec §2.1) — engine evaluate tính lại toàn đồ thị.
+// `stopped`: attempt bị dừng chủ ý (Stop API / restart sweep — pipeline-run-controls
+// 01) — KHÔNG error file, re-run cả stage là con đường duy nhất chạy lại.
+export type StageStatus = 'blocked' | 'ready' | 'running' | 'done' | 'failed' | 'stopped' | 'skipped'
 
 // Review gate state (pipeline-step-spec §2.2) — null trên projects = gate chưa
 // tới lượt trên đường đi

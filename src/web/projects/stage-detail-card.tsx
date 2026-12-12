@@ -18,6 +18,7 @@ const STATUS_LABEL: Record<string, string> = {
 	done: 'Done',
 	running: 'Running',
 	failed: 'Failed',
+	stopped: 'Stopped',
 	ready: 'Ready',
 	blocked: 'Blocked',
 	skipped: 'Skipped'
@@ -27,6 +28,7 @@ const STATUS_CHIP: Record<string, string> = {
 	done: 'border-emerald-300 bg-emerald-50 text-emerald-700',
 	running: 'border-indigo-600 bg-indigo-600 text-white',
 	failed: 'border-red-300 bg-red-50 text-red-700',
+	stopped: 'border-amber-300 bg-amber-50 text-amber-700',
 	ready: 'border-slate-300 bg-white text-slate-600',
 	blocked: 'border-slate-200 bg-slate-100 text-slate-400',
 	skipped: 'border-slate-200 bg-slate-50 text-slate-400'
@@ -46,14 +48,18 @@ export function StageDetailCard(props: {
 	// ready click được để preview/download
 	artifactReady: (name: string) => boolean
 	onRerun: (stageId: PipelineStage['stageId']) => void
+	// Stop 1 stage đang chạy (pipeline-run-controls 01) — chỉ render trên card running
+	onStop: (stageId: PipelineStage['stageId']) => void
 }) {
 	const meta = stageMeta(props.stage.stageId)
 	const running = props.stage.status === 'running'
 	const done = props.stage.status === 'done'
 	// Re-run hiển thị cho cả blocked/failed (invalidation audit 03) — blocked là
 	// đường revive stage held (held_failed chỉ gỡ bằng re-run tường minh, cùng
-	// stage-run API như done)
-	const rerunnable = done || props.stage.status === 'blocked' || props.stage.status === 'failed'
+	// stage-run API như done). stopped cũng re-run được (pipeline-run-controls
+	// 01): attempt đã chết, re-run cả stage là con đường duy nhất chạy lại.
+	const rerunnable =
+		done || props.stage.status === 'blocked' || props.stage.status === 'failed' || props.stage.status === 'stopped'
 	// Placeholder glob → tên thật ('input.mp4', 'sub.mp4'…) — hiển thị + path /media
 	const resolveName = (name: string) =>
 		resolveArtifactName(name, { inputFile: props.inputFile, subtitles: props.subtitles })
@@ -153,6 +159,11 @@ export function StageDetailCard(props: {
 					)}
 				</div>
 				<div className="flex items-center gap-1.5">
+					{running && (
+						<Button variant="danger" size="sm" onClick={() => props.onStop(props.stage.stageId)}>
+							<span aria-hidden="true">■</span> Stop
+						</Button>
+					)}
 					{rerunnable && <Button variant="secondary" size="sm" onClick={() => props.onRerun(props.stage.stageId)}>↺ Re-run</Button>}
 				</div>
 			</div>

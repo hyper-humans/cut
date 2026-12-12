@@ -64,6 +64,41 @@ export class SpawnTimeoutError extends Error {
 	}
 }
 
+// ── killByPid — kill process theo pid: SIGTERM → grace → SIGKILL ────────────
+// Dùng chung 2 nơi: startup sweep (orphan kill khi restart — sweep.ts) và Stop
+// (kill process con đang chạy qua pid lưu stage_states — pipeline-run-controls
+// 01). Cùng semantics timeout kill của runSpawn ở trên.
+
+const TERMINATE_GRACE_MS = 5000
+const POLL_INTERVAL_MS = 100
+
+export async function killByPid(pid: number, opts: { graceMs?: number } = {}): Promise<void> {
+	try {
+		process.kill(pid, 0) // signal 0 = probe tồn tại
+	} catch {
+		return // ESRCH — đã chết, không còn gì để kill
+	}
+	try {
+		process.kill(pid, 'SIGTERM')
+	} catch {
+		return // không kill được (quyền) — bỏ qua, caller vẫn finalize theo flag
+	}
+	const deadline = Date.now() + (opts.graceMs ?? TERMINATE_GRACE_MS)
+	while (Date.now() < deadline) {
+		await Bun.sleep(POLL_INTERVAL_MS)
+		try {
+			process.kill(pid, 0)
+		} catch {
+			return // đã thoát sau SIGTERM
+		}
+	}
+	try {
+		process.kill(pid, 'SIGKILL')
+	} catch {
+		// đã chết giữa chừng — bỏ qua
+	}
+}
+
 // ── stageError / ensureExit — helpers stage executor dùng chung ──────────────
 
 export function stageError(phase: string, message: string, detail?: unknown): StageToolError {

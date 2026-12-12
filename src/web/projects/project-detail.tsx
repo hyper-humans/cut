@@ -13,6 +13,8 @@ import {
 	getProjectConfig,
 	rerunStage,
 	startPipeline,
+	stopAllStages,
+	stopStage,
 	type PipelineStage,
 	type ProjectConfig
 } from './api-client'
@@ -94,6 +96,31 @@ export function ProjectDetailPage(props: { projectId: string }) {
 		}
 	}
 
+	// Stop (pipeline-run-controls 01): kill process con qua pid, stage rơi về
+	// `stopped` (amber) khi executor unwind — SSE stage event phản ánh, reload chỉ
+	// đồng bộ snapshot REST cho chắc.
+	const handleStopStage = async (stageId: PipelineStage['stageId']) => {
+		const result = await stopStage(props.projectId, stageId)
+		if (result === 'ok') {
+			notify(`Stop ${stageId} — process con bị kill, attempt rơi về stopped.`)
+			detail.reload()
+		} else if (result === 'conflict') {
+			notify('Stage không đang chạy — không stop được (409).')
+		} else {
+			notify('Stop thất bại — thử lại sau.')
+		}
+	}
+
+	const handleStopAll = async () => {
+		const result = await stopAllStages(props.projectId)
+		if (result === 'ok') {
+			notify('Stop all — mọi stage đang chạy dừng lại (stopped).')
+			detail.reload()
+		} else {
+			notify('Stop all thất bại — thử lại sau.')
+		}
+	}
+
 	const handleDelete = async () => {
 		// Đóng modal trước rồi mới gọi DELETE (pattern projects-page); 404 coi như
 		// xoá thành công (deleteProject) — đích đến là list không còn row.
@@ -157,6 +184,7 @@ export function ProjectDetailPage(props: { projectId: string }) {
 						startBusy={false}
 						startConflict={startConflict}
 						onStart={handleStart}
+						onStopAll={() => void handleStopAll()}
 						onDelete={() => setPendingDelete(true)}
 					/>
 					{detail.loadError && (
@@ -195,6 +223,7 @@ export function ProjectDetailPage(props: { projectId: string }) {
 									subtitles={config?.outputs?.subtitles ?? true}
 									artifactReady={artifactReady}
 									onRerun={handleRerun}
+									onStop={handleStopStage}
 								/>
 								{/* Gate gộp vào step (pipeline-ui 07): review ngay dưới stage card —
 								    termbase ở Extract terms, subs ở Build subtitles; gate null =

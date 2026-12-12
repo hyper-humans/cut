@@ -63,7 +63,9 @@ describe('sweepInterruptedStages', () => {
 		expect(await sweepInterruptedStages()).toBe(0)
 	})
 
-	test('row running pid chết → failed phase interrupted + error file đúng shape', async () => {
+	// pipeline-run-controls 01: restart giữa chạy ≡ stop của user — sweep cho
+	// `stopped` (amber UI, sticky) và KHÔNG ghi error file "interrupted" cũ.
+	test('row running pid chết → stopped, phase null, KHÔNG error file', async () => {
 		const pid = await createProject()
 		const deadPid = await spawnQuickExit()
 		await setRunning(pid, 'transcribe', deadPid)
@@ -72,36 +74,24 @@ describe('sweepInterruptedStages', () => {
 		expect(swept).toBe(1)
 
 		const [row] = await db.select().from(stageStates).where(eq(stageStates.projectId, pid))
-		expect(row.status).toBe('failed')
-		expect(row.phase).toBe('interrupted')
+		expect(row.status).toBe('stopped')
+		expect(row.phase).toBeNull()
 		expect(row.pid).toBeNull()
 
 		const errFile = path.join(tempDir, pid, 'errors', 'transcribe.json')
-		expect(await Bun.file(errFile).exists()).toBe(true)
-		const err = (await Bun.file(errFile).json()) as {
-			stage: string
-			phase: string
-			message: string
-			detail: { stageId: string }
-			failedAt: string
-		}
-		expect(err.stage).toBe('transcribe')
-		expect(err.phase).toBe('interrupted')
-		expect(err.message).toBe('server restarted mid-run')
-		expect(err.detail.stageId).toBe('transcribe')
-		expect(typeof err.failedAt).toBe('string')
+		expect(await Bun.file(errFile).exists()).toBe(false)
 	})
 
-	test('row running pid null → vẫn interrupted (không có gì để kill)', async () => {
+	test('row running pid null → vẫn stopped (không có gì để kill), không error file', async () => {
 		const pid = await createProject()
 		await setRunning(pid, 'demux', null)
 		expect(await sweepInterruptedStages()).toBe(1)
 		const [row] = await db.select().from(stageStates).where(eq(stageStates.projectId, pid))
-		expect(row.status).toBe('failed')
-		expect(row.phase).toBe('interrupted')
+		expect(row.status).toBe('stopped')
+		expect(row.phase).toBeNull()
 	})
 
-	test('row running pid CÒN SỐNG → SIGTERM (process chết) rồi mới mark failed', async () => {
+	test('row running pid CÒN SỐNG → SIGTERM (process chết) rồi mới mark stopped', async () => {
 		const pid = await createProject()
 		const sleeper = await spawnSleeper()
 		try {
@@ -118,8 +108,8 @@ describe('sweepInterruptedStages', () => {
 			expect(exited).toBe(true)
 
 			const [row] = await db.select().from(stageStates).where(eq(stageStates.projectId, pid))
-			expect(row.status).toBe('failed')
-			expect(row.phase).toBe('interrupted')
+			expect(row.status).toBe('stopped')
+			expect(row.phase).toBeNull()
 		} finally {
 			await sleeper.kill() // safety net
 		}
@@ -148,11 +138,11 @@ describe('sweepInterruptedStages', () => {
 			.select()
 			.from(stageStates)
 			.where(and(eq(stageStates.projectId, p1), eq(stageStates.stageId, 'demux')))
-		expect(rows1[0]?.status).toBe('failed')
+		expect(rows1[0]?.status).toBe('stopped')
 		const rows2 = await db
 			.select()
 			.from(stageStates)
 			.where(and(eq(stageStates.projectId, p2), eq(stageStates.stageId, 'translate')))
-		expect(rows2[0]?.status).toBe('failed')
+		expect(rows2[0]?.status).toBe('stopped')
 	})
 })

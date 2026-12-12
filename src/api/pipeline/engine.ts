@@ -11,6 +11,7 @@ import { projectDirPath } from '../shared/project-storage'
 import {
 	artifactExistsRel,
 	findInputArtifact,
+	removeArtifactRel,
 	removeStageError,
 	stageErrorExists,
 	writeStageError
@@ -27,6 +28,7 @@ import {
 	type StageId
 } from './graph'
 import { STAGE_EXECUTORS } from './stages/registry'
+import { killByPid } from './spawn'
 import type { GateId } from './types'
 
 // ── Types ───────────────────────────────────────────────────────────────────
@@ -57,6 +59,10 @@ export interface StageExecutor {
 
 export type StartRunResult = { ok: true } | { ok: false; reason: 'not-found' | 'active' | 'uploading' | 'bad-stage' }
 
+export type StopStageResult = { ok: true } | { ok: false; reason: 'not-found' | 'not-running' | 'bad-stage' }
+
+export type StopAllResult = { ok: true; stopped: StageId[] } | { ok: false; reason: 'not-found' }
+
 // ── Engine state (in-memory, đúng tinh thần ADR 0002) ───────────────────────
 
 // 1 Run active per Project — startPipeline/runStage khi đang active → 409
@@ -65,6 +71,12 @@ const activeRuns = new Map<string, { startedAt: string; kind: 'pipeline' | 'stag
 // Stage executions đang chạy (sync add trước await đầu — evaluateAndDispatch
 // nhìn thấy ngay, không double-dispatch)
 const inFlight = new Map<string, Set<StageId>>()
+
+// Cancel flag của Stop (pipeline-run-controls 01): stage được request stop —
+// finalizeStage thấy flag → finalize `stopped` (không error file, xoá outputs
+// nửa vời) thay vì done/failed. Set bởi stopStage/stopAll; clear bởi finalize
+// (flag tiêu thụ 1 lần — attempt kế không kế thừa stop cũ).
+const stopRequested = new Map<string, Set<StageId>>()
 
 // Chuỗi cascade evaluate+dispatch per project — serialize decisions, không
 // serialize execution (nhánh độc lập vẫn chạy song song)
@@ -78,6 +90,7 @@ export function resetEngineForTests(): void {
 	activeRuns.clear()
 	inFlight.clear()
 	cascadeChains.clear()
+	stopRequested.clear()
 }
 
 // ── Cascade chain — serialize evaluate/dispatch decisions per project ───────
@@ -118,6 +131,15 @@ async function checkOutputsPresent(projectId: string, stage: StageId): Promise<b
 		if (!(await artifactExistsRel(projectId, rel))) return false
 	}
 	return true
+}
+
+// Đối xứng checkOutputsPresent — xoá mọi output của stage khỏi disk (force,
+// idempotent). Stop finalize dùng: attempt chết không được để lại outputs nửa
+// vời giả "có kết quả" (pipeline-run-controls 01).
+async function deleteStageOutputs(projectId: string, stage: StageId): Promise<void> {
+	for (const rel of stageOutputs(stage)) {
+		await removeArtifactRel(projectId, rel)
+	}
 }
 
 // Publish event `stage` — error flag kèm theo khi có (fail → true; xoá error
@@ -221,6 +243,14 @@ export async function evaluate(projectId: string): Promise<EvaluateResult | null
 		//    truyền xuống downstream như done-demotion.
 		if (priorStatus === 'running') {
 			computed.set(stage, { status: 'running', cacheKey: storedKey, fulfilled: false, invalidated: true })
+			continue
+		}
+		// 2b. stopped sticky (pipeline-run-controls 01): attempt bị Stop/restart —
+		//     chết là chủ ý của user, KHÔNG tự dispatch lại (đóng góp vào dep
+		//     fulfilled: false → downstream giữ blocked như dep chưa xong). Chỉ
+		//     re-run tường minh đưa stage vào dataflow lại.
+		if (priorStatus === 'stopped') {
+			computed.set(stage, { status: 'stopped', cacheKey: storedKey, fulfilled: false, invalidated: false })
 			continue
 		}
 		if (priorStatus === 'failed') {
@@ -516,6 +546,27 @@ async function finalizeStage(
 ): Promise<void> {
 	const [project] = await db.select({ id: projects.id }).from(projects).where(eq(projects.id, projectId))
 	if (!project) return // project xoá giữa chừng — không update gì nữa
+	// Stop (pipeline-run-controls 01): flag set bởi stopStage/stopAll — attempt
+	// chết là chủ ý user, KHÔNG phải lỗi → `stopped` (amber UI), không error file
+	// (caught của executor — process bị kill — bỏ qua), outputs nửa vời xoá.
+	// Executor đã unwind trước bước này (pid bị kill → run() trả/throw).
+	const requested = stopRequested.get(projectId)
+	if (requested?.has(stageId)) {
+		requested.delete(stageId)
+		if (requested.size === 0) stopRequested.delete(projectId)
+		await deleteStageOutputs(projectId, stageId)
+		await db
+			.update(stageStates)
+			.set({ status: 'stopped', phase: null, pid: null, updatedAt: new Date() })
+			.where(and(eq(stageStates.projectId, projectId), eq(stageStates.stageId, stageId)))
+		// error cũ (nếu từng fail trước) cũng dọn + error:false — UI tắt error box
+		await removeStageError(projectId, stageId)
+		publishStageStatus(projectId, stageId, 'stopped', { phase: null, error: false })
+		// Cascade như finalize thường: nhánh khác tiếp tục, downstream stopped
+		// giữ blocked (evaluate sticky), hết in-flight → run kết thúc
+		await evaluateAndDispatch(projectId)
+		return
+	}
 	if (caught !== undefined) {
 		const phase = (caught as StagePhaseError)?.phase ?? 'execute'
 		const message = caught instanceof Error ? caught.message : String(caught)
@@ -654,6 +705,57 @@ export async function runStage(projectId: string, stageId: StageId): Promise<Sta
 	publishStageStatus(projectId, stageId, 'ready', { error: false })
 	await enqueueCascade(projectId, () => evaluateAndDispatch(projectId))
 	return { ok: true }
+}
+
+// ── Stop (pipeline-run-controls 01) ─────────────────────────────────────────
+
+// Set cancel flag + kill process con qua pid đã lưu trong stage_states (SIGTERM
+// → grace → SIGKILL — cùng cơ chế sweep orphan). Executor unwind khi process
+// chết (hoặc hết await hiện tại) → finalizeStage thấy flag → `stopped`. Không
+// đụng DB status ở đây — stage còn 'running' tới khi executor thật sự dừng.
+async function requestStop(projectId: string, stageId: StageId): Promise<void> {
+	let set = stopRequested.get(projectId)
+	if (!set) {
+		set = new Set()
+		stopRequested.set(projectId, set)
+	}
+	set.add(stageId)
+	const [row] = await db
+		.select({ pid: stageStates.pid })
+		.from(stageStates)
+		.where(and(eq(stageStates.projectId, projectId), eq(stageStates.stageId, stageId)))
+	if (row?.pid != null) {
+		try {
+			await killByPid(row.pid)
+		} catch (error) {
+			// kill hụt (quyền/pid chết giữa chừng) — flag vẫn đứng, executor tự
+			// unwind theo nhịp của nó; stop không được fail vì kill
+			console.error(`[engine] stop ${projectId}/${stageId}: kill pid ${row.pid}:`, error)
+		}
+	}
+}
+
+// Stop 1 stage đang chạy (409-not-running nếu không — route map sang HTTP).
+// Không phải lỗi khi stage đã requested stop trước đó — flag idempotent.
+export async function stopStage(projectId: string, stageId: StageId): Promise<StopStageResult> {
+	if (!STAGE_IDS.includes(stageId)) return { ok: false, reason: 'bad-stage' }
+	const [project] = await db.select({ id: projects.id }).from(projects).where(eq(projects.id, projectId))
+	if (!project) return { ok: false, reason: 'not-found' }
+	if (!inFlight.get(projectId)?.has(stageId)) return { ok: false, reason: 'not-running' }
+	await requestStop(projectId, stageId)
+	return { ok: true }
+}
+
+// Stop MỌI stage đang running (Stop all trên header — pipeline-run-controls 01).
+// Không có gì chạy → no-op vô hại (stopped: []). Stage chưa chạy/nhánh chưa tới
+// không bị đụng — chỉ in-flight được flag + kill; run kết thúc khi in-flight
+// rỗng (finalize các stage còn lại chạy theo lẽ thường).
+export async function stopAllStages(projectId: string): Promise<StopAllResult> {
+	const [project] = await db.select({ id: projects.id }).from(projects).where(eq(projects.id, projectId))
+	if (!project) return { ok: false, reason: 'not-found' }
+	const running = [...(inFlight.get(projectId) ?? [])]
+	for (const stage of running) await requestStop(projectId, stage)
+	return { ok: true, stopped: running }
 }
 
 // ── Snapshot (event `snapshot` + GET /api/projects/:id/pipeline) ────────────

@@ -18,7 +18,10 @@ import {
 	runStage,
 	setGateState,
 	startPipeline,
-	waitForIdle
+	stopAllStages,
+	stopStage,
+	waitForIdle,
+	type StageExecutor
 } from '@api/pipeline/engine'
 import { STAGE_EXECUTORS } from '@api/pipeline/stages/registry'
 import { notImplementedExecutor } from '@api/__tests__/pipeline/stages/not-implemented.test-helper'
@@ -115,12 +118,12 @@ async function setOutputs(pid: string, outputs: { subtitles?: boolean; dub?: boo
 		.where(eq(projects.id, pid))
 }
 
-type StatusMap = Record<string, { status: string; phase: string | null; cacheKey: string | null; heldFailed: boolean }>
+type StatusMap = Record<string, { status: string; phase: string | null; cacheKey: string | null; heldFailed: boolean; pid: number | null }>
 
 async function readStates(pid: string): Promise<StatusMap> {
 	const rows = await db.select().from(stageStates).where(eq(stageStates.projectId, pid))
 	const map: StatusMap = {}
-	for (const r of rows) map[r.stageId] = { status: r.status, phase: r.phase, cacheKey: r.cacheKey, heldFailed: r.heldFailed }
+	for (const r of rows) map[r.stageId] = { status: r.status, phase: r.phase, cacheKey: r.cacheKey, heldFailed: r.heldFailed, pid: r.pid }
 	return map
 }
 
@@ -809,6 +812,229 @@ describe('runStage — re-run 1 stage', () => {
 			for (const [stage, executor] of originals) STAGE_EXECUTORS[stage] = executor
 			STAGE_EXECUTORS.separate = separateOriginal
 		}
+	})
+})
+
+// ── Stop — per-stage Stop + Stop all (pipeline-run-controls 01) ─────────────
+
+describe('stop — per-stage Stop + Stop all (pipeline-run-controls 01)', () => {
+	// Executor "đang chạy thật": ghi nửa outputs, spawn process sống lâu + setPid
+	// (pid nằm DB — đúng pattern executor thật qua onSpawn), rồi chờ process
+	// chết. Stop kill pid (SIGTERM qua killByPid) → child exit → executor unwind
+	// → finalize thấy cancel flag → stopped. Trả handle để test assert process
+	// chết thật + dọn safety net.
+	function spawnAndHoldExecutor(
+		writeBeforeHold: string[]
+	): { executor: StageExecutor; spawnedPid: () => number | null; cleanup: () => Promise<void> } {
+		let child: Bun.Subprocess<'ignore', 'ignore', 'ignore'> | null = null
+		return {
+			spawnedPid: () => child?.pid ?? null,
+			cleanup: async () => {
+				if (!child) return
+				child.kill('SIGKILL')
+				await child.exited.catch(() => {})
+			},
+			executor: {
+				run: async (ctx) => {
+					for (const rel of writeBeforeHold) await put(ctx.projectId, rel)
+					child = Bun.spawn(['sleep', '60'], { stdout: 'ignore', stderr: 'ignore' })
+					await ctx.setPid(child.pid)
+					await child.exited // Stop kill pid → exit → unwind (như executor thật)
+				}
+			}
+		}
+	}
+
+	test('stop stage đang chạy → process con chết thật, stopped, outputs nửa vời xoá, không error file, run kết thúc', async () => {
+		const pid = await createProject()
+		await evaluate(pid)
+		// metadata.json ghi sẵn — "nửa vời" (demux outputs còn thiếu original.wav
+		// + muted.mp4); stop phải xoá nó khỏi disk
+		const demux = spawnAndHoldExecutor(['metadata.json'])
+		const demuxOriginal = STAGE_EXECUTORS.demux
+		const separateOriginal = STAGE_EXECUTORS.separate
+		STAGE_EXECUTORS.demux = demux.executor
+		// safety: nếu engine dispatch nhầm downstream, stub fail lộ ra status
+		STAGE_EXECUTORS.separate = notImplementedExecutor('separate')
+		try {
+			expect((await startPipeline(pid)).ok).toBe(true)
+			for (let i = 0; i < 500 && (await readStates(pid)).demux?.status !== 'running'; i++) await Bun.sleep(2)
+			for (let i = 0; i < 500 && demux.spawnedPid() === null; i++) await Bun.sleep(2)
+			const childPid = demux.spawnedPid()
+			expect(childPid).not.toBeNull()
+
+			const result = await stopStage(pid, 'demux')
+			expect(result.ok).toBe(true)
+
+			// process con chết thật do stop (SIGTERM kết thúc sleep trên unix)
+			const exited = await Promise.race([demux.cleanup().then(() => true), Bun.sleep(2000).then(() => false)])
+			expect(exited).toBe(true)
+
+			await waitForIdle(pid)
+
+			const states = await readStates(pid)
+			expect(states.demux?.status).toBe('stopped')
+			expect(states.demux?.phase).toBeNull()
+			expect(states.demux?.pid).toBeNull()
+			expect(await Bun.file(path.join(dirOf(pid), 'metadata.json')).exists()).toBe(false) // nửa vời xoá
+			expect(await Bun.file(path.join(dirOf(pid), 'errors', 'demux.json')).exists()).toBe(false) // KHÔNG error file
+			// downstream không dispatch (dep stopped không fulfilled) + run kết thúc
+			expect(states.separate?.status).toBe('blocked')
+			expect(activeRunExists(pid)).toBe(false)
+		} finally {
+			STAGE_EXECUTORS.demux = demuxOriginal
+			STAGE_EXECUTORS.separate = separateOriginal
+			await demux.cleanup()
+		}
+	})
+
+	test('stop stage không running → not-running; stage lạ → bad-stage; project lạ → not-found (route map 409/400/404)', async () => {
+		const pid = await createProject()
+		await evaluate(pid) // không run — không gì in-flight
+		expect(await stopStage(pid, 'demux')).toEqual({ ok: false, reason: 'not-running' })
+
+		await fakeDone(pid, 'demux')
+		expect(await stopStage(pid, 'demux')).toEqual({ ok: false, reason: 'not-running' }) // done cũng không stop được
+
+		// engine signature nhận StageId — bad-stage chỉ chạm được qua route (cast
+		// như route truyền params.stageId chưa validate)
+		expect(await stopStage(pid, 'not-a-stage' as StageId)).toEqual({ ok: false, reason: 'bad-stage' })
+		expect(await stopStage('99999999-9999-4999-8999-999999999999', 'demux')).toEqual({
+			ok: false,
+			reason: 'not-found'
+		})
+	})
+
+	test('stop all: mọi stage running → stopped (process chết, outputs xoá, không error file); run kết thúc', async () => {
+		const pid = await createProject()
+		await evaluate(pid)
+		// subs approved → mux_sub + dub_plan dispatch đồng thời (nhánh độc lập)
+		for (const stage of ['demux', 'separate', 'transcribe', 'extract_terms', 'translate', 'build_subtitles'] as StageId[]) {
+			await fakeDone(pid, stage)
+		}
+		await setGate(pid, 'termbaseGate', 'approved')
+		await setGate(pid, 'subsGate', 'approved')
+		const muxSub = spawnAndHoldExecutor(['sub.mp4'])
+		const dubPlan = spawnAndHoldExecutor(['dub/plan.json'])
+		const muxSubOriginal = STAGE_EXECUTORS.mux_sub
+		const dubPlanOriginal = STAGE_EXECUTORS.dub_plan
+		STAGE_EXECUTORS.mux_sub = muxSub.executor
+		STAGE_EXECUTORS.dub_plan = dubPlan.executor
+		try {
+			expect((await startPipeline(pid)).ok).toBe(true)
+			for (let i = 0; i < 500; i++) {
+				const states = await readStates(pid)
+				if (states.mux_sub?.status === 'running' && states.dub_plan?.status === 'running') break
+				await Bun.sleep(2)
+			}
+			for (let i = 0; i < 500 && (muxSub.spawnedPid() === null || dubPlan.spawnedPid() === null); i++) await Bun.sleep(2)
+			expect(muxSub.spawnedPid()).not.toBeNull()
+			expect(dubPlan.spawnedPid()).not.toBeNull()
+
+			const result = await stopAllStages(pid)
+			expect(result.ok).toBe(true)
+			if (result.ok) expect(result.stopped.sort()).toEqual(['dub_plan', 'mux_sub'])
+
+			// cả 2 process chết thật
+			const exited1 = await Promise.race([muxSub.cleanup().then(() => true), Bun.sleep(2000).then(() => false)])
+			expect(exited1).toBe(true)
+			const exited2 = await Promise.race([dubPlan.cleanup().then(() => true), Bun.sleep(2000).then(() => false)])
+			expect(exited2).toBe(true)
+
+			await waitForIdle(pid)
+			const states = await readStates(pid)
+			expect(states.mux_sub?.status).toBe('stopped')
+			expect(states.dub_plan?.status).toBe('stopped')
+			expect(await Bun.file(path.join(dirOf(pid), 'sub.mp4')).exists()).toBe(false) // outputs nửa vời xoá
+			expect(await Bun.file(path.join(dirOf(pid), 'dub', 'plan.json')).exists()).toBe(false)
+			expect(await Bun.file(path.join(dirOf(pid), 'errors', 'mux_sub.json')).exists()).toBe(false)
+			expect(await Bun.file(path.join(dirOf(pid), 'errors', 'dub_plan.json')).exists()).toBe(false)
+			expect(activeRunExists(pid)).toBe(false) // hết in-flight → run kết thúc
+		} finally {
+			STAGE_EXECUTORS.mux_sub = muxSubOriginal
+			STAGE_EXECUTORS.dub_plan = dubPlanOriginal
+			await muxSub.cleanup()
+			await dubPlan.cleanup()
+		}
+	})
+
+	test('stop all khi không có gì chạy → no-op vô hại (stopped rỗng)', async () => {
+		const pid = await createProject()
+		await evaluate(pid)
+		expect(await stopAllStages(pid)).toEqual({ ok: true, stopped: [] })
+		expect(await stopAllStages('99999999-9999-4999-8999-999999999999')).toEqual({ ok: false, reason: 'not-found' })
+	})
+
+	// Executor fake hoàn thành: ghi đủ outputs → finalize done. Counter tùy chọn
+	// cho spy (assert executor KHÔNG được dispatch).
+	function fakeOutputsExecutor(stageId: StageId, calls?: Record<string, number>): StageExecutor {
+		return {
+			run: async (ctx) => {
+				if (calls) calls[stageId] = (calls[stageId] ?? 0) + 1
+				for (const rel of stageOutputs(stageId)) await put(ctx.projectId, rel)
+			}
+		}
+	}
+
+	test('downstream của stage stopped KHÔNG dispatch; nhánh song song chạy tới xong', async () => {
+		const pid = await createProject()
+		await evaluate(pid)
+		for (const stage of ['demux', 'separate', 'transcribe', 'extract_terms', 'translate', 'build_subtitles'] as StageId[]) {
+			await fakeDone(pid, stage)
+		}
+		await setGate(pid, 'termbaseGate', 'approved')
+		await setGate(pid, 'subsGate', 'approved')
+		const calls: Record<string, number> = {}
+		const muxSub = spawnAndHoldExecutor(['sub.mp4'])
+		const originals: Array<[StageId, StageExecutor]> = []
+		const swap = (stage: StageId, executor: StageExecutor) => {
+			originals.push([stage, STAGE_EXECUTORS[stage]])
+			STAGE_EXECUTORS[stage] = executor
+		}
+		swap('mux_sub', muxSub.executor)
+		swap('dub_plan', fakeOutputsExecutor('dub_plan'))
+		swap('dub_tts', fakeOutputsExecutor('dub_tts'))
+		swap('dub_fit', fakeOutputsExecutor('dub_fit'))
+		swap('mux_dub', fakeOutputsExecutor('mux_dub', calls))
+		try {
+			expect((await startPipeline(pid)).ok).toBe(true)
+			for (let i = 0; i < 500 && (await readStates(pid)).mux_sub?.status !== 'running'; i++) await Bun.sleep(2)
+			for (let i = 0; i < 500 && muxSub.spawnedPid() === null; i++) await Bun.sleep(2)
+
+			// stop mux_sub — dub chain (dub_plan → dub_tts → dub_fit) đang chạy song
+			// song phải tới nơi tới chốn; mux_dub cần mux_sub done → không bao giờ
+			// được dispatch
+			expect((await stopStage(pid, 'mux_sub')).ok).toBe(true)
+			const exited = await Promise.race([muxSub.cleanup().then(() => true), Bun.sleep(2000).then(() => false)])
+			expect(exited).toBe(true)
+			await waitForIdle(pid)
+
+			const states = await readStates(pid)
+			expect(states.mux_sub?.status).toBe('stopped')
+			expect(states.dub_plan?.status).toBe('done') // nhánh song song chạy tới xong
+			expect(states.dub_tts?.status).toBe('done')
+			expect(states.dub_fit?.status).toBe('done')
+			expect(states.mux_dub?.status).toBe('blocked') // dep stopped → giữ blocked
+			expect(calls.mux_dub ?? 0).toBe(0) // executor mux_dub KHÔNG được dispatch
+			expect(activeRunExists(pid)).toBe(false)
+		} finally {
+			for (const [stage, executor] of originals) STAGE_EXECUTORS[stage] = executor
+			await muxSub.cleanup()
+		}
+	})
+
+	test('stopped sticky qua evaluate — evaluate lại không resurrect stage stopped', async () => {
+		const pid = await createProject()
+		await evaluate(pid) // rows tạo lần đầu
+		await db
+			.update(stageStates)
+			.set({ status: 'stopped', phase: null })
+			.where(and(eq(stageStates.projectId, pid), eq(stageStates.stageId, 'demux')))
+
+		const result = await evaluate(pid)
+		expect(result?.statuses.get('demux')?.status).toBe('stopped')
+		// đủ input + không gate — vẫn stopped (không rơi ready/done)
+		expect((await readStates(pid)).demux?.status).toBe('stopped')
 	})
 })
 
