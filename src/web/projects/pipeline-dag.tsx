@@ -11,13 +11,14 @@ import { dagLayout, DRAW_EDGES, stageMeta, stageNumber, type DagNode } from './p
 import type { PipelineDetail, PipelineStage } from './api-client'
 
 // Màu node per status (v2 — pending thay blocked/ready; skip hiển thị qua
-// status `skipped`, không vẽ riêng theo config)
+// status `skipped`, không vẽ riêng theo config). Pending = xám SOLID (spec
+// ticket 03) — đậm hơn skipped (trắng mờ) một bậc, tách rõ khỏi done.
 const STAGE_NODE_CLASS: Record<string, string> = {
 	done: 'bg-emerald-50 border-emerald-300 text-emerald-800',
 	running: 'bg-indigo-600 border-indigo-600 text-white',
 	failed: 'bg-red-50 border-red-400 text-red-700',
 	stopped: 'bg-amber-50 border-amber-300 text-amber-800',
-	pending: 'bg-white border-slate-300 text-slate-700',
+	pending: 'bg-slate-200 border-slate-300 text-slate-700',
 	skipped: 'bg-slate-50 border-slate-200 text-slate-400'
 }
 
@@ -34,7 +35,7 @@ const STAGE_NUM_CLASS: Record<string, string> = {
 	running: 'bg-indigo-500 border-indigo-400 text-white',
 	failed: 'bg-red-100 border-red-300 text-red-700',
 	stopped: 'bg-amber-100 border-amber-300 text-amber-700',
-	pending: 'bg-slate-100 border-slate-300 text-slate-500',
+	pending: 'bg-slate-300 border-slate-300 text-slate-600',
 	skipped: 'bg-slate-100 border-slate-200 text-slate-400'
 }
 
@@ -204,7 +205,7 @@ export function DagLegend() {
 	)
 	return (
 		<div className="flex items-center gap-2 text-[10px] text-slate-400">
-			{item('border-slate-300 bg-white', 'pending')}
+			{item('border-slate-300 bg-slate-200', 'pending')}
 			{item('border-indigo-600 bg-indigo-600', 'running')}
 			{item('border-purple-500 bg-purple-500', 'chờ duyệt')}
 			{item('border-emerald-300 bg-emerald-50', 'done')}

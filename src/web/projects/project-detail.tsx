@@ -224,8 +224,11 @@ export function ProjectDetailPage(props: { projectId: string }) {
 									inputFile={snapshot.inputFile}
 									subtitles={config?.outputs?.subtitles ?? true}
 									artifactReady={artifactReady}
-									// Mirror guard 409 re-run — bất kỳ stage chạy cũng khoá nút
-									anyStageRunning={snapshot.stages.some((s) => s.status === 'running')}
+								// Mirror guard 409 re-run ĐỦ 2 nhánh server (cùng nguồn signal với
+								// nút Stop all ở header — snapshot.active): stage đã mark running
+								// HOẶC run active trong cửa sổ dispatch (chưa executor nào kịp
+								// mark) — cả hai đều phải khoá nút
+								anyStageRunning={snapshot.stages.some((s) => s.status === 'running') || snapshot.active}
 									onRerun={handleRerun}
 									onStop={handleStopStage}
 								/>
@@ -254,16 +257,21 @@ export function ProjectDetailPage(props: { projectId: string }) {
 					<div className="pb-10" />
 				</div>
 			</div>
-			{snapshot && (
-				<RightPanel
-					projectId={props.projectId}
-					snapshot={snapshot}
-					config={config}
-					metadataDuration={detail.metadata?.duration ?? null}
-					onNotify={notify}
-					onConfigChanged={reloadConfig}
-				/>
-			)}
+				{snapshot && (
+					<RightPanel
+						projectId={props.projectId}
+						snapshot={snapshot}
+						config={config}
+						metadataDuration={detail.metadata?.duration ?? null}
+						onNotify={notify}
+						// PATCH config xong: refetch config (panel) + projects list — rail
+						// badge nhặt skipped/pending mới (useProjectsData không tự refetch)
+						onConfigChanged={() => {
+							reloadConfig()
+							reload()
+						}}
+					/>
+				)}
 			{banner && (
 				<div className="fixed top-14 left-1/2 z-50 -translate-x-1/2 rounded-xl border border-purple-300 bg-purple-50 px-4 py-2 text-xs font-medium text-purple-900 shadow-lg">
 					{banner.message}

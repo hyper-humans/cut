@@ -59,8 +59,8 @@ export interface TermsFile {
 
 // theme.json — Theme (GLOSSARY): tóm tắt 2 câu nội dung/thể loại video, output
 // extract_terms song song với candidates (spec §4.4 revise). Shape cố tình
-// minimal + hashable — cache key translate/build_subtitles hash nguyên file.
-// text rỗng vi phạm rule non-empty output (§2.3).
+// minimal — translate/build_subtitles inject nguyên text vào prompt (v2 không
+// còn cache key hash file). text rỗng vi phạm rule non-empty output (§2.3).
 export interface ThemeFile {
 	text: string
 }

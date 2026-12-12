@@ -10,6 +10,8 @@
 // như /media bytes cho <video>).
 import { useEffect, useRef } from 'react'
 
+import type { GateStateView } from './subs-gate-actions'
+
 export type EventSnapshot = {
 	projectId: string
 	active: boolean
@@ -17,8 +19,6 @@ export type EventSnapshot = {
 	gates: { termbase: GateStateView; subs: GateStateView }
 	stages: Array<{ stageId: string; status: string; phase: string | null; error: boolean }>
 }
-
-export type GateStateView = 'awaiting-review' | 'approved' | null
 
 export type PipelineEvent =
 	| { type: 'stage'; payload: { stageId: string; status?: string; phase?: string | null; progress?: number; error?: boolean } }

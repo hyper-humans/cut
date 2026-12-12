@@ -139,7 +139,8 @@ export async function approveTermbase(id: string, entries: TermEntry[]): Promise
 }
 
 // PATCH /api/projects/:id/terms — sửa termbase SAU approval (version++ một bước,
-// translate + downstream tự re-run theo cache key); 409 gate chưa approved.
+// translate + downstream reset về pending rồi tự chạy lại — story 17); 409 gate
+// chưa approved.
 export async function patchTerms(id: string, entries: TermEntry[]): Promise<'ok' | 'conflict' | 'error'> {
 	const { status } = await client.api.projects({ id }).terms.patch({ entries })
 	return status === 200 ? 'ok' : status === 409 ? 'conflict' : 'error'

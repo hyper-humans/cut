@@ -17,7 +17,7 @@ import {
 	type TermEntry
 } from './api-client'
 import { GATES, type GateMeta } from './pipeline-graph'
-import { subsApproveNotice, subsGateAction } from './subs-gate-actions'
+import { subsApproveNotice, subsGateAction, type GateStateView } from './subs-gate-actions'
 import type { GateIdView } from './use-project-detail'
 import { Button } from '../components/ui/button'
 
@@ -27,8 +27,6 @@ function fmtCueTime(seconds: number): string {
 	const s = seconds - m * 60
 	return `${String(m).padStart(2, '0')}:${s.toFixed(1).padStart(4, '0')}`
 }
-
-type GateStateView = 'awaiting-review' | 'approved' | null
 
 export function GateDetailCard(props: {
 	projectId: string
@@ -64,7 +62,8 @@ export function GateDetailCard(props: {
 	}, [props.projectId, props.gateId])
 
 	// Chờ duyệt: lưu entries vào terms.json (body nhận bản đã sửa). Đã duyệt:
-	// PATCH /terms — version++ → translate + downstream tự re-run theo cache key.
+	// PATCH /terms — version++ → translate + downstream reset về pending rồi tự
+	// chạy lại (resetSubtreeAndRun — invalidation tường minh, story 17).
 	const handleSave = async () => {
 		if (entries === null) return
 		setBusy(true)
@@ -72,7 +71,7 @@ export function GateDetailCard(props: {
 			if (props.gateState === 'approved' || approved) {
 				const result = await patchTerms(props.projectId, entries)
 				if (result === 'ok') {
-					props.onNotify('Đã lưu termbase — translate + downstream tự re-run theo cache key.')
+					props.onNotify('Đã lưu termbase — translate + downstream về pending rồi tự chạy lại.')
 				} else if (result === 'conflict') {
 					props.onNotify('Gate không ở trạng thái approved — không lưu được (409).')
 				} else {

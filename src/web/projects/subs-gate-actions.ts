@@ -3,6 +3,9 @@
 // Footer subs gate: awaiting-review → nút Duyệt (đối xứng nút termbase); đã
 // approved (server qua SSE, hoặc local sau khi POST ok mà event chưa kịp) →
 // hint, chặn duyệt lần nữa (409); chưa tới lượt → hint.
+
+// Gate state phía UI — canonical home của web (module pure, không kéo react):
+// use-pipeline-events + gate-detail-card import từ đây, không định nghĩa lại.
 export type GateStateView = 'awaiting-review' | 'approved' | null
 
 export type SubsGateAction = { kind: 'approve'; label: string } | null

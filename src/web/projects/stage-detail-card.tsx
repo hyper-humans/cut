@@ -45,8 +45,9 @@ export function StageDetailCard(props: {
 	// "File có trên disk?" — suy từ status stage sinh ra (project-detail) — chip
 	// ready click được để preview/download
 	artifactReady: (name: string) => boolean
-	// Mirror guard 409 của re-run (pipeline-run-controls 03): ĐANG có BẤT KỶ
-	// stage chạy → nút Re-run khoá + tooltip (bấm cũng bị backend 409)
+	// Mirror guard 409 của re-run (pipeline-run-controls 03) — đủ 2 nhánh server:
+	// ĐANG có BẤT KỶ stage chạy HOẶC run active (cửa sổ dispatch — chưa executor
+	// nào kịp mark) → nút Re-run khoá + tooltip (bấm cũng bị backend 409)
 	anyStageRunning: boolean
 	onRerun: (stageId: PipelineStage['stageId']) => void
 	// Stop 1 stage đang chạy (pipeline-run-controls 01) — chỉ render trên card running
