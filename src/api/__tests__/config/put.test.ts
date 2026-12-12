@@ -107,7 +107,7 @@ describe('PUT /api/config', () => {
 		// evaluateAllProjectsForConfigChange() UNSCOPED. Process test khác
 		// (bun test chạy cùng process, hook async xen kẽ) hoặc worktree khác
 		// (cùng DATABASE_URL) có PROJECTS_DIR trỏ dir không chứa project thật →
-		// mọi cache key null → status project thật bị đè done→blocked. Sweeper
+		// integrity sai theo PROJECTS_DIR lạ → status project thật bị đè. Sweeper
 		// chỉ được chạm project mà project dir tồn tại dưới PROJECTS_DIR hiện tại.
 		const { projects, stageStates } = await import('../../../db/schema')
 		const { STAGE_IDS } = await import('@api/pipeline/graph')
@@ -118,7 +118,7 @@ describe('PUT /api/config', () => {
 		for (const stage of STAGE_IDS) {
 			await db
 				.insert(stageStates)
-				.values({ projectId: victim.id, stageId: stage, status: 'done', cacheKey: 'victim-key' })
+				.values({ projectId: victim.id, stageId: stage, status: 'done' })
 		}
 		const priorEnv = process.env.PROJECTS_DIR
 		process.env.PROJECTS_DIR = '/tmp/hypercut-config-put-foreign-' + crypto.randomUUID().slice(0, 8)
@@ -129,7 +129,6 @@ describe('PUT /api/config', () => {
 			expect(victimStates.length).toBe(STAGE_IDS.length)
 			for (const s of victimStates) {
 				expect(s.status).toBe('done')
-				expect(s.cacheKey).toBe('victim-key')
 			}
 		} finally {
 			if (priorEnv === undefined) delete process.env.PROJECTS_DIR

@@ -10,15 +10,14 @@ import type { NodeSelection } from './use-project-detail'
 import { dagLayout, DRAW_EDGES, stageMeta, stageNumber, type DagNode } from './pipeline-graph'
 import type { PipelineDetail, PipelineStage } from './api-client'
 
-// Màu node per status — khớp STATUS_STYLE prototype (skip hiển thị qua status
-// `skipped`, không vẽ riêng theo config)
+// Màu node per status (v2 — pending thay blocked/ready; skip hiển thị qua
+// status `skipped`, không vẽ riêng theo config)
 const STAGE_NODE_CLASS: Record<string, string> = {
 	done: 'bg-emerald-50 border-emerald-300 text-emerald-800',
 	running: 'bg-indigo-600 border-indigo-600 text-white',
 	failed: 'bg-red-50 border-red-400 text-red-700',
 	stopped: 'bg-amber-50 border-amber-300 text-amber-800',
-	ready: 'bg-white border-slate-300 text-slate-700',
-	blocked: 'bg-slate-100 border-slate-200 text-slate-400 border-dashed',
+	pending: 'bg-white border-slate-300 text-slate-700',
 	skipped: 'bg-slate-50 border-slate-200 text-slate-400'
 }
 
@@ -35,8 +34,7 @@ const STAGE_NUM_CLASS: Record<string, string> = {
 	running: 'bg-indigo-500 border-indigo-400 text-white',
 	failed: 'bg-red-100 border-red-300 text-red-700',
 	stopped: 'bg-amber-100 border-amber-300 text-amber-700',
-	ready: 'bg-slate-100 border-slate-300 text-slate-500',
-	blocked: 'bg-slate-200/70 border-slate-200 text-slate-400',
+	pending: 'bg-slate-100 border-slate-300 text-slate-500',
 	skipped: 'bg-slate-100 border-slate-200 text-slate-400'
 }
 
@@ -54,7 +52,7 @@ export function PipelineDag(props: {
 		selectedRef.current?.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' })
 	}, [props.selection])
 
-	const statusOf = (stageId: string) => props.snapshot.stages.find((s) => s.stageId === stageId)?.status ?? 'blocked'
+	const statusOf = (stageId: string) => props.snapshot.stages.find((s) => s.stageId === stageId)?.status ?? 'pending'
 	// Gate gộp vào step — step đang giữ gate chờ duyệt (termbase trên
 	// extract_terms, subs trên build_subtitles)
 	const gateAwaitingOf = (stageId: string): 'termbase' | 'subs' | undefined => {
@@ -148,11 +146,11 @@ function StageNode(props: {
 				ref={props.selected ? props.buttonRef : undefined}
 				title={`${meta.id} — ${meta.desc}${awaiting ? GATE_AWAITING_TITLE[props.gateAwaiting!] : ''}`}
 				onClick={props.onSelect}
-				className={`absolute flex cursor-pointer items-stretch rounded-lg border text-center transition ${
-					awaiting
-						? 'border-purple-500 bg-purple-500 text-white'
-						: STAGE_NODE_CLASS[props.status] ?? STAGE_NODE_CLASS.ready
-				} ${props.selected ? 'ring-2 ring-indigo-500 ring-offset-1' : ''} ${running || awaiting ? 'animate-pulse' : ''}`}
+					className={`absolute flex cursor-pointer items-stretch rounded-lg border text-center transition ${
+						awaiting
+							? 'border-purple-500 bg-purple-500 text-white'
+							: STAGE_NODE_CLASS[props.status] ?? STAGE_NODE_CLASS.pending
+					} ${props.selected ? 'ring-2 ring-indigo-500 ring-offset-1' : ''} ${running || awaiting ? 'animate-pulse' : ''}`}
 				style={{
 					left: props.node.x,
 					top: props.node.y,
@@ -163,7 +161,7 @@ function StageNode(props: {
 			>
 				<span
 					className={`flex w-[22px] shrink-0 items-center justify-center border-r text-[11px] font-bold ${
-						awaiting ? 'bg-purple-600 border-purple-400 text-white' : STAGE_NUM_CLASS[props.status] ?? STAGE_NUM_CLASS.ready
+						awaiting ? 'bg-purple-600 border-purple-400 text-white' : STAGE_NUM_CLASS[props.status] ?? STAGE_NUM_CLASS.pending
 					}`}
 				>
 					{stageNumber(props.node.id)}
@@ -202,13 +200,13 @@ export function DagLegend() {
 	)
 	return (
 		<div className="flex items-center gap-2 text-[10px] text-slate-400">
-			{item('border-slate-300 bg-white', 'ready')}
-			{item('border-slate-300 bg-slate-100', 'blocked')}
+			{item('border-slate-300 bg-white', 'pending')}
 			{item('border-indigo-600 bg-indigo-600', 'running')}
 			{item('border-purple-500 bg-purple-500', 'chờ duyệt')}
 			{item('border-emerald-300 bg-emerald-50', 'done')}
 			{item('border-red-400 bg-red-50', 'failed')}
 			{item('border-amber-300 bg-amber-50', 'stopped')}
+			{item('border-slate-200 bg-slate-50', 'skipped')}
 		</div>
 	)
 }

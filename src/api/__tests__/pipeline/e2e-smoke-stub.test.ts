@@ -1,9 +1,10 @@
 // E2E smoke STUBBED (ticket 09 — mục 5): engine + toàn bộ route thật chạy trọn
 // đồ thị 11 stage KHÔNG key — mọi executor thay bằng fake qua seam
 // `STAGE_EXECUTORS` (ghi artifact + publish log/progress). Đủ để CI rẻ: upload
-// → start → SSE → approve 2 gate qua API → PATCH cue → churn stylePrompt.
-// Test e2e THẬT (ffmpeg/demucs/DashScope/LLM/Piper) nằm ngoài suite — chạy qua
-// harness riêng, evidence trong ticket (map Notes).
+// → start → SSE → approve 2 gate qua API → PATCH cue → re-run build_subtitles
+// (v2: reset EAGER fan-out + event reset + gate lại). Test e2e THẬT
+// (ffmpeg/demucs/DashScope/LLM/Piper) nằm ngoài suite — chạy qua harness riêng,
+// evidence trong ticket (map Notes).
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import * as path from 'node:path'
 import { eq, like } from 'drizzle-orm'
@@ -131,7 +132,7 @@ const getPipelineReq = (pid: string) => api.handle(new Request(`http://localhost
 interface Detail {
 	active: boolean
 	gates: { termbase: string | null; subs: string | null }
-	stages: Array<{ stageId: string; status: string; cacheKey: string | null }>
+	stages: Array<{ stageId: string; status: string }>
 }
 
 async function pipelineDetail(pid: string): Promise<Detail> {
@@ -272,7 +273,9 @@ describe('e2e smoke stubbed — engine + routes chạy trọn đồ thị không
 		const srt = await readFile(path.join(dir, 'vi.srt'), 'utf8')
 		expect(srt).toContain('phụ đề đã sửa tay')
 
-		// ── churn thật qua API: đổi stylePrompt → gate lại → approve → re-run
+		// ── churn thật qua API: PATCH config KHÔNG tự re-run (v2 — re-run là con
+		// đường duy nhất) → re-run build_subtitles qua route → reset EAGER fan-out
+		// → gate lại → approve → fan-out re-run
 		const patchConfigRes = await api.handle(
 			new Request(`http://localhost/api/projects/${pid}/config`, {
 				method: 'PATCH',
@@ -282,24 +285,30 @@ describe('e2e smoke stubbed — engine + routes chạy trọn đồ thị không
 		)
 		expect(patchConfigRes.status).toBe(200)
 		detail = await pipelineDetail(pid)
+		// v2: đổi config không invalidate — build_subtitles giữ done (outputs còn)
 		const buildSub = detail.stages.find((s) => s.stageId === 'build_subtitles')!
-		expect(buildSub.status).toBe('ready') // key lệch — chờ run dispatch
-		expect(buildSub.cacheKey).not.toBeNull()
+		expect(buildSub.status).toBe('done')
+		expect(calls.build_subtitles).toBe(1) // không attempt mới nào tự chạy
 
-		expect((await startPipelineReq(pid)).status).toBe(200)
+		// re-run build_subtitles qua route — luôn chạy thật + reset EAGER downstream
+		const rerunRes = await api.handle(
+			new Request(`http://localhost/api/projects/${pid}/stages/build_subtitles/run`, { method: 'POST' })
+		)
+		expect(rerunRes.status).toBe(200)
 		await waitForIdle(pid)
 		detail = await pipelineDetail(pid)
-		expect(detail.gates.subs).toBe('awaiting-review') // gate quay lại
+		expect(detail.gates.subs).toBe('awaiting-review') // gate quay lại sau done lần nữa
 
 		const subsApprove2 = await api.handle(
 			new Request(`http://localhost/api/projects/${pid}/gates/subs/approve`, { method: 'POST' })
 		)
 		expect(subsApprove2.status).toBe(200)
-		await waitForIdle(pid) // approve resume — downstream tự re-run, không cần start
+		await waitForIdle(pid) // approve resume — fan-out re-run, không cần start
 
 		detail = await pipelineDetail(pid)
 		for (const s of detail.stages) expect(s.status, s.stageId).toBe('done')
-		// mux_sub re-run (vi.srt mới) + dub chain re-run (subtitles.json mới) — upstream không đụng
+		// fan-out re-run (reset EAGER xoá artifacts + pending) — upstream không đụng
+		expect(calls.build_subtitles).toBe(2)
 		expect(calls.mux_sub).toBe(2)
 		expect(calls.dub_plan).toBe(2)
 		expect(calls.dub_tts).toBe(2)
@@ -308,11 +317,23 @@ describe('e2e smoke stubbed — engine + routes chạy trọn đồ thị không
 		expect(calls.demux).toBe(1)
 		expect(calls.translate).toBe(1)
 
-		// ── SSE evidence: đủ 5 event types + snapshot đầu tiên + progress + format
+		// ── SSE evidence: đủ 6 event types (reset có mặt từ re-run) + snapshot đầu
+		// tiên + progress + format
 		const types = new Set(events.map((e) => e.type))
-		for (const t of ['snapshot', 'stage', 'log', 'gate', 'pipeline']) {
+		for (const t of ['snapshot', 'stage', 'log', 'gate', 'pipeline', 'reset']) {
 			expect(types.has(t), `event type ${t}`).toBe(true)
 		}
+		// event reset duy nhất của lượt re-run mang đúng subtree
+		const resetEvents = events.filter((e) => e.type === 'reset')
+		expect(resetEvents).toHaveLength(1)
+		expect((resetEvents[0].data as { stageIds: string[] }).stageIds).toEqual([
+			'build_subtitles',
+			'mux_sub',
+			'dub_plan',
+			'dub_tts',
+			'dub_fit',
+			'mux_dub'
+		])
 		expect(events[0]?.type).toBe('snapshot') // đầu phiên luôn snapshot
 		const progressEvent = events.find((e) => e.type === 'stage' && typeof (e.data as { progress?: number }).progress === 'number')
 		expect(progressEvent).toBeDefined()

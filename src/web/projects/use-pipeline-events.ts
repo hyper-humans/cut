@@ -23,10 +23,16 @@ export type GateStateView = 'awaiting-review' | 'approved' | null
 export type PipelineEvent =
 	| { type: 'stage'; payload: { stageId: string; status?: string; phase?: string | null; progress?: number; error?: boolean } }
 	| { type: 'log'; payload: { stageId: string; line: string } }
-	| { type: 'gate'; payload: { gateId: 'termbase' | 'subs'; state: Exclude<GateStateView, null> } }
+	// state null: gate reset về "chưa tới lượt" (re-run v2 đè subtree chứa stage
+	// giữ gate) — mirror BusEvent gate payload server-side
+	| { type: 'gate'; payload: { gateId: 'termbase' | 'subs'; state: GateStateView } }
 	| { type: 'pipeline'; payload: { active: boolean; startedAt?: string } }
+	// Re-run v2 reset EAGER subtree — payload mirror server-side ĐÚNG 1 event/
+	// re-run; client xoá logs + progress của stageIds từ event này (handler —
+	// ticket 03; listener đã đăng ký ở đây để không bỏ sót event khi replay)
+	| { type: 'reset'; payload: { stageIds: string[] } }
 
-const EVENT_TYPES = ['snapshot', 'stage', 'log', 'gate', 'pipeline'] as const
+const EVENT_TYPES = ['snapshot', 'stage', 'log', 'gate', 'pipeline', 'reset'] as const
 
 // Trạng thái kết nối SSE cho badge header: connecting = EventSource đang nối /
 // tự reconnect (browser giữ Last-Event-ID), live = đã nối, offline = EventSource

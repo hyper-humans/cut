@@ -351,31 +351,6 @@ export async function findInputArtifact(id: string): Promise<InputArtifact | nul
 	return { name, ext, path: path.join(projectDirPath(id), name) }
 }
 
-// ── Fingerprint (spec effort §5) ────────────────────────────────────────────
-// content sha256 stream cho file ≤ 16 MB; mtime (ns) + size cho binary lớn hơn.
-// Semantics ràng buộc duy nhất: input đổi → key đổi; input giữ nguyên → key
-// giữ nguyên (touch không đổi key với file nhỏ — content hash).
-
-const FINGERPRINT_SIZE_LIMIT = 16 * 1024 * 1024
-
-export async function fingerprintFile(absPath: string): Promise<string | null> {
-	let size: number
-	let mtimeNs: string
-	try {
-		// bigint: true → mtimeNs chính xác ns (mtimeMs số thực mất precision)
-		const s = await stat(absPath, { bigint: true })
-		size = Number(s.size)
-		mtimeNs = s.mtimeNs.toString()
-	} catch {
-		return null // ENOENT — artifact vắng
-	}
-	if (size > FINGERPRINT_SIZE_LIMIT) return `m:${mtimeNs}:${size}`
-	const hasher = new Bun.CryptoHasher('sha256')
-	const stream = Bun.file(absPath).stream()
-	for await (const chunk of stream) hasher.update(chunk as Uint8Array)
-	return `c:${hasher.digest('hex')}`
-}
-
 // Artifact relative layout §1 tồn tại trên disk (done ⟺ đủ artifacts — engine
 // dùng mỗi evaluate)
 export async function artifactExistsRel(projectId: string, relPath: string): Promise<boolean> {
@@ -389,7 +364,14 @@ export async function artifactExistsRel(projectId: string, relPath: string): Pro
 
 // Xoá 1 artifact theo path relative project dir (force — idempotent, file vắng
 // là ok). Consumer: Stop dọn outputs nửa vời của attempt chết (pipeline-run-
-// controls 01) — không để file dở dang giả "có kết quả" trên disk.
+// controls 01) + re-run v2 reset subtree — không để file cũ giả "có kết quả".
 export async function removeArtifactRel(projectId: string, relPath: string): Promise<void> {
 	await rm(path.join(projectDirPath(projectId), relPath), { force: true })
+}
+
+// Xoá 1 THƯ MỤC theo path relative project dir (force + recursive — idempotent,
+// dir vắng là ok). Consumer: re-run reset dub_tts — xoá cả dub/tts (per-unit
+// wav nằm ngoài STAGE_OUTPUTS, chỉ manifest được liệt kê).
+export async function removeDirRel(projectId: string, relPath: string): Promise<void> {
+	await rm(path.join(projectDirPath(projectId), relPath), { force: true, recursive: true })
 }

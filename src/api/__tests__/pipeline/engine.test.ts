@@ -4,19 +4,16 @@ import { and, eq, like } from 'drizzle-orm'
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 
 import { db } from '../../../db'
-import { appConfig, projects, stageStates, type GateState } from '../../../db/schema'
-import { getGlobalConfig, resolveProjectConfig } from '@api/config/global-config'
-import { clearProjectBusForTests, publish, subscribe, type BusEvent } from '@api/pipeline/events'
-import { computeCacheKey, stageOutputs, STAGE_IDS, type StageId } from '@api/pipeline/graph'
+import { projects, stageStates, type GateState } from '../../../db/schema'
+import { clearProjectBusForTests, subscribe, type BusEvent } from '@api/pipeline/events'
+import { stageOutputs, STAGE_IDS, type StageId } from '@api/pipeline/graph'
 import {
 	activeRunExists,
 	buildPipelineDetail,
 	buildSnapshot,
 	evaluate,
-	evaluateAndDispatchAfter,
 	resetEngineForTests,
 	runStage,
-	setGateState,
 	startPipeline,
 	stopAllStages,
 	stopStage,
@@ -25,7 +22,6 @@ import {
 } from '@api/pipeline/engine'
 import { STAGE_EXECUTORS } from '@api/pipeline/stages/registry'
 import { notImplementedExecutor } from '@api/__tests__/pipeline/stages/not-implemented.test-helper'
-import { themeJsonContent } from '@api/__tests__/pipeline/theme-fixture.test-helper'
 import { writeStageError } from '@api/pipeline/artifacts'
 
 // ── Setup: temp project dir + DB rows riêng (cleanup theo id — không TRUNCATE) ─
@@ -72,25 +68,14 @@ async function put(pid: string, relPath: string, content = `content-${relPath}`)
 	await writeFile(abs, content)
 }
 
-// Mô phỏng stage đã done: ghi đủ output artifacts + set status/cacheKey đúng key
-// hiện tại (done ⟺ đủ artifacts + key khớp — spec §5). Gates set theo cần.
-// theme.json ghi JSON parse được — cache key translate (translate-quality 04)
-// + build_subtitles (translate-quality 05) fingerprintJson(theme.json).
+// Mô phỏng stage đã done (v2 — pipeline-run-controls 02): ghi đủ output
+// artifacts + status done. Integrity là chân lý — không còn cache key. Gates set
+// theo cần.
 async function fakeDone(pid: string, stageId: StageId, gates?: { termbase?: GateState; subs?: GateState }): Promise<void> {
-	for (const rel of stageOutputs(stageId)) {
-		if (rel === 'theme.json') await put(pid, rel, themeJsonContent())
-		else await put(pid, rel)
-	}
-	const [row] = await db.select().from(projects).where(eq(projects.id, pid))
-	const global = await getGlobalConfig()
-	const key = await computeCacheKey(pid, stageId, {
-		global,
-		config: resolveProjectConfig(global, row)
-	})
-	expect(key).not.toBeNull()
+	for (const rel of stageOutputs(stageId)) await put(pid, rel)
 	await db
 		.update(stageStates)
-		.set({ status: 'done', cacheKey: key, phase: null })
+		.set({ status: 'done', phase: null })
 		.where(and(eq(stageStates.projectId, pid), eq(stageStates.stageId, stageId)))
 	if (gates) {
 		await db
@@ -118,34 +103,44 @@ async function setOutputs(pid: string, outputs: { subtitles?: boolean; dub?: boo
 		.where(eq(projects.id, pid))
 }
 
-type StatusMap = Record<string, { status: string; phase: string | null; cacheKey: string | null; heldFailed: boolean; pid: number | null }>
+type StatusMap = Record<string, { status: string; phase: string | null; pid: number | null }>
 
 async function readStates(pid: string): Promise<StatusMap> {
 	const rows = await db.select().from(stageStates).where(eq(stageStates.projectId, pid))
 	const map: StatusMap = {}
-	for (const r of rows) map[r.stageId] = { status: r.status, phase: r.phase, cacheKey: r.cacheKey, heldFailed: r.heldFailed, pid: r.pid }
+	for (const r of rows) map[r.stageId] = { status: r.status, phase: r.phase, pid: r.pid }
 	return map
 }
 
-// ── evaluate: tính lại status toàn đồ thị ───────────────────────────────────
+// Filter stage events của 1 stage — type guard để payload truy cập được field `error`
+type StageEvent = Extract<BusEvent, { type: 'stage' }>
+function stageEventsOf(events: BusEvent[], stageId: string): StageEvent[] {
+	return events.filter((e): e is StageEvent => e.type === 'stage' && e.payload.stageId === stageId)
+}
 
-describe('evaluate — trạng thái ban đầu', () => {
-	test('lần đầu: upsert đủ 11 rows; demux ready (có input), còn lại blocked', async () => {
+function resetEventsOf(events: BusEvent[]): Array<Extract<BusEvent, { type: 'reset' }>> {
+	return events.filter((e): e is Extract<BusEvent, { type: 'reset' }> => e.type === 'reset')
+}
+
+// ── evaluate v2: tính lại status toàn đồ thị ─────────────────────────────────
+
+describe('evaluate v2 — trạng thái ban đầu', () => {
+	test('lần đầu: upsert đủ 11 rows; tất cả pending (v2 — pending thay blocked/ready)', async () => {
 		const pid = await createProject()
-		await evaluate(pid)
+		const result = await evaluate(pid)
 		const states = await readStates(pid)
 		expect(Object.keys(states)).toHaveLength(11)
-		expect(states.demux?.status).toBe('ready')
-		for (const stage of STAGE_IDS) {
-			if (stage === 'demux') continue
-			expect(states[stage]?.status).toBe('blocked')
-		}
+		for (const stage of STAGE_IDS) expect(states[stage]?.status, stage).toBe('pending')
+		// demux dispatchable (không dep, không gate) — thiếu input là việc executor
+		// fail với error file rõ ràng, evaluate không chặn
+		expect(result?.dispatchable).toEqual(['demux'])
 	})
 
-	test('project không có input → demux cũng blocked', async () => {
+	test('project không có input → demux vẫn pending + dispatchable (executor fail sạch)', async () => {
 		const pid = await createProject({ withInput: false })
-		await evaluate(pid)
-		expect((await readStates(pid)).demux?.status).toBe('blocked')
+		const result = await evaluate(pid)
+		expect((await readStates(pid)).demux?.status).toBe('pending')
+		expect(result?.dispatchable).toEqual(['demux'])
 	})
 
 	test('project không tồn tại → evaluate trả null, không tạo rows', async () => {
@@ -154,82 +149,73 @@ describe('evaluate — trạng thái ban đầu', () => {
 	})
 })
 
-describe('evaluate — dataflow ready theo input artifact (table-driven)', () => {
+// Table-driven: mỗi stage done → downstream ĐIỀU KIỆN dispatch (deps done +
+// gates approved); v2 không còn 'ready' — chỉ pending + dispatchable.
+describe('evaluate v2 — dataflow dispatchable theo dep done (table-driven)', () => {
 	const cases: Array<{
 		name: string
 		doneStages: StageId[]
 		gates?: { termbase?: GateState; subs?: GateState }
-		expectReady: StageId[]
-		expectBlocked: StageId[]
+		expectDispatchable: StageId[]
 	}> = [
 		{
-			name: 'demux done → separate ready, transcribe blocked',
+			name: 'demux done → separate dispatchable; transcribe chờ',
 			doneStages: ['demux'],
-			expectReady: ['separate'],
-			expectBlocked: ['transcribe']
+			expectDispatchable: ['separate']
 		},
 		{
-			name: 'separate done → transcribe ready',
+			name: 'separate done → transcribe dispatchable',
 			doneStages: ['demux', 'separate'],
-			expectReady: ['transcribe'],
-			expectBlocked: ['extract_terms']
+			expectDispatchable: ['transcribe']
 		},
 		{
-			name: 'transcribe done → extract_terms ready',
+			name: 'transcribe done → extract_terms dispatchable',
 			doneStages: ['demux', 'separate', 'transcribe'],
-			expectReady: ['extract_terms'],
-			expectBlocked: ['translate']
+			expectDispatchable: ['extract_terms']
 		},
 		{
-			name: 'extract_terms done + gate null → translate blocked (gate chưa tới lượt)',
+			name: 'extract_terms done + gate null → KHÔNG gì dispatchable (gate chắn translate)',
 			doneStages: ['demux', 'separate', 'transcribe', 'extract_terms'],
-			expectReady: [],
-			expectBlocked: ['translate']
+			expectDispatchable: []
 		},
 		{
-			name: 'extract_terms done + termbase awaiting-review → translate blocked',
+			name: 'extract_terms done + termbase awaiting-review → KHÔNG gì dispatchable',
 			doneStages: ['demux', 'separate', 'transcribe', 'extract_terms'],
 			gates: { termbase: 'awaiting-review' },
-			expectReady: [],
-			expectBlocked: ['translate']
+			expectDispatchable: []
 		},
 		{
-			name: 'termbase approved → translate ready; subs gate chưa tới → không chặn translate',
+			name: 'termbase approved → translate dispatchable; subs gate chưa tới không chặn translate',
 			doneStages: ['demux', 'separate', 'transcribe', 'extract_terms'],
 			gates: { termbase: 'approved' },
-			expectReady: ['translate'],
-			expectBlocked: ['build_subtitles', 'mux_sub', 'dub_plan']
+			expectDispatchable: ['translate']
 		},
 		{
-			name: 'translate done → build_subtitles ready (chỉ cần termbase)',
+			name: 'translate done → build_subtitles dispatchable (chỉ cần termbase)',
 			doneStages: ['demux', 'separate', 'transcribe', 'extract_terms', 'translate'],
 			gates: { termbase: 'approved' },
-			expectReady: ['build_subtitles'],
-			expectBlocked: ['mux_sub', 'dub_plan']
+			expectDispatchable: ['build_subtitles']
 		},
 		{
-			name: 'build_subtitles done + subs null → fan-out blocked cả 2 nhánh',
+			name: 'build_subtitles done + subs null → fan-out KHÔNG dispatchable',
 			doneStages: ['demux', 'separate', 'transcribe', 'extract_terms', 'translate', 'build_subtitles'],
 			gates: { termbase: 'approved' },
-			expectReady: [],
-			expectBlocked: ['mux_sub', 'dub_plan']
+			expectDispatchable: []
 		},
 		{
-			name: 'subs approved → mux_sub + dub_plan ready đồng thời (nhánh độc lập)',
+			name: 'subs approved → mux_sub + dub_plan dispatchable đồng thời (nhánh độc lập)',
 			doneStages: ['demux', 'separate', 'transcribe', 'extract_terms', 'translate', 'build_subtitles'],
 			gates: { termbase: 'approved', subs: 'approved' },
-			expectReady: ['mux_sub', 'dub_plan'],
-			expectBlocked: ['dub_tts']
+			expectDispatchable: ['mux_sub', 'dub_plan']
 		},
 		{
-			name: 'dub_plan done → dub_tts ready; mux_sub chưa done → mux_dub blocked (edge điều kiện ON)',
+			name: 'dub_plan done → dub_tts dispatchable; mux_sub chưa done → mux_dub chờ (edge điều kiện ON)',
 			doneStages: ['demux', 'separate', 'transcribe', 'extract_terms', 'translate', 'build_subtitles', 'dub_plan'],
 			gates: { termbase: 'approved', subs: 'approved' },
-			expectReady: ['mux_sub', 'dub_tts'],
-			expectBlocked: ['dub_fit', 'mux_dub']
+			expectDispatchable: ['mux_sub', 'dub_tts']
 		},
 		{
-			name: 'dub_fit done + mux_sub chưa done → mux_dub blocked (edge điều kiện ON)',
+			name: 'dub_fit done + mux_sub chưa done → mux_dub chờ (edge điều kiện ON)',
 			doneStages: [
 				'demux',
 				'separate',
@@ -242,11 +228,10 @@ describe('evaluate — dataflow ready theo input artifact (table-driven)', () =>
 				'dub_fit'
 			],
 			gates: { termbase: 'approved', subs: 'approved' },
-			expectReady: ['mux_sub'],
-			expectBlocked: ['mux_dub']
+			expectDispatchable: ['mux_sub']
 		},
 		{
-			name: 'dub_fit + mux_sub done → mux_dub ready (edge điều kiện ON — đủ cả 2 nhánh)',
+			name: 'dub_fit + mux_sub done → mux_dub dispatchable (đủ cả 2 nhánh)',
 			doneStages: [
 				'demux',
 				'separate',
@@ -260,8 +245,7 @@ describe('evaluate — dataflow ready theo input artifact (table-driven)', () =>
 				'dub_fit'
 			],
 			gates: { termbase: 'approved', subs: 'approved' },
-			expectReady: ['mux_dub'],
-			expectBlocked: []
+			expectDispatchable: ['mux_dub']
 		}
 	]
 
@@ -270,47 +254,89 @@ describe('evaluate — dataflow ready theo input artifact (table-driven)', () =>
 			const pid = await createProject()
 			await evaluate(pid) // khởi tạo rows
 			for (const stage of c.doneStages) await fakeDone(pid, stage, c.gates)
-			await evaluate(pid)
+			const result = await evaluate(pid)
 			const states = await readStates(pid)
-			for (const stage of c.expectReady) expect(states[stage]?.status, stage).toBe('ready')
-			for (const stage of c.expectBlocked) expect(states[stage]?.status, stage).toBe('blocked')
+			for (const stage of STAGE_IDS) {
+				if (c.doneStages.includes(stage)) expect(states[stage]?.status, stage).toBe('done')
+				else expect(states[stage]?.status, stage).toBe('pending')
+			}
+			expect(result?.dispatchable, 'dispatchable').toEqual(c.expectDispatchable)
 		})
 	}
 })
 
-describe('evaluate — skip theo outputs + edge mux_dub điều kiện OFF', () => {
-	test('outputs.dub=false → dub chain + mux_dub skipped; mux_sub vẫn ready theo đường', async () => {
+describe('evaluate v2 — integrity theo outputs trên disk + skipped derived', () => {
+	test('done mất artifact trên disk → rơi về pending (integrity)', async () => {
+		const pid = await createProject()
+		await evaluate(pid)
+		await fakeDone(pid, 'demux')
+		await evaluate(pid)
+		expect((await readStates(pid)).demux?.status).toBe('done')
+
+		// xoá 1 trong outputs demux → không còn done
+		await rm(path.join(dirOf(pid), 'muted.mp4'), { force: true })
+		const result = await evaluate(pid)
+		expect((await readStates(pid)).demux?.status).toBe('pending')
+		expect(result?.dispatchable).toEqual(['demux']) // đủ điều kiện chạy lại
+	})
+
+	test('outputs đủ + prior done → done GIỮ nguyên kể cả dep chưa done (integrity là chân lý — dep chỉ chặn dispatch của stage pending)', async () => {
+		const pid = await createProject()
+		await evaluate(pid)
+		await fakeDone(pid, 'demux')
+		await fakeDone(pid, 'separate')
+		// demux mất output → demux pending; separate prior done + outputs còn → giữ done
+		await rm(path.join(dirOf(pid), 'muted.mp4'), { force: true })
+		const result = await evaluate(pid)
+		const states = await readStates(pid)
+		expect(states.demux?.status).toBe('pending')
+		expect(states.separate?.status).toBe('done')
+		// demux đủ điều kiện; transcribe cũng đủ (dep separate done — dep của nó
+		// không phải demux) — dataflow đúng nghĩa: dep TRỰC TIẾP mới chặn
+		expect(result?.dispatchable).toEqual(['demux', 'transcribe'])
+	})
+
+	test('outputs.dub=false → dub chain + mux_dub skipped; bật lại → done lại (outputs còn, không attempt mới)', async () => {
 		const pid = await createProject()
 		await evaluate(pid)
 		for (const s of STAGE_IDS) await fakeDone(pid, s)
 		await setGate(pid, 'termbaseGate', 'approved')
 		await setGate(pid, 'subsGate', 'approved')
+
 		await setOutputs(pid, { dub: false })
-		await evaluate(pid)
+		let result = await evaluate(pid)
 		const states = await readStates(pid)
 		expect(states.dub_plan?.status).toBe('skipped')
 		expect(states.dub_tts?.status).toBe('skipped')
 		expect(states.dub_fit?.status).toBe('skipped')
 		expect(states.mux_dub?.status).toBe('skipped')
-		expect(states.mux_sub?.status).toBe('done') // đã done trước đó, không skip nhánh sub
+		expect(states.mux_sub?.status).toBe('done') // nhánh sub không đụng
+		expect(result?.dispatchable).toEqual([]) // skipped không dispatch
+
+		// bật lại — outputs còn trên disk → done NGAY, không cần chạy lại (story 19)
+		await setOutputs(pid, { dub: true })
+		result = await evaluate(pid)
+		const after = await readStates(pid)
+		for (const stage of ['dub_plan', 'dub_tts', 'dub_fit', 'mux_dub'] as StageId[]) {
+			expect(after[stage]?.status, stage).toBe('done')
+		}
+		expect(await Bun.file(path.join(dirOf(pid), 'dub.mp4')).exists()).toBe(true) // artifact còn
 	})
 
-	test('outputs.subtitles=false → mux_sub skipped; mux_dub key đổi (tự burn muted.mp4) → ready', async () => {
+	test('outputs.subtitles=false → mux_sub skipped; mux_dub giữ done (không fingerprint — integrity)', async () => {
 		const pid = await createProject()
 		await evaluate(pid)
 		for (const s of STAGE_IDS) await fakeDone(pid, s)
 		await setGate(pid, 'termbaseGate', 'approved')
 		await setGate(pid, 'subsGate', 'approved')
 		await setOutputs(pid, { subtitles: false })
-		await evaluate(pid)
-		const states = await readStates(pid)
+		const states = await readStatesAfterEvaluate(pid)
 		expect(states.mux_sub?.status).toBe('skipped')
-		expect(states.dub_plan?.status).toBe('done') // key không phụ thuộc checkbox
-		// mux_dub nguồn video đổi (sub.mp4 → muted.mp4 tự burn) → key lệch → ready lại
-		expect(states.mux_dub?.status).toBe('ready')
+		expect(states.dub_plan?.status).toBe('done') // không phụ thuộc checkbox
+		expect(states.mux_dub?.status).toBe('done') // outputs còn — integrity là chân lý
 	})
 
-	test('mux_dub edge OFF: dub_fit done + muted.mp4 + vi.srt (mux_sub skipped) → mux_dub ready', async () => {
+	test('mux_dub edge OFF: dub_fit done + mux_sub skipped → mux_dub dispatchable', async () => {
 		const pid = await createProject()
 		await evaluate(pid)
 		await setOutputs(pid, { subtitles: false })
@@ -319,13 +345,14 @@ describe('evaluate — skip theo outputs + edge mux_dub điều kiện OFF', () 
 		await setGate(pid, 'termbaseGate', 'approved')
 		await setGate(pid, 'subsGate', 'approved')
 		for (const s of ['dub_plan', 'dub_tts', 'dub_fit'] as StageId[]) await fakeDone(pid, s)
-		await evaluate(pid)
+		const result = await evaluate(pid)
 		const states = await readStates(pid)
 		expect(states.mux_sub?.status).toBe('skipped')
-		expect(states.mux_dub?.status).toBe('ready') // chỉ cần dub chain + vi.srt
+		expect(states.mux_dub?.status).toBe('pending')
+		expect(result?.dispatchable).toEqual(['mux_dub']) // chỉ cần dub chain + vi.srt
 	})
 
-	test('mux_dub edge OFF nhưng vi.srt thiếu → mux_dub blocked', async () => {
+	test('mux_dub edge OFF nhưng vi.srt thiếu → build_subtitles mất done (integrity); mux_dub giữ done, build_subtitles dispatchable', async () => {
 		const pid = await createProject()
 		await evaluate(pid)
 		await setOutputs(pid, { subtitles: false })
@@ -334,17 +361,16 @@ describe('evaluate — skip theo outputs + edge mux_dub điều kiện OFF', () 
 		await rm(path.join(dirOf(pid), 'vi.srt'), { force: true })
 		await setGate(pid, 'termbaseGate', 'approved')
 		await setGate(pid, 'subsGate', 'approved')
-		await evaluate(pid)
+		const result = await evaluate(pid)
 		const states = await readStates(pid)
-		expect(states.build_subtitles?.status).not.toBe('done') // done ⟺ đủ artifacts
-		expect(states.mux_dub?.status).toBe('blocked')
+		expect(states.build_subtitles?.status).toBe('pending') // integrity
+		expect(states.mux_dub?.status).toBe('done') // prior done + outputs còn
+		expect(result?.dispatchable).toEqual(['build_subtitles'])
 	})
 
-	test('mux_dub edge ON: mux_sub failed (sticky) → mux_dub blocked dù dub chain done (spec §4.11 ready)', async () => {
+	test('mux_sub failed (sticky) → mux_dub pending không dispatch dù dub chain done', async () => {
 		const pid = await createProject()
 		await evaluate(pid)
-		// mux_dub CHƯA chạy — chỉ mux_sub failed sau đó (downstream của failed
-		// không bao giờ ready — HALT dataflow, spec §6)
 		for (const s of STAGE_IDS) if (s !== 'mux_dub') await fakeDone(pid, s)
 		await setGate(pid, 'termbaseGate', 'approved')
 		await setGate(pid, 'subsGate', 'approved')
@@ -353,31 +379,34 @@ describe('evaluate — skip theo outputs + edge mux_dub điều kiện OFF', () 
 			.set({ status: 'failed', phase: 'encode' })
 			.where(and(eq(stageStates.projectId, pid), eq(stageStates.stageId, 'mux_sub')))
 		await writeStageError(pid, 'mux_sub', { phase: 'encode', message: 'ffmpeg thoát mã 1', detail: {} })
-		await evaluate(pid)
+		const result = await evaluate(pid)
 		const states = await readStates(pid)
 		expect(states.mux_sub?.status).toBe('failed')
-		expect(states.mux_dub?.status).toBe('blocked') // outputs.subtitles bật → mux_dub chỉ ready sau mux_sub done
+		expect(states.mux_dub?.status).toBe('pending')
+		expect(result?.dispatchable).toEqual([])
 	})
+
+	async function readStatesAfterEvaluate(pid: string): Promise<StatusMap> {
+		await evaluate(pid)
+		return readStates(pid)
+	}
 })
 
-describe('evaluate — re-entry: key lệch → rơi về ready; failed sticky (HALT)', () => {
-	test('demux done + nội dung input đổi → demux ready lại (cacheKey mismatch), downstream key đổi cũng rơi về ready', async () => {
+describe('evaluate v2 — không auto-invalidate + sticky', () => {
+	test('đổi nội dung input KHÔNG tự invalidate (re-run là con đường duy nhất — v2)', async () => {
 		const pid = await createProject()
 		await evaluate(pid)
 		await fakeDone(pid, 'demux')
 		await evaluate(pid)
 		expect((await readStates(pid)).demux?.status).toBe('done')
 
-		// đổi nội dung input (file nhỏ — content hash đổi)
+		// đổi nội dung input — v2 không còn fingerprint: demux GIỮ done
 		await put(pid, 'input.mp4', 'video-NOI-DUNG-MOI')
 		await evaluate(pid)
-		const states = await readStates(pid)
-		expect(states.demux?.status).toBe('ready')
-		// cacheKey cũ vẫn giữ (key của lần chạy sinh artifact hiện tại — artifacts cũ còn)
-		expect(states.demux?.cacheKey).not.toBeNull()
+		expect((await readStates(pid)).demux?.status).toBe('done')
 	})
 
-	test('failed sticky: demux failed giữ nguyên failed qua evaluate (không auto-retry), downstream blocked', async () => {
+	test('failed sticky: demux failed giữ nguyên failed qua evaluate (không auto-retry), downstream chờ', async () => {
 		const pid = await createProject()
 		await evaluate(pid)
 		await db
@@ -385,11 +414,12 @@ describe('evaluate — re-entry: key lệch → rơi về ready; failed sticky (
 			.set({ status: 'failed', phase: 'probe' })
 			.where(and(eq(stageStates.projectId, pid), eq(stageStates.stageId, 'demux')))
 		await writeStageError(pid, 'demux', { phase: 'probe', message: 'boom', detail: {} })
-		await evaluate(pid)
+		const result = await evaluate(pid)
 		const states = await readStates(pid)
 		expect(states.demux?.status).toBe('failed')
 		expect(states.demux?.phase).toBe('probe')
-		expect(states.separate?.status).toBe('blocked') // HALT — thiếu input
+		expect(states.separate?.status).toBe('pending')
+		expect(result?.dispatchable).toEqual([])
 	})
 
 	test('running không bị evaluate clobber (executor sở hữu transition)', async () => {
@@ -405,22 +435,59 @@ describe('evaluate — re-entry: key lệch → rơi về ready; failed sticky (
 		expect(states.demux?.phase).toBe('extract')
 	})
 
-	test('evaluate publish event stage cho các row đổi status', async () => {
+	test('stopped sticky qua evaluate — evaluate lại không resurrect stage stopped', async () => {
 		const pid = await createProject()
+		await evaluate(pid) // rows tạo lần đầu
+		await db
+			.update(stageStates)
+			.set({ status: 'stopped', phase: null })
+			.where(and(eq(stageStates.projectId, pid), eq(stageStates.stageId, 'demux')))
+
+		const result = await evaluate(pid)
+		expect(result?.statuses.get('demux')?.status).toBe('stopped')
+		// đủ input + không gate — vẫn stopped (không rơi pending dispatchable)
+		expect((await readStates(pid)).demux?.status).toBe('stopped')
+		expect(result?.dispatchable).toEqual([])
+	})
+
+	test('done + gate re-lock về awaiting → done GIỮ NGUYÊN (v2: gate chỉ chặn dispatch)', async () => {
+		const pid = await createProject()
+		await evaluate(pid)
+		for (const s of ['demux', 'separate', 'transcribe', 'extract_terms', 'translate'] as StageId[]) {
+			await fakeDone(pid, s)
+		}
+		await setGate(pid, 'termbaseGate', 'approved')
+		await evaluate(pid)
+		expect((await readStates(pid)).translate?.status).toBe('done')
+
+		// gate quay lại awaiting (mô phỏng set trực tiếp — re-run thật sẽ reset + xoá
+		// outputs nên không còn done để giữ; trạng thái lệch này chỉ dựng thủ công)
+		await setGate(pid, 'termbaseGate', 'awaiting-review')
+		await evaluate(pid)
+		expect((await readStates(pid)).translate?.status).toBe('done')
+	})
+
+	test('evaluate publish event stage cho row đổi status (done → pending mất artifact)', async () => {
+		const pid = await createProject()
+		await evaluate(pid)
+		await fakeDone(pid, 'demux')
 		const received: BusEvent[] = []
 		const unsubscribe = subscribe(pid, undefined, (e) => received.push(e))
-		await evaluate(pid) // demux blocked → ready
+		await rm(path.join(dirOf(pid), 'muted.mp4'), { force: true })
+		await evaluate(pid) // demux done → pending (integrity)
 		unsubscribe()
-		const stageEvents = received.filter((e) => e.type === 'stage')
-		expect(stageEvents.length).toBeGreaterThanOrEqual(1)
-		const demux = stageEvents.find((e) => e.type === 'stage' && e.payload.stageId === 'demux')
-		expect(demux).toBeDefined()
+		const demuxPending = stageEventsOf(received, 'demux').find((e) => e.payload.status === 'pending')
+		expect(demuxPending).toBeDefined()
+		// status không đổi → không event (idempotent dưới cascade)
+		const before = stageEventsOf(received, 'demux').length
+		await evaluate(pid)
+		expect(stageEventsOf(received, 'demux')).toHaveLength(before)
 	})
 })
 
-// ── Dispatch: startPipeline / runStage với fake executor + stub ─────────────
+// ── Dispatch: startPipeline với fake executor + stub ─────────────────────────
 
-describe('startPipeline — dispatch + gate plumbing + HALT', () => {
+describe('startPipeline — dispatch + gate plumbing', () => {
 	test('stub not-implemented: demux failed ngay phase not-implemented + error file + run kết thúc', async () => {
 		// ticket 02 thay demux executor thật — patch stub vào registry (seam
 		// mutable có chủ ý) để giữ test contract stub của ticket 01
@@ -436,8 +503,8 @@ describe('startPipeline — dispatch + gate plumbing + HALT', () => {
 			expect(states.demux?.status).toBe('failed')
 			expect(states.demux?.phase).toBe('not-implemented')
 			expect(await Bun.file(path.join(dirOf(pid), 'errors', 'demux.json')).exists()).toBe(true)
-			// HALT: separate không bao giờ ready do thiếu input — blocked
-			expect(states.separate?.status).toBe('blocked')
+			// separate chờ dep — pending, không dispatch
+			expect(states.separate?.status).toBe('pending')
 			// run đã kết thúc (không còn active)
 			expect(activeRunExists(pid)).toBe(false)
 		} finally {
@@ -470,7 +537,6 @@ describe('startPipeline — dispatch + gate plumbing + HALT', () => {
 			const states = await readStates(pid)
 			expect(executed).toEqual(['demux', 'separate']) // cascade demux → separate
 			expect(states.demux?.status).toBe('done')
-			expect(states.demux?.cacheKey).not.toBeNull()
 			expect(states.separate?.status).toBe('failed')
 			expect(states.separate?.phase).toBe('infer')
 			// error file của demux đã xoá khi done; separate có error file mới
@@ -523,7 +589,7 @@ describe('startPipeline — dispatch + gate plumbing + HALT', () => {
 		}
 	})
 
-	test('gate plumbing: extract_terms done (fake) → termbaseGate awaiting-review + gate event + translate blocked', async () => {
+	test('gate plumbing: extract_terms done (fake) → termbaseGate awaiting-review + gate event', async () => {
 		const pid = await createProject()
 		// dựng artifacts tới extract_terms + gate approved sẵn (re-run extract_terms)
 		await evaluate(pid)
@@ -552,7 +618,7 @@ describe('startPipeline — dispatch + gate plumbing + HALT', () => {
 		expect(gateEvent).toBeDefined()
 		const states = await readStates(pid)
 		expect(states.extract_terms?.status).toBe('done')
-		expect(states.translate?.status).toBe('blocked') // gate chưa approve
+		expect(states.translate?.status).toBe('pending') // gate chưa approve — không dispatch
 		expect(activeRunExists(pid)).toBe(false)
 	})
 
@@ -585,73 +651,7 @@ describe('startPipeline — dispatch + gate plumbing + HALT', () => {
 		expect(executed.sort()).toEqual(['dub_plan', 'mux_sub']) // cả 2 nhánh được dispatch
 	})
 
-	test('config đổi khi run active → stage done rơi ready được dispatch NGAY (spec §4 — không chờ run mới)', async () => {
-		const pid = await createProject()
-		await evaluate(pid)
-		await fakeDone(pid, 'demux')
-		await fakeDone(pid, 'separate')
-
-		const executed: string[] = []
-		let releaseTranscribe: () => void = () => {}
-		const transcribeGate = new Promise<void>((r) => (releaseTranscribe = r))
-		const separateOriginal = STAGE_EXECUTORS.separate
-		const transcribeOriginal = STAGE_EXECUTORS.transcribe
-		STAGE_EXECUTORS.separate = {
-			run: async (ctx) => {
-				executed.push('separate')
-				for (const rel of stageOutputs('separate')) await put(ctx.projectId, rel)
-			}
-		}
-		STAGE_EXECUTORS.transcribe = {
-			run: async (ctx) => {
-				executed.push('transcribe')
-				for (const rel of stageOutputs('transcribe')) await put(ctx.projectId, rel)
-				await transcribeGate // giữ run active cho tới khi config đổi xong
-			}
-		}
-		// app_config singleton — save & restore quanh test (DB dev dùng chung)
-		const [priorConfig] = await db.select().from(appConfig).where(eq(appConfig.id, 1))
-		try {
-			const result = await startPipeline(pid)
-			expect(result.ok).toBe(true)
-			// transcribe đang chạy (run active) — chờ executor start thật
-			for (let i = 0; i < 500 && !executed.includes('transcribe'); i++) await Bun.sleep(2)
-			expect(executed).toEqual(['transcribe'])
-
-			// Mô phỏng route PUT /api/config (fix: đổi config → dispatch, không chỉ
-			// evaluate): separate.model đổi → cache key separate lệch → done rơi
-			// ready → dispatch NGAY trong lúc run còn active
-			const data = { separate: { model: 'custom-model' } }
-			await db
-				.insert(appConfig)
-				.values({ id: 1, data, updatedAt: new Date() })
-				.onConflictDoUpdate({ target: appConfig.id, set: { data, updatedAt: new Date() } })
-			await evaluateAndDispatchAfter(pid)
-			for (let i = 0; i < 500 && !executed.includes('separate'); i++) await Bun.sleep(2)
-			expect(executed.filter((s) => s === 'separate')).toHaveLength(1) // re-run dispatch giữa run
-
-			releaseTranscribe()
-			await waitForIdle(pid)
-
-			const states = await readStates(pid)
-			expect(states.separate?.status).toBe('done')
-			expect(states.separate?.cacheKey).not.toBeNull()
-			expect(states.transcribe?.status).toBe('done')
-			expect(activeRunExists(pid)).toBe(false)
-		} finally {
-			STAGE_EXECUTORS.separate = separateOriginal
-			STAGE_EXECUTORS.transcribe = transcribeOriginal
-			releaseTranscribe()
-			await db.delete(appConfig).where(eq(appConfig.id, 1))
-			if (priorConfig) {
-				await db
-					.insert(appConfig)
-					.values({ id: priorConfig.id, data: priorConfig.data, updatedAt: priorConfig.updatedAt })
-			}
-		}
-	})
-
-	test('409 khi run active; 409 khi project uploading; 404 không có project', async () => {
+	test('409 khi run active (re-run kèm danh sách stage running); 409 uploading; 404 không có project', async () => {
 		const pid = await createProject()
 		const demuxOriginal = STAGE_EXECUTORS.demux
 		let release: () => void = () => {}
@@ -666,9 +666,14 @@ describe('startPipeline — dispatch + gate plumbing + HALT', () => {
 			expect(second.ok).toBe(false)
 			if (!second.ok) expect(second.reason).toBe('active')
 
+			// re-run giữa run → 409 + danh sách stage đang chạy (guard v2)
+			for (let i = 0; i < 500 && (await readStates(pid)).demux?.status !== 'running'; i++) await Bun.sleep(2)
 			const stageRun = await runStage(pid, 'separate')
 			expect(stageRun.ok).toBe(false)
-			if (!stageRun.ok) expect(stageRun.reason).toBe('active')
+			if (!stageRun.ok) {
+				expect(stageRun.reason).toBe('active')
+				expect(stageRun.runningStages).toEqual(['demux'])
+			}
 
 			// uploading → 409
 			const uploading = await createProject({ status: 'uploading' })
@@ -690,128 +695,281 @@ describe('startPipeline — dispatch + gate plumbing + HALT', () => {
 	})
 })
 
-describe('runStage — re-run 1 stage', () => {
-	test('failed stage re-run: mark ready + dispatch lại (fake executor done) → done + cascade', async () => {
-		const pid = await createProject()
-		await evaluate(pid)
-		// demux fail lần đầu bằng executor thật (ticket 02) — input text →
-		// preflight fail trước cả probe
-		const first = await runStage(pid, 'demux')
-		expect(first.ok).toBe(true)
-		await waitForIdle(pid)
-		const firstStates = await readStates(pid)
-		expect(firstStates.demux?.status).toBe('failed')
-		expect(firstStates.demux?.phase).toBe('preflight')
+// ── Re-run v2 — reset EAGER downstream + event reset + gate null ─────────────
 
-		// patch executor thành công → re-run → done; KHÔNG đụng stage khác
-		const demuxOriginal = STAGE_EXECUTORS.demux
-		const separateOriginal = STAGE_EXECUTORS.separate
-		STAGE_EXECUTORS.demux = {
+describe('runStage v2 — re-run luôn chạy thật + reset EAGER subtree', () => {
+	// Swap executor ghi đủ outputs + đếm lần gọi; trả map gốc cho restore.
+	function countingOutputsExecutor(stageId: StageId, calls: Record<string, number>): StageExecutor {
+		return {
 			run: async (ctx) => {
-				for (const rel of stageOutputs('demux')) await put(ctx.projectId, rel)
+				calls[stageId] = (calls[stageId] ?? 0) + 1
+				for (const rel of stageOutputs(stageId)) await put(ctx.projectId, rel)
 			}
 		}
-		// separate patch stub — tránh executor thật (ticket 02) spawn uvx demucs
-		STAGE_EXECUTORS.separate = notImplementedExecutor('separate')
-		try {
-			const second = await runStage(pid, 'demux')
-			expect(second.ok).toBe(true)
-			await waitForIdle(pid)
-		} finally {
-			STAGE_EXECUTORS.demux = demuxOriginal
-			STAGE_EXECUTORS.separate = separateOriginal
-		}
-		const states = await readStates(pid)
-		expect(states.demux?.status).toBe('done')
-		expect(await Bun.file(path.join(dirOf(pid), 'errors', 'demux.json')).exists()).toBe(false)
-		// cascade: separate được dispatch với stub → failed not-implemented (input đủ)
-		expect(states.separate?.status).toBe('failed')
-		expect(states.separate?.phase).toBe('not-implemented')
-	})
+	}
 
-	test('done stage re-run với cache còn khớp: force chạy lại thật (không no-op)', async () => {
+	function swapExecutors(stages: StageId[], calls: Record<string, number>): Array<[StageId, StageExecutor]> {
+		const originals: Array<[StageId, StageExecutor]> = []
+		for (const stage of stages) {
+			originals.push([stage, STAGE_EXECUTORS[stage]])
+			STAGE_EXECUTORS[stage] = countingOutputsExecutor(stage, calls)
+		}
+		return originals
+	}
+
+	function restoreExecutors(originals: Array<[StageId, StageExecutor]>): void {
+		for (const [stage, executor] of originals) STAGE_EXECUTORS[stage] = executor
+	}
+
+	test('re-run transcribe: subtree về pending + artifacts/error xoá khỏi disk + upstream giữ nguyên', async () => {
 		const pid = await createProject()
 		await evaluate(pid)
-		let calls = 0
-		const demuxOriginal = STAGE_EXECUTORS.demux
-		const separateOriginal = STAGE_EXECUTORS.separate
-		STAGE_EXECUTORS.demux = {
-			run: async (ctx) => {
-				calls++
-				for (const rel of stageOutputs('demux')) await put(ctx.projectId, rel)
-			}
-		}
-		// separate patch stub — tránh executor thật (ticket 02) spawn uvx demucs
-		STAGE_EXECUTORS.separate = notImplementedExecutor('separate')
-		try {
-			const first = await runStage(pid, 'demux')
-			expect(first.ok).toBe(true)
-			await waitForIdle(pid)
-			expect(calls).toBe(1)
-			expect((await readStates(pid)).demux?.status).toBe('done')
+		for (const s of STAGE_IDS) await fakeDone(pid, s)
+		await setGate(pid, 'termbaseGate', 'approved')
+		await setGate(pid, 'subsGate', 'approved')
+		// error log + artifact "rác" của downstream — reset phải dọn sạch
+		await writeStageError(pid, 'translate', { phase: 'invoke', message: 'llm cũ', detail: {} })
+		await writeStageError(pid, 'mux_dub', { phase: 'encode', message: 'ffmpeg cũ', detail: {} })
 
-			// Re-run lần 2 — inputs/config không đổi, cache key vẫn tính được đúng
-			// key cũ → vẫn phải dispatch executor (runStage xoá cacheKey)
-			const second = await runStage(pid, 'demux')
-			expect(second.ok).toBe(true)
-			await waitForIdle(pid)
-			expect(calls).toBe(2)
-			expect((await readStates(pid)).demux?.status).toBe('done')
-		} finally {
-			STAGE_EXECUTORS.demux = demuxOriginal
-			STAGE_EXECUTORS.separate = separateOriginal
-		}
-	})
-
-	test('re-run giữa run: downstream done demote blocked (HALT stale) — hết run done lại theo key, không re-run', async () => {
-		const pid = await createProject()
-		await evaluate(pid)
-		// Đồ thị full done (gates approved) — key tính đúng từ artifacts fakeDone
-		for (const stage of STAGE_IDS) await fakeDone(pid, stage, { termbase: 'approved', subs: 'approved' })
-		const evaluated = await evaluate(pid)
-		for (const stage of STAGE_IDS) expect(evaluated!.statuses.get(stage)?.status, stage).toBe('done')
-
-		// separate executor ghi lại artifact CÙNG nội dung rồi giữ running —
-		// content-hash key giữ nguyên → sau run downstream phải done lại mà
-		// KHÔNG chạy lại executor nào (cache semantics còn nguyên)
+		const calls: Record<string, number> = {}
+		const originals = swapExecutors(['extract_terms'], calls)
+		// transcribe giữ RUNNING (gated) — trạng thái giữa re-run quan sát deterministic
 		let release: () => void = () => {}
-		const held = new Promise<void>((resolve) => {
-			release = resolve
-		})
-		const originals = new Map(STAGE_IDS.filter((s) => s !== 'separate').map((s) => [s, STAGE_EXECUTORS[s]]))
-		for (const stage of originals.keys()) STAGE_EXECUTORS[stage] = notImplementedExecutor(stage)
-		const separateOriginal = STAGE_EXECUTORS.separate
-		STAGE_EXECUTORS.separate = {
+		const held = new Promise<void>((r) => (release = r))
+		const transcribeOriginal = STAGE_EXECUTORS.transcribe
+		STAGE_EXECUTORS.transcribe = {
 			run: async (ctx) => {
-				for (const rel of stageOutputs('separate')) await put(ctx.projectId, rel)
-				await held
+				calls.transcribe = (calls.transcribe ?? 0) + 1
+				await held // giữ running — chưa ghi output gì
+				for (const rel of stageOutputs('transcribe')) await put(ctx.projectId, rel)
 			}
 		}
 		try {
-			expect((await runStage(pid, 'separate')).ok).toBe(true)
-			for (let i = 0; i < 500 && (await readStates(pid)).separate?.status !== 'running'; i++) {
-				await Bun.sleep(2)
-			}
+			const events: BusEvent[] = []
+			const unsubscribe = subscribe(pid, undefined, (e) => events.push(e))
+			const result = await runStage(pid, 'transcribe')
+			expect(result.ok).toBe(true)
+			// đợi executor thật sự start (reset đã hoàn tất TRƯỚC đó — thứ tự publish
+			// reset → ghi DB → mở run → cascade dispatch)
+			for (let i = 0; i < 500 && (await readStates(pid)).transcribe?.status !== 'running'; i++) await Bun.sleep(2)
+
+			// giữa re-run: toàn bộ subtree đã reset trước khi transcribe start
 			const mid = await readStates(pid)
-			expect(mid.separate?.status).toBe('running')
+			expect(mid.transcribe?.status).toBe('running')
+			expect(mid.extract_terms?.status).toBe('pending')
+			expect(mid.translate?.status).toBe('pending')
+			expect(mid.mux_dub?.status).toBe('pending')
 			expect(mid.demux?.status).toBe('done') // upstream không đụng
-			// HALT stale done — downstream không giữ done trong lúc dep đang re-run
-			for (const stage of STAGE_IDS.filter((s) => s !== 'separate' && s !== 'demux')) {
-				expect(mid[stage]?.status, stage).toBe('blocked')
-			}
-			expect(mid.transcribe?.cacheKey).not.toBeNull() // demote giữ key cũ — re-fulfill theo key sau
+			expect(mid.separate?.status).toBe('done')
+			// artifacts của subtree xoá NGAY lúc reset; upstream giữ nguyên
+			expect(await Bun.file(path.join(dirOf(pid), 'transcript.json')).exists()).toBe(false)
+			expect(await Bun.file(path.join(dirOf(pid), 'translation.json')).exists()).toBe(false)
+			expect(await Bun.file(path.join(dirOf(pid), 'dub.mp4')).exists()).toBe(false)
+			expect(await Bun.file(path.join(dirOf(pid), 'metadata.json')).exists()).toBe(true)
+			// error logs của subtree xoá
+			expect(await Bun.file(path.join(dirOf(pid), 'errors', 'translate.json')).exists()).toBe(false)
+			expect(await Bun.file(path.join(dirOf(pid), 'errors', 'mux_dub.json')).exists()).toBe(false)
+			// ĐÚNG 1 event reset với subtree topo order (transcribe → mux_dub)
+			const resets = resetEventsOf(events)
+			expect(resets).toHaveLength(1)
+			expect(resets[0].payload).toEqual({
+				stageIds: [
+					'transcribe',
+					'extract_terms',
+					'translate',
+					'build_subtitles',
+					'mux_sub',
+					'dub_plan',
+					'dub_tts',
+					'dub_fit',
+					'mux_dub'
+				]
+			})
 
 			release()
 			await waitForIdle(pid)
+			unsubscribe()
+
+			// cascade: transcribe done → extract_terms chạy (fake) → done → gate
+			// termbase quay lại awaiting-review → run kết thúc (translate chờ duyệt)
 			const end = await readStates(pid)
-			for (const stage of STAGE_IDS) expect(end[stage]?.status, stage).toBe('done')
-			expect(end.transcribe?.cacheKey).toBe(mid.transcribe?.cacheKey) // key khớp → done lại, không re-run
+			expect(end.transcribe?.status).toBe('done')
+			expect(end.extract_terms?.status).toBe('done')
+			expect(end.translate?.status).toBe('pending')
+			const [row] = await db.select().from(projects).where(eq(projects.id, pid))
+			expect(row.termbaseGate).toBe('awaiting-review')
+			expect(calls.transcribe).toBe(1)
+			expect(calls.extract_terms).toBe(1)
 			expect(activeRunExists(pid)).toBe(false)
 		} finally {
 			release() // phòng test fail giữa chừng — không treo run của test kế
-			for (const [stage, executor] of originals) STAGE_EXECUTORS[stage] = executor
-			STAGE_EXECUTORS.separate = separateOriginal
+			STAGE_EXECUTORS.transcribe = transcribeOriginal
+			restoreExecutors(originals)
 		}
+	})
+
+	test('re-run demux: subtree chứa CẢ gate owner → 2 gate null + gate event; cascade dừng ở gate chờ duyệt', async () => {
+		const pid = await createProject()
+		await evaluate(pid)
+		for (const s of STAGE_IDS) await fakeDone(pid, s)
+		await setGate(pid, 'termbaseGate', 'approved')
+		await setGate(pid, 'subsGate', 'approved')
+
+		const calls: Record<string, number> = {}
+		// re-run demux — subtree = mọi stage khác; cascade chạy lại demux → … →
+		// extract_terms done → termbase awaiting-review → translate dừng chờ duyệt
+		const originals = swapExecutors(['demux', 'separate', 'transcribe', 'extract_terms'], calls)
+		try {
+			const events: BusEvent[] = []
+			const unsubscribe = subscribe(pid, undefined, (e) => events.push(e))
+			expect((await runStage(pid, 'demux')).ok).toBe(true)
+			await waitForIdle(pid)
+			unsubscribe()
+
+			const [row] = await db.select().from(projects).where(eq(projects.id, pid))
+			expect(row.termbaseGate).toBe('awaiting-review') // null lúc reset → done lần nữa → awaiting
+			expect(row.subsGate).toBeNull() // build_subtitles chưa chạy lại → vẫn null
+			const gateNullEvents = events.filter(
+				(e) => e.type === 'gate' && (e.payload as { state: unknown }).state === null
+			)
+			expect(gateNullEvents).toHaveLength(2) // termbase + subs cùng lúc reset
+			const end = await readStates(pid)
+			for (const stage of ['demux', 'separate', 'transcribe', 'extract_terms'] as StageId[]) {
+				expect(end[stage]?.status, stage).toBe('done') // chạy lại thật tới gate
+			}
+			expect(end.translate?.status).toBe('pending') // gate chờ duyệt
+			expect(calls.demux).toBe(1)
+			expect(calls.extract_terms).toBe(1)
+			expect(calls.translate).toBeUndefined() // chưa tới lượt
+		} finally {
+			restoreExecutors(originals)
+		}
+	})
+
+	test('re-run translate: termbase GIỮ approved (extract_terms ngoài subtree), subs về null rồi awaiting lại', async () => {
+		const pid = await createProject()
+		await evaluate(pid)
+		for (const s of STAGE_IDS) await fakeDone(pid, s)
+		await setGate(pid, 'termbaseGate', 'approved')
+		await setGate(pid, 'subsGate', 'approved')
+
+		const calls: Record<string, number> = {}
+		const originals = swapExecutors(['translate', 'build_subtitles'], calls)
+		try {
+			expect((await runStage(pid, 'translate')).ok).toBe(true)
+			await waitForIdle(pid)
+
+			const [row] = await db.select().from(projects).where(eq(projects.id, pid))
+			expect(row.termbaseGate).toBe('approved') // extract_terms ngoài subtree
+			expect(row.subsGate).toBe('awaiting-review') // null lúc reset → done lần nữa → awaiting
+			const end = await readStates(pid)
+			expect(end.translate?.status).toBe('done')
+			expect(end.build_subtitles?.status).toBe('done')
+			expect(end.mux_sub?.status).toBe('pending') // fan-out chờ duyệt subs
+			expect(calls.translate).toBe(1)
+			expect(calls.build_subtitles).toBe(1)
+		} finally {
+			restoreExecutors(originals)
+		}
+	})
+
+	test('re-run dub_plan: dub/tts xoá CẢ THƯ MỤC (units + manifest); dub chain chạy lại tới mux_dub', async () => {
+		const pid = await createProject()
+		await evaluate(pid)
+		for (const s of STAGE_IDS) await fakeDone(pid, s)
+		await setGate(pid, 'termbaseGate', 'approved')
+		await setGate(pid, 'subsGate', 'approved')
+		// units TTS nằm ngoài STAGE_OUTPUTS (chỉ manifest được liệt kê) — phải bị
+		// xoá cùng thư mục
+		await put(pid, 'dub/tts/unit-001.wav', 'wav-bytes-cũ')
+		await put(pid, 'dub/tts/unit-002.wav', 'wav-bytes-cũ')
+
+		const calls: Record<string, number> = {}
+		const originals = swapExecutors(['dub_plan', 'dub_tts', 'dub_fit', 'mux_dub'], calls)
+		try {
+			expect((await runStage(pid, 'dub_plan')).ok).toBe(true)
+			// NGAY sau reset (trước khi fake dub_tts kịp ghi lại) — manifest đã mất
+			expect(await Bun.file(path.join(dirOf(pid), 'dub/tts/manifest.json')).exists()).toBe(false)
+			await waitForIdle(pid)
+
+			// unit wavs KHÔNG nằm trong STAGE_OUTPUTS — chỉ xoá cả thư mục mới dọn sạch
+			expect(await Bun.file(path.join(dirOf(pid), 'dub/tts/unit-001.wav')).exists()).toBe(false)
+			expect(await Bun.file(path.join(dirOf(pid), 'dub/tts/unit-002.wav')).exists()).toBe(false)
+			const end = await readStates(pid)
+			for (const stage of ['dub_plan', 'dub_tts', 'dub_fit', 'mux_dub'] as StageId[]) {
+				expect(end[stage]?.status, stage).toBe('done')
+			}
+			expect(end.mux_sub?.status).toBe('done') // nhánh sub không đụng
+			for (const stage of ['dub_plan', 'dub_tts', 'dub_fit', 'mux_dub'] as StageId[]) {
+				expect(calls[stage], stage).toBe(1) // cả chain chạy lại thật
+			}
+		} finally {
+			restoreExecutors(originals)
+		}
+	})
+
+	test('re-run stage done với mọi thứ giữ nguyên → vẫn chạy thật (không cache hit)', async () => {
+		const pid = await createProject()
+		await evaluate(pid)
+		await fakeDone(pid, 'demux')
+		await fakeDone(pid, 'separate')
+
+		const calls: Record<string, number> = {}
+		// extract_terms cũng swap — cascade sau transcribe done dispatch nó (fake),
+		// tránh executor thật chạm mock LLM thiếu provider
+		const originals = swapExecutors(['transcribe', 'extract_terms'], calls)
+		try {
+			const first = await runStage(pid, 'transcribe')
+			expect(first.ok).toBe(true)
+			await waitForIdle(pid)
+			expect(calls.transcribe).toBe(1)
+
+			// re-run lần 2 — inputs/config không đổi → vẫn phải dispatch (re-run luôn thật)
+			const second = await runStage(pid, 'transcribe')
+			expect(second.ok).toBe(true)
+			await waitForIdle(pid)
+			expect(calls.transcribe).toBe(2)
+		} finally {
+			restoreExecutors(originals)
+		}
+	})
+
+	test('re-run mux_sub (edge ON): subtree gồm mux_dub; mux_dub chỉ chạy lại sau mux_sub done', async () => {
+		const pid = await createProject()
+		await evaluate(pid)
+		for (const s of STAGE_IDS) await fakeDone(pid, s)
+		await setGate(pid, 'termbaseGate', 'approved')
+		await setGate(pid, 'subsGate', 'approved')
+
+		const calls: Record<string, number> = {}
+		const originals = swapExecutors(['mux_sub', 'mux_dub'], calls)
+		try {
+			expect((await runStage(pid, 'mux_sub')).ok).toBe(true)
+			await waitForIdle(pid)
+
+			// subtree = [mux_sub, mux_dub] — các stage khác không đụng
+			expect(calls.mux_sub).toBe(1)
+			expect(calls.mux_dub).toBe(1) // dep done → dispatch nối tiếp
+			const end = await readStates(pid)
+			expect(end.dub_fit?.status).toBe('done')
+			expect(end.dub_plan?.status).toBe('done')
+			// artifacts dub chain không bị xoá (ngoài subtree)
+			expect(await Bun.file(path.join(dirOf(pid), 'dub/plan.json')).exists()).toBe(true)
+		} finally {
+			restoreExecutors(originals)
+		}
+	})
+
+	test('re-run khi không còn run active + stage lạ → bad-stage; project lạ → not-found; uploading → 409', async () => {
+		const pid = await createProject()
+		await evaluate(pid)
+		expect((await runStage(pid, 'not-a-stage' as StageId))).toEqual({ ok: false, reason: 'bad-stage' })
+		expect(await runStage('99999999-9999-4999-8999-999999999999', 'demux')).toEqual({
+			ok: false,
+			reason: 'not-found'
+		})
+		const uploading = await createProject({ status: 'uploading' })
+		expect(await runStage(uploading, 'demux')).toEqual({ ok: false, reason: 'uploading' })
 	})
 })
 
@@ -879,7 +1037,7 @@ describe('stop — per-stage Stop + Stop all (pipeline-run-controls 01)', () => 
 			expect(await Bun.file(path.join(dirOf(pid), 'metadata.json')).exists()).toBe(false) // nửa vời xoá
 			expect(await Bun.file(path.join(dirOf(pid), 'errors', 'demux.json')).exists()).toBe(false) // KHÔNG error file
 			// downstream không dispatch (dep stopped không fulfilled) + run kết thúc
-			expect(states.separate?.status).toBe('blocked')
+			expect(states.separate?.status).toBe('pending')
 			expect(activeRunExists(pid)).toBe(false)
 		} finally {
 			STAGE_EXECUTORS.demux = demuxOriginal
@@ -1014,7 +1172,7 @@ describe('stop — per-stage Stop + Stop all (pipeline-run-controls 01)', () => 
 			expect(states.dub_plan?.status).toBe('done') // nhánh song song chạy tới xong
 			expect(states.dub_tts?.status).toBe('done')
 			expect(states.dub_fit?.status).toBe('done')
-			expect(states.mux_dub?.status).toBe('blocked') // dep stopped → giữ blocked
+			expect(states.mux_dub?.status).toBe('pending') // dep stopped → giữ pending
 			expect(calls.mux_dub ?? 0).toBe(0) // executor mux_dub KHÔNG được dispatch
 			expect(activeRunExists(pid)).toBe(false)
 		} finally {
@@ -1022,335 +1180,9 @@ describe('stop — per-stage Stop + Stop all (pipeline-run-controls 01)', () => 
 			await muxSub.cleanup()
 		}
 	})
-
-	test('stopped sticky qua evaluate — evaluate lại không resurrect stage stopped', async () => {
-		const pid = await createProject()
-		await evaluate(pid) // rows tạo lần đầu
-		await db
-			.update(stageStates)
-			.set({ status: 'stopped', phase: null })
-			.where(and(eq(stageStates.projectId, pid), eq(stageStates.stageId, 'demux')))
-
-		const result = await evaluate(pid)
-		expect(result?.statuses.get('demux')?.status).toBe('stopped')
-		// đủ input + không gate — vẫn stopped (không rơi ready/done)
-		expect((await readStates(pid)).demux?.status).toBe('stopped')
-	})
 })
 
-// ── Failed demote blocked + hold giữa run active (audit S1 — không auto-retry) ─
-
-// Executor đếm lần gọi + luôn throw — stage HOLD không được dispatch bao giờ;
-// nếu engine tự chạy lại stage held, throw này phá assert error file ngay
-function countingExecutor(stageId: StageId, counter: Record<string, number>) {
-	return {
-		run: async () => {
-			counter[stageId] = (counter[stageId] ?? 0) + 1
-			throw Object.assign(new Error(`${stageId} không được dispatch khi held`), { phase: 'audit' })
-		}
-	}
-}
-
-describe('failed demote blocked + hold giữa run active (audit S1)', () => {
-	// Dựng state "transcribe HELD" (đúng kịch bản probe S1): demux + separate
-	// done, transcribe FAILED (phase submit + error file) → re-run separate
-	// (executor giữ running một nhịp) → transcribe demote blocked + hold → chạy
-	// tới hết run. Trả pid + counter lần gọi executor transcribe (held phải = 0).
-	async function holdTranscribe(): Promise<{ pid: string; calls: Record<string, number> }> {
-		const pid = await createProject()
-		await evaluate(pid)
-		await fakeDone(pid, 'demux')
-		await fakeDone(pid, 'separate')
-		await db
-			.update(stageStates)
-			.set({ status: 'failed', phase: 'submit' })
-			.where(and(eq(stageStates.projectId, pid), eq(stageStates.stageId, 'transcribe')))
-		await writeStageError(pid, 'transcribe', { phase: 'submit', message: 'submit 400', detail: {} })
-		await setGate(pid, 'termbaseGate', 'approved')
-		await setGate(pid, 'subsGate', 'approved')
-		const calls: Record<string, number> = {}
-		let release: () => void = () => {}
-		const held = new Promise<void>((r) => (release = r))
-		const originals = new Map(STAGE_IDS.filter((s) => s !== 'separate').map((s) => [s, STAGE_EXECUTORS[s]]))
-		for (const stage of originals.keys()) {
-			STAGE_EXECUTORS[stage] =
-				stage === 'transcribe' ? countingExecutor(stage, calls) : notImplementedExecutor(stage)
-		}
-		const separateOriginal = STAGE_EXECUTORS.separate
-		STAGE_EXECUTORS.separate = {
-			run: async (ctx) => {
-				for (const rel of stageOutputs('separate')) await put(ctx.projectId, rel)
-				await held
-			}
-		}
-		try {
-			expect((await runStage(pid, 'separate')).ok).toBe(true)
-			for (let i = 0; i < 500 && (await readStates(pid)).separate?.status !== 'running'; i++) await Bun.sleep(2)
-		} finally {
-			release() // phòng test/helper fail giữa chừng — không treo run của test kế
-			await waitForIdle(pid)
-			for (const [stage, executor] of originals) STAGE_EXECUTORS[stage] = executor
-			STAGE_EXECUTORS.separate = separateOriginal
-		}
-		return { pid, calls }
-	}
-
-	test('giữa run re-run ancestor: transcribe failed → blocked + phase null + error file xoá + upstream done giữ nguyên + event error:false', async () => {
-		const pid = await createProject()
-		await evaluate(pid)
-		await fakeDone(pid, 'demux')
-		await fakeDone(pid, 'separate')
-		// transcribe FAILED phía downstream — phase + error log là của attempt cũ
-		await db
-			.update(stageStates)
-			.set({ status: 'failed', phase: 'submit' })
-			.where(and(eq(stageStates.projectId, pid), eq(stageStates.stageId, 'transcribe')))
-		await writeStageError(pid, 'transcribe', { phase: 'submit', message: 'submit 400', detail: {} })
-		await setGate(pid, 'termbaseGate', 'approved')
-		await setGate(pid, 'subsGate', 'approved')
-
-		const events: BusEvent[] = []
-		const unsubscribe = subscribe(pid, undefined, (e) => events.push(e))
-		const calls: Record<string, number> = {}
-		let release: () => void = () => {}
-		const held = new Promise<void>((r) => (release = r))
-		const originals = new Map(STAGE_IDS.filter((s) => s !== 'separate').map((s) => [s, STAGE_EXECUTORS[s]]))
-		for (const stage of originals.keys()) {
-			STAGE_EXECUTORS[stage] =
-				stage === 'transcribe' ? countingExecutor(stage, calls) : notImplementedExecutor(stage)
-		}
-		const separateOriginal = STAGE_EXECUTORS.separate
-		STAGE_EXECUTORS.separate = {
-			run: async (ctx) => {
-				for (const rel of stageOutputs('separate')) await put(ctx.projectId, rel)
-				await held // giữ run active — demote phải xảy ra trong lúc dep đang chạy lại
-			}
-		}
-		try {
-			expect((await runStage(pid, 'separate')).ok).toBe(true)
-			for (let i = 0; i < 500 && (await readStates(pid)).separate?.status !== 'running'; i++) await Bun.sleep(2)
-
-			const mid = await readStates(pid)
-			expect(mid.separate?.status).toBe('running')
-			// F1-demote: failed phía downstream demote blocked NGAY (HALT stale)
-			expect(mid.transcribe?.status).toBe('blocked')
-			// F1-phase: phase attempt cũ xoá sạch
-			expect(mid.transcribe?.phase).toBeNull()
-			// F1-errfile: error log xoá khỏi disk
-			expect(await Bun.file(path.join(dirOf(pid), 'errors', 'transcribe.json')).exists()).toBe(false)
-			// F1-upstream: upstream done giữ nguyên
-			expect(mid.demux?.status).toBe('done')
-			// event demote mang error:false — UI xoá error box live
-			const blocked = stageEventsOf(events, 'transcribe').find((e) => e.payload.status === 'blocked')
-			expect(blocked).toBeDefined()
-			expect(blocked?.payload.error).toBe(false)
-			// phase:null kèm theo — client xoá phase attempt cũ live (merge
-			// `phase !== undefined ? phase : s.phase`), không đợi snapshot kế
-			expect(blocked?.payload.phase).toBeNull()
-
-			// idempotent: evaluate lại giữa run — blocked giữ nguyên, KHÔNG publish thêm
-			// (side effects demote chỉ fire trên transition failed → blocked duy nhất)
-			await evaluate(pid)
-			expect(stageEventsOf(events, 'transcribe').filter((e) => e.payload.status === 'blocked')).toHaveLength(1)
-			const mid2 = await readStates(pid)
-			expect(mid2.transcribe?.status).toBe('blocked')
-			expect(mid2.transcribe?.heldFailed).toBe(true)
-		} finally {
-			release()
-			await waitForIdle(pid)
-			for (const [stage, executor] of originals) STAGE_EXECUTORS[stage] = executor
-			STAGE_EXECUTORS.separate = separateOriginal
-			unsubscribe()
-		}
-	})
-
-	// F1-held + F1-held-errfile: hold chặn mọi auto path — không executor call,
-	// error file không hồi sinh
-	test('hết run: stage held giữ blocked — executor KHÔNG được gọi, error file không hồi sinh; startPipeline không tự chạy', async () => {
-		const { pid, calls } = await holdTranscribe()
-
-		const end = await readStates(pid)
-		expect(end.transcribe?.status).toBe('blocked')
-		expect(end.transcribe?.heldFailed).toBe(true)
-		expect(calls.transcribe ?? 0).toBe(0)
-		expect(await Bun.file(path.join(dirOf(pid), 'errors', 'transcribe.json')).exists()).toBe(false)
-
-		// Path tự động không gỡ hold: startPipeline xếp lại dataflow — held vẫn
-		// blocked, không dispatch, run kết thúc ngay
-		expect((await startPipeline(pid)).ok).toBe(true)
-		await waitForIdle(pid)
-		expect((await readStates(pid)).transcribe?.status).toBe('blocked')
-		expect(calls.transcribe ?? 0).toBe(0)
-		expect(await Bun.file(path.join(dirOf(pid), 'errors', 'transcribe.json')).exists()).toBe(false)
-		expect(activeRunExists(pid)).toBe(false)
-	})
-
-	// Hold survives restart: held_failed là cột DB — reset in-memory engine state
-	// (mô phỏng server restart) xong evaluate không được tự promote stage held
-	test('hold survives engine reset (restart): evaluate sau reset vẫn không promote stage held', async () => {
-		const { pid, calls } = await holdTranscribe()
-		resetEngineForTests() // xoá activeRuns/inFlight/cascadeChains — như restart
-		const before = await readStates(pid)
-		expect(before.transcribe?.heldFailed).toBe(true) // cột DB giữ hold
-
-		await evaluate(pid)
-		const after = await readStates(pid)
-		expect(after.transcribe?.status).toBe('blocked')
-		expect(after.transcribe?.heldFailed).toBe(true)
-		expect(calls.transcribe ?? 0).toBe(0)
-	})
-
-	// Gate dominance giữ nguyên (rule 3 trước hold): demote-held vẫn xảy ra như
-	// thường; sau đó approve gate KHÔNG gỡ hold, KHÔNG auto-run stage held
-	test('gate interplay: translate held + gate quay lại awaiting-review → approve không gỡ hold, không auto-run', async () => {
-		const pid = await createProject()
-		await evaluate(pid)
-		for (const s of ['demux', 'separate', 'transcribe', 'extract_terms'] as StageId[]) await fakeDone(pid, s)
-		await setGate(pid, 'termbaseGate', 'approved') // đã duyệt lần trước — translate failed sticky
-		await db
-			.update(stageStates)
-			.set({ status: 'failed', phase: 'invoke' })
-			.where(and(eq(stageStates.projectId, pid), eq(stageStates.stageId, 'translate')))
-		await writeStageError(pid, 'translate', { phase: 'invoke', message: 'llm 500', detail: {} })
-
-		const calls: Record<string, number> = {}
-		let release: () => void = () => {}
-		const held = new Promise<void>((r) => (release = r))
-		const originals = new Map(STAGE_IDS.filter((s) => s !== 'extract_terms').map((s) => [s, STAGE_EXECUTORS[s]]))
-		for (const stage of originals.keys()) {
-			STAGE_EXECUTORS[stage] =
-				stage === 'translate' ? countingExecutor(stage, calls) : notImplementedExecutor(stage)
-		}
-		const extractOriginal = STAGE_EXECUTORS.extract_terms
-		STAGE_EXECUTORS.extract_terms = {
-			run: async (ctx) => {
-				// theme.json ghi JSON hợp lệ — translate tính được key (held chặn, không
-				// phải key null chặn)
-				for (const rel of stageOutputs('extract_terms')) {
-					if (rel === 'theme.json') await put(ctx.projectId, rel, themeJsonContent())
-					else await put(ctx.projectId, rel)
-				}
-				await held
-			}
-		}
-		try {
-			expect((await runStage(pid, 'extract_terms')).ok).toBe(true)
-			for (let i = 0; i < 500 && (await readStates(pid)).extract_terms?.status !== 'running'; i++) {
-				await Bun.sleep(2)
-			}
-			// giữa run: translate failed demote blocked + hold (gate chưa đụng)
-			const mid = await readStates(pid)
-			expect(mid.translate?.status).toBe('blocked')
-			expect(mid.translate?.heldFailed).toBe(true)
-
-			release()
-			await waitForIdle(pid)
-			// re-run extract_terms done → gate plumbing quay termbase về awaiting-review
-			const [row] = await db.select().from(projects).where(eq(projects.id, pid))
-			expect(row.termbaseGate).toBe('awaiting-review')
-			let states = await readStates(pid)
-			expect(states.translate?.status).toBe('blocked')
-			expect(states.translate?.heldFailed).toBe(true)
-			expect(calls.translate ?? 0).toBe(0)
-
-			// approve gate — rule 3 mở nhưng hold giữ: không ready, không dispatch
-			await setGateState(pid, 'termbase', 'approved')
-			await evaluateAndDispatchAfter(pid, { resume: true })
-			states = await readStates(pid)
-			expect(states.translate?.status).toBe('blocked')
-			expect(states.translate?.heldFailed).toBe(true)
-			expect(calls.translate ?? 0).toBe(0)
-			expect(activeRunExists(pid)).toBe(false)
-		} finally {
-			release()
-			for (const [stage, executor] of originals) STAGE_EXECUTORS[stage] = executor
-			STAGE_EXECUTORS.extract_terms = extractOriginal
-		}
-	})
-
-	// Re-run tường minh là con đường DUY NHẤT đưa stage held vào dataflow
-	test('re-run tường minh stage held: gỡ hold + chạy thật → done (con đường revive duy nhất)', async () => {
-		const { pid, calls } = await holdTranscribe()
-		expect(calls.transcribe ?? 0).toBe(0) // phase held: chưa bao giờ được dispatch
-		let ran = 0
-		const transcribeOriginal = STAGE_EXECUTORS.transcribe
-		STAGE_EXECUTORS.transcribe = {
-			run: async (ctx) => {
-				ran++
-				for (const rel of stageOutputs('transcribe')) await put(ctx.projectId, rel)
-			}
-		}
-		try {
-			expect((await runStage(pid, 'transcribe')).ok).toBe(true)
-			await waitForIdle(pid)
-		} finally {
-			STAGE_EXECUTORS.transcribe = transcribeOriginal
-		}
-		const end = await readStates(pid)
-		expect(ran).toBe(1) // chạy thật — không no-op
-		expect(end.transcribe?.status).toBe('done')
-		expect(end.transcribe?.heldFailed).toBe(false) // hold đã gỡ
-	})
-
-	// Safety net: finalize success xoá nốt hold — stage chạy tới thành công thì
-	// không còn lý do gì giữ nó khỏi dataflow
-	test('finalize success safety net: held_failed set lúc đang chạy → success xoá sạch', async () => {
-		const { pid } = await holdTranscribe()
-		const transcribeOriginal = STAGE_EXECUTORS.transcribe
-		STAGE_EXECUTORS.transcribe = {
-			run: async (ctx) => {
-				for (const rel of stageOutputs('transcribe')) await put(ctx.projectId, rel)
-				// mô phỏng state lệch (hold set trong lúc execution đang chạy) —
-				// finalize success phải dọn
-				await db
-					.update(stageStates)
-					.set({ heldFailed: true })
-					.where(and(eq(stageStates.projectId, pid), eq(stageStates.stageId, 'transcribe')))
-			}
-		}
-		try {
-			expect((await runStage(pid, 'transcribe')).ok).toBe(true)
-			await waitForIdle(pid)
-		} finally {
-			STAGE_EXECUTORS.transcribe = transcribeOriginal
-		}
-		const end = await readStates(pid)
-		expect(end.transcribe?.status).toBe('done')
-		expect(end.transcribe?.heldFailed).toBe(false)
-	})
-
-	// Skip theo outputs ưu tiên như cũ — check skip (rule 1) chạy TRƯỚC hold
-	test('skip-before-hold: mux_sub held + tắt subtitles → skipped; bật lại → blocked held (không done, không ready)', async () => {
-		const pid = await createProject()
-		await evaluate(pid)
-		for (const s of STAGE_IDS) await fakeDone(pid, s, { termbase: 'approved', subs: 'approved' })
-		// mux_sub đang held (mô phỏng sau 1 lần demote — cacheKey đã clear)
-		await db
-			.update(stageStates)
-			.set({ status: 'blocked', heldFailed: true, cacheKey: null })
-			.where(and(eq(stageStates.projectId, pid), eq(stageStates.stageId, 'mux_sub')))
-
-		await setOutputs(pid, { subtitles: false })
-		await evaluate(pid)
-		let states = await readStates(pid)
-		expect(states.mux_sub?.status).toBe('skipped') // rule 1 trước hold
-
-		await setOutputs(pid, { subtitles: true })
-		await evaluate(pid)
-		states = await readStates(pid)
-		expect(states.mux_sub?.status).toBe('blocked') // hold chặn ready/done
-		expect(states.mux_sub?.heldFailed).toBe(true)
-		expect(states.mux_sub?.cacheKey).toBeNull()
-	})
-})
-
-// ── Error flag qua stage events (invalidation audit S3 — mirror probe) ───────
-
-// Filter stage events của 1 stage — type guard để payload truy cập được field `error`
-type StageEvent = Extract<BusEvent, { type: 'stage' }>
-function stageEventsOf(events: BusEvent[], stageId: string): StageEvent[] {
-	return events.filter((e): e is StageEvent => e.type === 'stage' && e.payload.stageId === stageId)
-}
+// ── Error flag qua stage events (audit S3 — mirror probe) ────────────────────
 
 describe('stage events mang error flag (audit S3 — UI bật/tắt error box live)', () => {
 	test('stage fail giữa run: event failed mang error:true (không cần refresh)', async () => {
@@ -1414,7 +1246,7 @@ describe('stage events mang error flag (audit S3 — UI bật/tắt error box li
 		expect(await Bun.file(path.join(dirOf(pid), 'errors', 'transcribe.json')).exists()).toBe(false)
 	})
 
-	test('re-run BẮT ĐẦU: error file xoá TRƯỚC khi executor chạy xong + event ready mang error:false', async () => {
+	test('re-run BẮT ĐẦU: error file xoá TRƯỚC khi executor chạy xong + event pending mang error:false', async () => {
 		const pid = await createProject()
 		await evaluate(pid)
 		await fakeDone(pid, 'demux')
@@ -1447,9 +1279,9 @@ describe('stage events mang error flag (audit S3 — UI bật/tắt error box li
 			expect(executorSaw.started).toBe(true)
 			expect(executorSaw.errorFile).toBe(false) // đã xoá khi executor mới start
 			expect(await Bun.file(path.join(dirOf(pid), 'errors', 'transcribe.json')).exists()).toBe(false)
-			const ready = stageEventsOf(events, 'transcribe').find((e) => e.payload.status === 'ready')
-			expect(ready).toBeDefined()
-			expect(ready?.payload.error).toBe(false)
+			const pending = stageEventsOf(events, 'transcribe').find((e) => e.payload.status === 'pending')
+			expect(pending).toBeDefined()
+			expect(pending?.payload.error).toBe(false)
 		} finally {
 			release()
 			await waitForIdle(pid)
@@ -1517,11 +1349,15 @@ describe('buildSnapshot — shape event snapshot + detail GET /pipeline', () => 
 		expect(await buildSnapshot('77777777-7777-4777-8777-777777777777')).toBeNull()
 	})
 
-	test('detail GET /pipeline: inputFile = tên thật artifact input trên disk', async () => {
+	test('detail GET /pipeline: inputFile = tên thật artifact input trên disk; không còn cacheKey', async () => {
 		// createProject mặc định ghi input.mp4 vào project dir
 		const pid = await createProject()
 		const detail = await buildPipelineDetail(pid)
 		expect(detail?.inputFile).toBe('input.mp4')
+		for (const stage of detail?.stages ?? []) {
+			expect('cacheKey' in stage).toBe(false) // v2 bỏ cache mechanism
+			expect(stage).toHaveProperty('updatedAt')
+		}
 
 		// Không có input trên disk (đang upload) → null — UI giữ placeholder glob
 		const uploading = await createProject({ withInput: false })
@@ -1532,5 +1368,4 @@ describe('buildSnapshot — shape event snapshot + detail GET /pipeline', () => 
 	})
 })
 
-// publish trực tiếp qua bus cho SSE test dùng chung — guard import side-effect
-void publish
+// ── hết file — mọi seam dùng qua engine surface + bus subscribe ─────────────

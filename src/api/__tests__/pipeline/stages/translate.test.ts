@@ -13,11 +13,11 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } fr
 
 import { db } from '../../../../db'
 import { appConfig, projects, stageStates } from '../../../../db/schema'
-import { DEFAULT_GLOBAL_CONFIG, getGlobalConfig, resolveProjectConfig, type ProviderEntry, type ResolvedProjectConfig } from '@api/config/global-config'
+import { DEFAULT_GLOBAL_CONFIG, type ProviderEntry, type ResolvedProjectConfig } from '@api/config/global-config'
 import type { StageContext } from '@api/pipeline/engine'
 import { activeRunExists, evaluate, resetEngineForTests, runStage, waitForIdle } from '@api/pipeline/engine'
 import { clearProjectBusForTests } from '@api/pipeline/events'
-import { computeCacheKey, stageOutputs, type StageId } from '@api/pipeline/graph'
+import { stageOutputs, type StageId } from '@api/pipeline/graph'
 import type { TermEntry, Transcript } from '@api/pipeline/types'
 import { buildUserPrompt, findTermHits, parseTextLiteral, translateStage } from '@api/pipeline/stages/translate'
 
@@ -555,8 +555,8 @@ describe('translate qua engine — done + HALT', () => {
 		clearProjectBusForTests()
 	})
 
-	// Project sẵn sàng chạy translate: upstream extract_terms fulfilled (done +
-	// cacheKey khớp — gate dominance ticket 04) + terms.json + gate approved + provider
+	// Project sẵn sàng chạy translate: upstream extract_terms done (integrity v2) +
+	// terms.json + gate approved + provider
 	async function projectReadyForTranslate(): Promise<string> {
 		const [row] = await db
 			.insert(projects)
@@ -595,9 +595,8 @@ describe('translate qua engine — done + HALT', () => {
 			.values({ id: 1, data, updatedAt: new Date() })
 			.onConflictDoUpdate({ target: appConfig.id, set: { data, updatedAt: new Date() } })
 
-		// upstream done: đủ outputs + status/cacheKey khớp key hiện tại.
-		// theme.json ghi ĐÚNG SHAPE — translate key hash(parse theme) + executor
-		// đọc Theme ở phase load (thiếu/hỏng → HALT).
+		// upstream done: đủ outputs trên disk + status done (integrity v2).
+		// theme.json ghi ĐÚNG SHAPE — executor đọc Theme ở phase load (thiếu/hỏng → fail).
 		await evaluate(pid)
 		for (const rel of stageOutputs('extract_terms')) {
 			const abs = path.join(tempDir, pid, rel)
@@ -607,16 +606,9 @@ describe('translate qua engine — done + HALT', () => {
 				rel === 'theme.json' ? JSON.stringify({ text: 'Thế giới võ hiệp giang hồ' }) : 'candidates'
 			)
 		}
-		const [project] = await db.select().from(projects).where(eq(projects.id, pid))
-		const global = await getGlobalConfig()
-		const key = await computeCacheKey(pid, 'extract_terms', {
-			global,
-			config: resolveProjectConfig(global, project)
-		})
-		expect(key).not.toBeNull()
 		await db
 			.update(stageStates)
-			.set({ status: 'done', cacheKey: key, phase: null })
+			.set({ status: 'done', phase: null })
 			.where(and(eq(stageStates.projectId, pid), eq(stageStates.stageId, 'extract_terms')))
 		return pid
 	}
@@ -628,7 +620,7 @@ describe('translate qua engine — done + HALT', () => {
 		return map
 	}
 
-	test('happy path: translate done + translation.json đúng shape + cacheKey ghi vào stage_states', async () => {
+	test('happy path: translate done + translation.json đúng shape', async () => {
 		const pid = await projectReadyForTranslate()
 		reply = (call) => ({ status: 200, body: literal(call === 1 ? 'Tiểu Mỹ đến giang hồ' : 'Cô ấy gặp Đoạn Dự') })
 
@@ -637,11 +629,6 @@ describe('translate qua engine — done + HALT', () => {
 
 		const states = await readStates(pid)
 		expect(states.translate?.status).toBe('done')
-		const [row] = await db
-			.select({ cacheKey: stageStates.cacheKey })
-			.from(stageStates)
-			.where(and(eq(stageStates.projectId, pid), eq(stageStates.stageId, 'translate')))
-		expect(row?.cacheKey).not.toBeNull()
 		const artifact = JSON.parse(await readFile(path.join(tempDir, pid, 'translation.json'), 'utf8'))
 		expect(artifact).toEqual({
 			segments: [
@@ -669,8 +656,8 @@ describe('translate qua engine — done + HALT', () => {
 		expect(error.stage).toBe('translate')
 		expect(error.phase).toBe('translate')
 		expect(error.message).toContain('seg-001')
-		// HALT dataflow: downstream không bao giờ ready
-		expect(states.build_subtitles?.status).toBe('blocked')
+		// HALT dataflow: downstream giữ pending (không dispatchable)
+		expect(states.build_subtitles?.status).toBe('pending')
 		expect(activeRunExists(pid)).toBe(false)
 	})
 
@@ -697,12 +684,12 @@ describe('translate qua engine — done + HALT', () => {
 		expect(error.message).toContain('theme.json')
 		expect(error.message).toContain('extract_terms')
 		expect(callCount).toBe(0) // không một LLM call nào xảy ra
-		// HALT dataflow: downstream không bao giờ ready
-		expect(states.build_subtitles?.status).toBe('blocked')
+		// HALT dataflow: downstream giữ pending (không dispatchable)
+		expect(states.build_subtitles?.status).toBe('pending')
 		expect(activeRunExists(pid)).toBe(false)
 	})
 
-	test('theme.json không parse được → translate key null → blocked (dispatch không chạy executor)', async () => {
+	test('theme.json không parse được → dispatch vẫn chạy (integrity chỉ nhìn outputs) → failed phase load', async () => {
 		const pid = await projectReadyForTranslate()
 		await writeFile(path.join(tempDir, pid, 'theme.json'), 'không phải json')
 		reply = () => ({ status: 200, body: literal('d') })
@@ -711,10 +698,20 @@ describe('translate qua engine — done + HALT', () => {
 		await waitForIdle(pid)
 
 		const states = await readStates(pid)
-		expect(states.translate?.status).toBe('blocked') // key null — chưa thể chạy
-		expect(callCount).toBe(0)
+		// v2: evaluate không đọc input artifacts (thiếu/hỏng input là việc executor
+		// fail với error file rõ ràng ở phase load) — không còn cache key null
+		expect(states.translate?.status).toBe('failed')
+		expect(states.translate?.phase).toBe('load')
+		const error = JSON.parse(await readFile(path.join(tempDir, pid, 'errors', 'translate.json'), 'utf8')) as {
+			stage: string
+			phase: string
+			message: string
+		}
+		expect(error.phase).toBe('load')
+		expect(error.message).toContain('theme.json')
+		expect(callCount).toBe(0) // không một LLM call nào xảy ra
 		expect(states.extract_terms?.status).toBe('done') // file tồn tại → done giữ nguyên
-		expect(states.build_subtitles?.status).toBe('blocked')
+		expect(states.build_subtitles?.status).toBe('pending')
 		expect(activeRunExists(pid)).toBe(false)
 	})
 })

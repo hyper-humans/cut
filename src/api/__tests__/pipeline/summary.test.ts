@@ -4,7 +4,7 @@ import { eq } from 'drizzle-orm'
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 
 import { db } from '../../../db'
-import { projects } from '../../../db/schema'
+import { projects, stageStates } from '../../../db/schema'
 import { resetEngineForTests, startPipeline, waitForIdle } from '@api/pipeline/engine'
 import { summarizePipelines } from '@api/pipeline/summary'
 import { STAGE_EXECUTORS } from '@api/pipeline/stages/registry'
@@ -67,5 +67,28 @@ describe('summarizePipelines', () => {
 
 	test('ids rỗng → map rỗng (không query)', async () => {
 		expect((await summarizePipelines([])).size).toBe(0)
+	})
+
+	// v2 (pipeline-run-controls 02): stopped đếm RIÊNG khỏi failed (chết chủ ý,
+	// không error file) — nhóm "cần chú ý" của badge gộp failed + stopped phía
+	// web; stagesDone vẫn đếm done + skipped.
+	test('counts: failed / stopped riêng / done + skipped / total', async () => {
+		const pid = await createProject()
+		await db.insert(stageStates).values([
+			{ projectId: pid, stageId: 'demux', status: 'done' },
+			{ projectId: pid, stageId: 'separate', status: 'skipped' },
+			{ projectId: pid, stageId: 'transcribe', status: 'failed' },
+			{ projectId: pid, stageId: 'extract_terms', status: 'stopped' },
+			{ projectId: pid, stageId: 'translate', status: 'stopped' },
+			{ projectId: pid, stageId: 'build_subtitles', status: 'pending' }
+		])
+		const summary = (await summarizePipelines([pid])).get(pid)
+		expect(summary).toEqual({
+			active: false,
+			failed: 1,
+			stopped: 2,
+			stagesDone: 2,
+			stagesTotal: 11
+		})
 	})
 })

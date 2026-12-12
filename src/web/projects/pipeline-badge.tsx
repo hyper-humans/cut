@@ -1,7 +1,8 @@
 // Badge trạng thái pipeline tổng hợp (ticket pipeline-ui 03) — dữ liệu từ
 // field `pipeline` của GET /api/projects (backend ticket 02): active → Đang
-// chạy (spinner pulse); failed > 0 → Lỗi; stagesDone đủ → Hoàn tất; dở dang →
-// Tạm dừng; chưa gì → Chưa chạy. Ngôn ngữ visual khớp ProjectStatusBadge
+// chạy (spinner pulse); failed + stopped > 0 → Lỗi (nhóm "cần chú ý" — stopped
+// đếm cùng failed, pipeline-run-controls 02); stagesDone đủ → Hoàn tất; dở dang
+// → Dở dang; chưa gì → Chưa chạy. Ngôn ngữ visual khớp ProjectStatusBadge
 // (pill rounded-full viền + backdrop-blur, góc thumbnail lẫn trong header).
 import type { ProjectItem } from './api-client'
 
@@ -12,7 +13,7 @@ export type PipelineBadgeState = 'running' | 'failed' | 'done' | 'partial' | 'id
 // Thuần — dùng chung badge, rail dot và các chỗ suy trạng thái khác
 export function derivePipelineBadgeState(pipeline: PipelineSummary): PipelineBadgeState {
 	if (pipeline.active) return 'running'
-	if (pipeline.failed > 0) return 'failed'
+	if (pipeline.failed > 0 || pipeline.stopped > 0) return 'failed'
 	if (pipeline.stagesDone >= pipeline.stagesTotal) return 'done'
 	if (pipeline.stagesDone > 0) return 'partial'
 	return 'idle'
@@ -27,7 +28,7 @@ const BADGE_VIEW: Record<
 	running: { pill: 'border-indigo-300 bg-indigo-50/95 text-indigo-800', label: 'Đang chạy', mark: 'spinner' },
 	failed: { pill: 'border-red-300 bg-red-50/95 text-red-700', label: 'Lỗi', mark: 'cross' },
 	done: { pill: 'border-emerald-300 bg-emerald-50/95 text-emerald-700', label: 'Hoàn tất', mark: 'dot' },
-	partial: { pill: 'border-slate-300 bg-white/95 text-slate-600', label: 'Tạm dừng', mark: 'none' },
+	partial: { pill: 'border-slate-300 bg-white/95 text-slate-600', label: 'Dở dang', mark: 'none' },
 	idle: { pill: 'border-slate-300 bg-white/95 text-slate-500', label: 'Chưa chạy', mark: 'none' }
 }
 

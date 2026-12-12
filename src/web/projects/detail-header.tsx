@@ -189,12 +189,14 @@ function SseBadge(props: { status: SseStatus }) {
 }
 
 // Tổng hợp PipelineDetail (REST) về shape summary của badge — pipeline badge
-// dùng chung 1 nguồn suy trạng thái với list page
+// dùng chung 1 nguồn suy trạng thái với list page (stopped đếm riêng — nhóm
+// "cần chú ý" của badge gồm failed + stopped)
 function summarize(snapshot: PipelineDetail): ProjectItem['pipeline'] {
 	const stagesDone = snapshot.stages.filter((s) => s.status === 'done' || s.status === 'skipped').length
 	return {
 		active: snapshot.active,
 		failed: snapshot.stages.filter((s) => s.status === 'failed').length,
+		stopped: snapshot.stages.filter((s) => s.status === 'stopped').length,
 		stagesDone,
 		stagesTotal: snapshot.stages.length
 	}

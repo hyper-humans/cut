@@ -1,5 +1,6 @@
 // GET /api/projects/:id/pipeline — snapshot JSON: same shape event `snapshot`
-// + cacheKey + updatedAt per stage (spec effort §9). 404 không có project.
+// + updatedAt per stage (spec effort §9; v2 bỏ cacheKey — pipeline-run-controls
+// 02). 404 không có project.
 import { Elysia } from 'elysia'
 
 import { findProjectRow } from '../shared/project-storage'

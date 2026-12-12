@@ -19,8 +19,7 @@ const STATUS_LABEL: Record<string, string> = {
 	running: 'Running',
 	failed: 'Failed',
 	stopped: 'Stopped',
-	ready: 'Ready',
-	blocked: 'Blocked',
+	pending: 'Pending',
 	skipped: 'Skipped'
 }
 
@@ -29,8 +28,7 @@ const STATUS_CHIP: Record<string, string> = {
 	running: 'border-indigo-600 bg-indigo-600 text-white',
 	failed: 'border-red-300 bg-red-50 text-red-700',
 	stopped: 'border-amber-300 bg-amber-50 text-amber-700',
-	ready: 'border-slate-300 bg-white text-slate-600',
-	blocked: 'border-slate-200 bg-slate-100 text-slate-400',
+	pending: 'border-slate-300 bg-white text-slate-600',
 	skipped: 'border-slate-200 bg-slate-50 text-slate-400'
 }
 
@@ -54,12 +52,10 @@ export function StageDetailCard(props: {
 	const meta = stageMeta(props.stage.stageId)
 	const running = props.stage.status === 'running'
 	const done = props.stage.status === 'done'
-	// Re-run hiển thị cho cả blocked/failed (invalidation audit 03) — blocked là
-	// đường revive stage held (held_failed chỉ gỡ bằng re-run tường minh, cùng
-	// stage-run API như done). stopped cũng re-run được (pipeline-run-controls
-	// 01): attempt đã chết, re-run cả stage là con đường duy nhất chạy lại.
-	const rerunnable =
-		done || props.stage.status === 'blocked' || props.stage.status === 'failed' || props.stage.status === 'stopped'
+	// Re-run v2 (pipeline-run-controls 02): mọi status TRỪ running/skipped.
+	// Re-run luôn chạy thật (không cache hit) + reset EAGER downstream — guard
+	// "đang có stage running" mirror ở page + tooltip là việc ticket 03.
+	const rerunnable = props.stage.status !== 'running' && props.stage.status !== 'skipped'
 	// Placeholder glob → tên thật ('input.mp4', 'sub.mp4'…) — hiển thị + path /media
 	const resolveName = (name: string) =>
 		resolveArtifactName(name, { inputFile: props.inputFile, subtitles: props.subtitles })
@@ -148,7 +144,7 @@ export function StageDetailCard(props: {
 				<div className="flex min-w-0 items-center gap-2">
 					<h3 className="text-sm font-semibold text-slate-900">{meta.label}</h3>
 					<span className="font-mono text-[10px] text-slate-400">{meta.id}</span>
-					<span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-medium ${STATUS_CHIP[props.stage.status] ?? STATUS_CHIP.ready}`}>
+					<span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-medium ${STATUS_CHIP[props.stage.status] ?? STATUS_CHIP.pending}`}>
 						{STATUS_LABEL[props.stage.status] ?? props.stage.status}
 						{running ? ` · ${progressPercent}%` : ''}
 					</span>
@@ -228,8 +224,8 @@ export function StageDetailCard(props: {
 						<div className="mt-1.5 flex flex-wrap gap-1.5">{outArtifacts}</div>
 						<p className="mt-2 text-[10.5px] text-slate-400">
 							Chip có file trên disk click được — xem trước / tải. Stage{' '}
-							<span className="font-mono">done</span> ⟺ đủ artifact out trên disk — Re-entry bỏ qua
-							stage đã done (cache hit).
+							<span className="font-mono">done</span> ⟺ lần chạy gần nhất thành công + đủ artifact out
+							còn trên disk.
 						</p>
 					</div>
 				) : (

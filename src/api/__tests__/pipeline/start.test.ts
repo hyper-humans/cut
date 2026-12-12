@@ -1,6 +1,6 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import * as path from 'node:path'
-import { eq, like } from 'drizzle-orm'
+import { and, eq, like } from 'drizzle-orm'
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 
 import { db } from '../../../db'
@@ -113,21 +113,21 @@ describe('GET /api/projects/:id/pipeline', () => {
 		expect((await getPipeline('22222222-2222-4222-8222-222222222222')).status).toBe(404)
 	})
 
-	test('snapshot detail: đủ 11 stage với cacheKey + updatedAt', async () => {
+	test('snapshot detail: đủ 11 stage với updatedAt (v2 bỏ cacheKey)', async () => {
 		const pid = await createProject()
 		const res = await getPipeline(pid)
 		expect(res.status).toBe(200)
 		const detail = (await res.json()) as {
 			projectId: string
 			active: boolean
-			stages: Array<{ stageId: string; status: string; cacheKey: string | null; updatedAt: string | null }>
+			stages: Array<{ stageId: string; status: string; updatedAt: string | null; cacheKey?: unknown }>
 		}
 		expect(detail.projectId).toBe(pid)
 		expect(detail.active).toBe(false)
 		expect(detail.stages).toHaveLength(11)
 		for (const stage of detail.stages) {
-			expect(stage).toHaveProperty('cacheKey')
 			expect(stage).toHaveProperty('updatedAt')
+			expect('cacheKey' in stage).toBe(false) // cache mechanism removed (02)
 		}
 	})
 
@@ -182,7 +182,7 @@ describe('POST /api/projects/:id/stages/:stageId/run', () => {
 		expect(states.find((s) => s.stageId === 'demux')?.status).toBe('failed')
 	})
 
-	test('409 khi run active', async () => {
+	test('409 khi có stage running — message liệt kê danh sách (thin mapping)', async () => {
 		const pid = await createProject()
 		const demuxOriginal = STAGE_EXECUTORS.demux
 		let release: () => void = () => {}
@@ -194,7 +194,27 @@ describe('POST /api/projects/:id/stages/:stageId/run', () => {
 		}
 		try {
 			expect((await runOne(pid, 'demux')).status).toBe(200)
-			expect((await runOne(pid, 'separate')).status).toBe(409)
+			// đợi executor thật sự mark running — guard 409 v2 liệt kê theo trạng
+			// thái DB/in-flight, không phải theo run
+			for (let i = 0; i < 500; i++) {
+				const [row] = await db
+					.select({ status: stageStates.status })
+					.from(stageStates)
+					.where(and(eq(stageStates.projectId, pid), eq(stageStates.stageId, 'demux')))
+				if (row?.status === 'running') break
+				await Bun.sleep(2)
+			}
+			const res = await runOne(pid, 'separate')
+			expect(res.status).toBe(409)
+			const body = (await res.json()) as { error: string }
+			expect(body.error).toContain('demux') // message liệt kê stage đang chạy
+
+			// uploading → 409 (khác message)
+			const uploading = await createProject('uploading')
+			const upRes = await runOne(uploading, 'demux')
+			expect(upRes.status).toBe(409)
+			const upBody = (await upRes.json()) as { error: string }
+			expect(upBody.error).toContain('uploading')
 		} finally {
 			STAGE_EXECUTORS.demux = demuxOriginal
 		}

@@ -92,13 +92,13 @@ describe('GET /api/projects', () => {
 			createdAt: new Date('2026-08-01T00:00:00Z')
 		})
 		// stageId literal từ STAGE_IDS (graph.ts) — 2 done + 1 skipped tính vào
-		// stagesDone, 1 failed, còn lại blocked; KHÔNG có run active
+		// stagesDone, 1 failed, còn lại pending; KHÔNG có run active
 		await db.insert(stageStates).values([
-			{ projectId: withStages.id, stageId: 'demux', status: 'done', cacheKey: 'k-demux' },
+			{ projectId: withStages.id, stageId: 'demux', status: 'done' },
 			{ projectId: withStages.id, stageId: 'separate', status: 'done' },
 			{ projectId: withStages.id, stageId: 'transcribe', status: 'skipped' },
 			{ projectId: withStages.id, stageId: 'translate', status: 'failed', phase: 'execute' },
-			{ projectId: withStages.id, stageId: 'extract_terms', status: 'blocked' }
+			{ projectId: withStages.id, stageId: 'extract_terms', status: 'pending' }
 		])
 
 		const res = await api.handle(new Request('http://localhost/api/projects'))
@@ -109,12 +109,14 @@ describe('GET /api/projects', () => {
 		expect(ours.find((r) => r.id === withStages.id)!.pipeline).toEqual({
 			active: false,
 			failed: 1,
+			stopped: 0,
 			stagesDone: 3,
 			stagesTotal: 11
 		})
 		expect(ours.find((r) => r.id === withoutStages.id)!.pipeline).toEqual({
 			active: false,
 			failed: 0,
+			stopped: 0,
 			stagesDone: 0,
 			stagesTotal: 11
 		})

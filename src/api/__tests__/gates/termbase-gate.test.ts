@@ -12,8 +12,7 @@ import { db } from '../../../db/index'
 import { appConfig, projects, stageStates } from '../../../db/schema'
 import { api } from '@api/index'
 import { clearProjectBusForTests, subscribe, type BusEvent } from '@api/pipeline/events'
-import { computeCacheKey, stageOutputs, STAGE_IDS, type StageId } from '@api/pipeline/graph'
-import { getGlobalConfig, resolveProjectConfig } from '@api/config/global-config'
+import { stageOutputs, STAGE_IDS, type StageId } from '@api/pipeline/graph'
 import {
 	evaluate,
 	resetEngineForTests,
@@ -106,7 +105,7 @@ async function createProject(): Promise<string> {
 	projectRowIds.push(row.id)
 	const dir = path.join(tempDir, row.id)
 	await mkdir(dir, { recursive: true })
-	// input.mp4 — cache key demux cần input trên disk (evaluate đọc env lúc gọi)
+	// input.mp4 — executor demux cần input trên disk (evaluate đọc env lúc gọi)
 	await writeFile(path.join(dir, 'input.mp4'), 'video-input')
 	return row.id
 }
@@ -133,18 +132,13 @@ async function seedProvider(): Promise<void> {
 		.onConflictDoUpdate({ target: appConfig.id, set: { data, updatedAt: new Date() } })
 }
 
+// Mô phỏng stage done v2: đủ outputs trên disk + status done (integrity là
+// chân lý — không còn cache key)
 async function fakeDone(pid: string, stageId: StageId): Promise<void> {
 	for (const rel of stageOutputs(stageId)) await put(pid, rel, `content-${rel}`)
-	const [row] = await db.select().from(projects).where(eq(projects.id, pid))
-	const global = await getGlobalConfig()
-	const key = await computeCacheKey(pid, stageId, {
-		global,
-		config: resolveProjectConfig(global, row)
-	})
-	expect(key).not.toBeNull()
 	await db
 		.update(stageStates)
-		.set({ status: 'done', cacheKey: key, phase: null })
+		.set({ status: 'done', phase: null })
 		.where(and(eq(stageStates.projectId, pid), eq(stageStates.stageId, stageId)))
 }
 
@@ -281,7 +275,7 @@ describe('POST /api/projects/:id/gates/termbase/approve', () => {
 			unsubscribe()
 
 			// Resume mở run ngầm + dispatch translate NGAY — waitForIdle rồi mới
-			// assert trạng thái cuối (assert 'ready' giữa chừng flake khi dispatch
+			// assert trạng thái cuối (assert 'pending' giữa chừng flake khi dispatch
 			// kịp ghi 'running')
 			await waitForIdle(pid)
 			const states = await db.select().from(stageStates).where(eq(stageStates.projectId, pid))
@@ -375,7 +369,7 @@ describe('PATCH /api/projects/:id/terms', () => {
 		expect((await patchTerms(pid, { entries: [] })).status).toBe(409)
 	})
 
-	test('sau approval: version++ một bước + translate TỰ re-run theo cache key (không duyệt lại gate, không cần start)', async () => {
+	test('sau approval: version++ một bước — v2 KHÔNG tự re-run translate (re-run = explicit reset, ticket 06)', async () => {
 		const pid = await projectWithCandidates()
 		const translateOriginal = STAGE_EXECUTORS.translate
 		let translateRuns = 0
@@ -386,7 +380,7 @@ describe('PATCH /api/projects/:id/terms', () => {
 			}
 		}
 		try {
-			// approve lần đầu (version 1) — resume tự dispatch translate → done với key K1
+			// approve lần đầu (version 1) — resume tự dispatch translate → done
 			expect((await approve(pid, { entries: [{ word: '小美', vi: 'Tiểu Mỹ' }] })).status).toBe(200)
 			await waitForIdle(pid)
 			const readTranslate = async () => {
@@ -398,11 +392,9 @@ describe('PATCH /api/projects/:id/terms', () => {
 			}
 			const afterFirst = await readTranslate()
 			expect(afterFirst?.status).toBe('done')
-			const key1 = afterFirst?.cacheKey ?? null
-			expect(key1).not.toBeNull()
 			expect(translateRuns).toBe(1)
 
-			// PATCH terms — sửa thoải mái → version++ một bước
+			// PATCH terms — version++ một bước, không duyệt lại gate
 			const res = await patchTerms(pid, { entries: [{ word: '小美', vi: 'Tiểu Mỹ (v2)' }] })
 			expect(res.status).toBe(200)
 			const body = (await res.json()) as { version: number; gate: string }
@@ -412,18 +404,13 @@ describe('PATCH /api/projects/:id/terms', () => {
 			const terms = JSON.parse(await readFile(path.join(dirOf(pid), 'terms.json'), 'utf8'))
 			expect(terms).toEqual({ version: 2, entries: [{ word: '小美', vi: 'Tiểu Mỹ (v2)' }] })
 
-			await waitForIdle(pid) // resume tự re-run — không cần startPipeline
+			await waitForIdle(pid)
+			// v2 bỏ cache key — version++ không còn auto invalidate; translate giữ
+			// done (outputs còn trên disk). Explicit reset downstream + resume là
+			// việc ticket 06 (dùng chung routine re-run v2).
 			const afterPatch = await readTranslate()
-			expect(afterPatch?.status).toBe('done') // key lệch → tự re-run xong
-			expect(translateRuns).toBe(2)
-			const [row] = await db.select().from(projects).where(eq(projects.id, pid))
-			const global = await getGlobalConfig()
-			const key2 = await computeCacheKey(pid, 'translate', {
-				global,
-				config: resolveProjectConfig(global, row)
-			})
-			expect(key2).not.toEqual(key1) // version++ đổi cache key translate (spec §7)
-			expect(afterPatch?.cacheKey).toEqual(key2) // key mới lưu sau re-run
+			expect(afterPatch?.status).toBe('done')
+			expect(translateRuns).toBe(1)
 		} finally {
 			STAGE_EXECUTORS.translate = translateOriginal
 		}

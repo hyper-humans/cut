@@ -1,7 +1,7 @@
 // Tests gate plumbing termbase (ticket 04 — spec effort §5 + pipeline-step-spec
-// §5.1): extract_terms done → gate awaiting-review + event; approve → gate
-// approved + translate ready; stage trước gate re-run → gate quay lại
-// awaiting-review, terms.json cũ giữ nguyên, translate blocked tới approve lại.
+// §5.1, adapted v2 — pipeline-run-controls 02): extract_terms done → gate
+// awaiting-review + event; approve → gate approved + translate dispatchable;
+// stage giữ gate re-run → gate null rồi awaiting-review lại khi done lần nữa.
 // app_config save & restore quanh test — DB dev dùng chung (không TRUNCATE).
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import * as path from 'node:path'
@@ -11,7 +11,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } fr
 import { db } from '../../../db'
 import { appConfig, projects, stageStates } from '../../../db/schema'
 import { clearProjectBusForTests, subscribe, type BusEvent } from '@api/pipeline/events'
-import { computeCacheKey, STAGE_IDS, stageOutputs, type StageId } from '@api/pipeline/graph'
+import { STAGE_IDS, stageOutputs, type StageId } from '@api/pipeline/graph'
 import {
 	activeRunExists,
 	evaluate,
@@ -23,8 +23,8 @@ import {
 	startPipeline,
 	waitForIdle
 } from '@api/pipeline/engine'
-import { getGlobalConfig, resolveProjectConfig } from '@api/config/global-config'
 import { STAGE_EXECUTORS } from '@api/pipeline/stages/registry'
+import { notImplementedExecutor } from '@api/__tests__/pipeline/stages/not-implemented.test-helper'
 import { chat, chatWithTheme, themeJsonContent, THEME_CONTENT } from '@api/__tests__/pipeline/theme-fixture.test-helper'
 
 // ── Mock LLM server ─────────────────────────────────────────────────────────
@@ -137,32 +137,24 @@ async function seedProvider(): Promise<void> {
 		.onConflictDoUpdate({ target: appConfig.id, set: { data, updatedAt: new Date() } })
 }
 
-// Mô phỏng stage done: đủ outputs + status/cacheKey khớp key hiện tại.
-// theme.json ghi JSON parse được — translate key fingerprintJson(theme)
-// (translate-quality 04); junk nội dung chỉ hợp cho file không ai đọc.
+// Mô phỏng stage done v2: đủ outputs trên disk + status done (integrity là chân
+// lý — không còn cache key). theme.json ghi JSON parse được — executor đọc shape.
 async function fakeDone(pid: string, stageId: StageId): Promise<void> {
 	for (const rel of stageOutputs(stageId)) {
 		await put(pid, rel, rel === 'theme.json' ? themeJsonContent() : `content-${rel}`)
 	}
-	const [row] = await db.select().from(projects).where(eq(projects.id, pid))
-	const global = await getGlobalConfig()
-	const key = await computeCacheKey(pid, stageId, {
-		global,
-		config: resolveProjectConfig(global, row)
-	})
-	expect(key).not.toBeNull()
 	await db
 		.update(stageStates)
-		.set({ status: 'done', cacheKey: key, phase: null })
+		.set({ status: 'done', phase: null })
 		.where(and(eq(stageStates.projectId, pid), eq(stageStates.stageId, stageId)))
 }
 
-type StatusMap = Record<string, { status: string; phase: string | null; cacheKey: string | null }>
+type StatusMap = Record<string, { status: string; phase: string | null }>
 
 async function readStates(pid: string): Promise<StatusMap> {
 	const rows = await db.select().from(stageStates).where(eq(stageStates.projectId, pid))
 	const map: StatusMap = {}
-	for (const r of rows) map[r.stageId] = { status: r.status, phase: r.phase, cacheKey: r.cacheKey }
+	for (const r of rows) map[r.stageId] = { status: r.status, phase: r.phase }
 	return map
 }
 
@@ -185,10 +177,12 @@ async function projectReadyForExtract(): Promise<string> {
 	return pid
 }
 
-// ── Gate dominance: gate chưa approved chặn mọi stage phía dưới (dù done) ───
+// ── Gate v2: gate chỉ chặn DISPATCH (stage done giữ done — outputs còn trên
+//    disk; re-run subtree chứa gate owner sẽ reset + xoá outputs nên không còn
+//    done để giữ — trạng thái lệch dưới đây dựng thủ công để pin rule) ─────────
 
-describe('evaluate — gate dominance (spec §5.1: translate blocked tới khi approve lại)', () => {
-	test('translate done + gate quay về awaiting-review → demote về blocked', async () => {
+describe('evaluate v2 — gate chặn dispatch, không đè done', () => {
+	test('translate done + gate quay về awaiting-review → translate GIỮ done (v2 bỏ dominance demote)', async () => {
 		const pid = await createProject()
 		await evaluate(pid)
 		for (const s of ['demux', 'separate', 'transcribe', 'extract_terms', 'translate'] as StageId[]) {
@@ -198,20 +192,25 @@ describe('evaluate — gate dominance (spec §5.1: translate blocked tới khi a
 		await evaluate(pid)
 		expect((await readStates(pid)).translate?.status).toBe('done')
 
-		// re-run extract_terms → gate quay lại awaiting (mô phỏng: set trực tiếp)
+		// re-run extract_terms thật → reset subtree xoá translation.json → translate
+		// về pending + gate re-await (con đường v2 chính tắc — dùng ở describe dưới).
+		// Ở đây chỉ pin: gate re-lock thủ công không demote done.
 		await db.update(projects).set({ termbaseGate: 'awaiting-review' }).where(eq(projects.id, pid))
 		await evaluate(pid)
-		expect((await readStates(pid)).translate?.status).toBe('blocked')
+		expect((await readStates(pid)).translate?.status).toBe('done')
 	})
 
-	test('translate done + gate null (chưa tới lượt) → blocked', async () => {
+	test('translate pending (outputs vắng) + gate chưa approved → KHÔNG dispatchable', async () => {
 		const pid = await createProject()
 		await evaluate(pid)
-		for (const s of ['demux', 'separate', 'transcribe', 'extract_terms', 'translate'] as StageId[]) {
+		for (const s of ['demux', 'separate', 'transcribe', 'extract_terms'] as StageId[]) {
 			await fakeDone(pid, s)
 		}
-		await evaluate(pid) // gate null
-		expect((await readStates(pid)).translate?.status).toBe('blocked')
+		await db.update(projects).set({ termbaseGate: 'awaiting-review' }).where(eq(projects.id, pid))
+		const result = await evaluate(pid)
+		const states = await readStates(pid)
+		expect(states.translate?.status).toBe('pending')
+		expect(result?.dispatchable).toEqual([])
 	})
 })
 
@@ -234,24 +233,23 @@ describe('termbase gate plumbing', () => {
 
 		const states = await readStates(pid)
 		expect(states.extract_terms?.status).toBe('done')
-		expect(states.extract_terms?.cacheKey).not.toBeNull() // cacheKey ghi vào stage_states khi chạy
 		expect(await gateOf(pid)).toBe('awaiting-review')
 		const gateEvent = received.find((e) => e.type === 'gate' && e.payload.gateId === 'termbase')
 		expect(gateEvent).toBeDefined()
 		const candidates = JSON.parse(await readFile(path.join(dirOf(pid), 'terms-candidates.json'), 'utf8'))
 		expect(candidates.entries).toEqual([{ word: '小美', vi: 'Tiểu Mỹ' }])
-		// gate chưa approve → translate đứng blocked
-		expect(states.translate?.status).toBe('blocked')
+		// gate chưa approve → translate đứng pending (không dispatchable)
+		expect(states.translate?.status).toBe('pending')
 	})
 
-	test('approve (setGateState + evaluateAndDispatchAfter) → gate approved + translate ready; startPipeline → translate chạy done', async () => {
+	test('approve (setGateState + evaluateAndDispatchAfter) → gate approved + translate dispatchable; startPipeline → translate chạy done', async () => {
 		const pid = await projectReadyForExtract()
 		reply = chatWithTheme('[{"word":"小美","vi":"Tiểu Mỹ"}]')
 		// chạy extract_terms thật trước → done + gate awaiting-review
 		expect((await runStage(pid, 'extract_terms')).ok).toBe(true)
 		await waitForIdle(pid)
 		expect(await gateOf(pid)).toBe('awaiting-review')
-		expect((await readStates(pid)).translate?.status).toBe('blocked')
+		expect((await readStates(pid)).translate?.status).toBe('pending')
 
 		// chưa có input.mp4 → demux không cản; fake translate executor ghi output
 		const translateOriginal = STAGE_EXECUTORS.translate
@@ -266,27 +264,14 @@ describe('termbase gate plumbing', () => {
 			await setGateState(pid, 'termbase', 'approved')
 			expect(await gateOf(pid)).toBe('approved')
 			await evaluateAndDispatchAfter(pid) // run KHÔNG active → chỉ evaluate
-			expect((await readStates(pid)).translate?.status).toBe('ready')
+			expect((await readStates(pid)).translate?.status).toBe('pending') // đủ điều kiện, chờ run
 
-			// startPipeline → dispatch translate → done (extract_terms done + key khớp → không chạy lại)
+			// startPipeline → dispatch translate → done
 			await startPipeline(pid)
 			await waitForIdle(pid)
 			const states = await readStates(pid)
 			expect(translateRuns).toBe(1)
 			expect(states.translate?.status).toBe('done')
-			const keyAfterDone = states.translate?.cacheKey ?? null
-			expect(keyAfterDone).not.toBeNull()
-
-			// version++ đổi cache key translate (spec §7) — ghi terms.json version 2
-			await put(pid, 'terms.json', JSON.stringify({ version: 2, entries: [{ word: '小美', vi: 'Tiểu Mỹ (sửa)' }] }))
-			const [row] = await db.select().from(projects).where(eq(projects.id, pid))
-			const global = await getGlobalConfig()
-			const newKey = await computeCacheKey(pid, 'translate', {
-				global,
-				config: resolveProjectConfig(global, row)
-			})
-			expect(newKey).not.toBeNull()
-			expect(newKey).not.toEqual(keyAfterDone) // key đổi → translate re-run theo cache key
 		} finally {
 			STAGE_EXECUTORS.translate = translateOriginal
 		}
@@ -314,35 +299,28 @@ describe('termbase gate plumbing', () => {
 		expect(error.stage).toBe('extract_terms')
 		expect(error.phase).toBe('extract')
 		expect(error.message).toContain('chunk-001')
-		// HALT: downstream không bao giờ ready; gate chưa tới lượt (executor fail
+		// HALT: downstream không bao giờ dispatch; gate chưa tới lượt (executor fail
 		// → không set awaiting-review); log per attempt đã publish qua bus
-		expect(states.translate?.status).toBe('blocked')
+		expect(states.translate?.status).toBe('pending')
 		expect(await gateOf(pid)).toBeNull()
 		expect(activeRunExists(pid)).toBe(false)
 	})
 
 	// translate-quality 03 — STAGE_OUTPUTS extract_terms += theme.json: done ⟺ đủ
 	// 2 artifact (spec §4.4 revise). Project cũ chỉ có terms-candidates.json tự
-	// rơi khỏi done (key KHÔNG đổi — Theme là output của stage) → re-run sinh đủ.
-	test('project cũ thiếu theme.json → rơi khỏi done (ready); re-run sinh đủ 2 artifact → done', async () => {
+	// rơi khỏi done (integrity v2) → re-run sinh đủ.
+	test('project cũ thiếu theme.json → rơi khỏi done (pending); re-run sinh đủ 2 artifact → done', async () => {
 		const pid = await projectReadyForExtract()
-		// mô phỏng project cũ: done + key khớp NHƯNG trên disk chỉ có
-		// terms-candidates.json (chưa có theme.json)
+		// mô phỏng project cũ: status done NHƯNG trên disk chỉ có
+		// terms-candidates.json (chưa có theme.json) — integrity sẽ vén
 		await put(pid, 'terms-candidates.json', 'candidates')
-		const [row] = await db.select().from(projects).where(eq(projects.id, pid))
-		const global = await getGlobalConfig()
-		const key = await computeCacheKey(pid, 'extract_terms', {
-			global,
-			config: resolveProjectConfig(global, row)
-		})
-		expect(key).not.toBeNull() // cache key extract_terms KHÔNG đổi (Theme là output)
 		await db
 			.update(stageStates)
-			.set({ status: 'done', cacheKey: key, phase: null })
+			.set({ status: 'done', phase: null })
 			.where(and(eq(stageStates.projectId, pid), eq(stageStates.stageId, 'extract_terms')))
 
 		await evaluate(pid)
-		expect((await readStates(pid)).extract_terms?.status).toBe('ready') // không còn done
+		expect((await readStates(pid)).extract_terms?.status).toBe('pending') // không còn done
 
 		// re-run khi tới lượt: executor thật + mock LLM → đủ 2 artifact → done
 		reply = chatWithTheme('[{"word":"小美","vi":"Tiểu Mỹ"}]')
@@ -355,7 +333,8 @@ describe('termbase gate plumbing', () => {
 		expect(await gateOf(pid)).toBe('awaiting-review') // gate plumbing không đổi
 	})
 
-	test('re-run extract_terms sau approved → gate quay lại awaiting-review; terms.json cũ giữ nguyên; translate blocked', async () => {		const pid = await projectReadyForExtract()
+	test('re-run extract_terms sau approved → gate null rồi awaiting-review lại; terms.json cũ giữ nguyên (input artifact); translate pending', async () => {
+		const pid = await projectReadyForExtract()
 		reply = chatWithTheme('[{"word":"小美","vi":"Tiểu Mỹ"}]')
 		// lần chạy đầu: extract_terms done → gate awaiting-review
 		expect((await runStage(pid, 'extract_terms')).ok).toBe(true)
@@ -363,39 +342,41 @@ describe('termbase gate plumbing', () => {
 		expect(await gateOf(pid)).toBe('awaiting-review')
 
 		const translateOriginal = STAGE_EXECUTORS.translate
+		const buildSubtitlesOriginal = STAGE_EXECUTORS.build_subtitles
 		STAGE_EXECUTORS.translate = {
 			run: async (ctx) => {
 				for (const rel of stageOutputs('translate')) await put(ctx.projectId, rel)
 			}
 		}
+		// build_subtitles stub — resume sau approve dispatch nó theo cascade
+		STAGE_EXECUTORS.build_subtitles = notImplementedExecutor('build_subtitles')
 		try {
 			// approve lần 1 → terms.json version 1 (mô phỏng artifact của route approve)
 			await setGateState(pid, 'termbase', 'approved')
 			await put(pid, 'terms.json', JSON.stringify({ version: 1, entries: [{ word: '小美', vi: 'Tiểu Mỹ' }] }))
-			await evaluate(pid)
-			expect((await readStates(pid)).translate?.status).toBe('ready')
+			await evaluateAndDispatchAfter(pid, { resume: true })
+			await waitForIdle(pid)
+			expect((await readStates(pid)).translate?.status).toBe('done') // resume đã chạy
 
-			// re-run extract_terms với transcript mới (đúng scenario spec §5.1 —
-			// transcript unchanged + key khớp thì re-run là no-op hợp lệ)
-			await put(pid, 'transcript.json', JSON.stringify({
-				language: 'zh',
-				duration: 6,
-				segments: [{ id: 'seg-001', start: 0, end: 3, text: '江湖风波又起', speakerId: null, words: [] }]
-			}))
+			// re-run extract_terms — v2 reset subtree: translation.json xoá, translate
+			// pending; gate null lúc reset rồi awaiting-review lại khi done lần nữa
 			reply = chatWithTheme('[{"word":"江湖","vi":"giang hồ"}]')
 			const result = await runStage(pid, 'extract_terms')
 			expect(result.ok).toBe(true)
 			await waitForIdle(pid)
 		} finally {
 			STAGE_EXECUTORS.translate = translateOriginal
+			STAGE_EXECUTORS.build_subtitles = buildSubtitlesOriginal
 		}
 
 		expect(await gateOf(pid)).toBe('awaiting-review')
 		const candidates = JSON.parse(await readFile(path.join(dirOf(pid), 'terms-candidates.json'), 'utf8'))
 		expect(candidates.entries).toEqual([{ word: '江湖', vi: 'giang hồ' }]) // candidates mới
 		const terms = JSON.parse(await readFile(path.join(dirOf(pid), 'terms.json'), 'utf8'))
-		expect(terms).toEqual({ version: 1, entries: [{ word: '小美', vi: 'Tiểu Mỹ' }] }) // terms.json cũ giữ nguyên
-		expect((await readStates(pid)).translate?.status).toBe('blocked') // tới khi approve lại
+		expect(terms).toEqual({ version: 1, entries: [{ word: '小美', vi: 'Tiểu Mỹ' }] }) // terms.json cũ giữ nguyên (không phải output)
+		const states = await readStates(pid)
+		expect(states.translate?.status).toBe('pending') // outputs bị reset xoá — tới khi approve lại
+		expect(await Bun.file(path.join(dirOf(pid), 'translation.json')).exists()).toBe(false) // reset EAGER xoá
 	})
 
 	test('approve khi idle + resume → mở run ngầm, translate dispatch NGAY (§5.2 Approve = resume)', async () => {
@@ -405,9 +386,10 @@ describe('termbase gate plumbing', () => {
 		expect((await runStage(pid, 'extract_terms')).ok).toBe(true)
 		await waitForIdle(pid)
 		expect(await gateOf(pid)).toBe('awaiting-review')
-		expect((await readStates(pid)).translate?.status).toBe('blocked')
+		expect((await readStates(pid)).translate?.status).toBe('pending')
 
 		const translateOriginal = STAGE_EXECUTORS.translate
+		const buildSubtitlesOriginal = STAGE_EXECUTORS.build_subtitles
 		let translateRuns = 0
 		STAGE_EXECUTORS.translate = {
 			run: async (ctx) => {
@@ -415,6 +397,8 @@ describe('termbase gate plumbing', () => {
 				for (const rel of stageOutputs('translate')) await put(ctx.projectId, rel)
 			}
 		}
+		// build_subtitles stub — resume dispatch nó theo cascade sau translate done
+		STAGE_EXECUTORS.build_subtitles = notImplementedExecutor('build_subtitles')
 		try {
 			await setGateState(pid, 'termbase', 'approved')
 			await evaluateAndDispatchAfter(pid, { resume: true })
@@ -427,19 +411,20 @@ describe('termbase gate plumbing', () => {
 			expect(activeRunExists(pid)).toBe(false) // hết việc → run kết thúc sạch
 		} finally {
 			STAGE_EXECUTORS.translate = translateOriginal
+			STAGE_EXECUTORS.build_subtitles = buildSubtitlesOriginal
 		}
 	})
 
-	test('config đổi khi idle → chỉ evaluate, KHÔNG dispatch (spec effort §4: engine evaluate)', async () => {
+	test('config đổi khi idle → chỉ evaluate, KHÔNG dispatch (v2: re-run là con đường duy nhất)', async () => {
 		const pid = await projectReadyForExtract()
 		reply = chatWithTheme('[{"word":"小美","vi":"Tiểu Mỹ"}]')
 		expect((await runStage(pid, 'extract_terms')).ok).toBe(true)
 		await waitForIdle(pid)
-		// mô phỏng đã approved → translate ready (không resume)
+		// mô phỏng đã approved → translate đủ điều kiện (không resume)
 		await setGateState(pid, 'termbase', 'approved')
 		await put(pid, 'terms.json', JSON.stringify({ version: 1, entries: [{ word: '小美', vi: 'Tiểu Mỹ' }] }))
 		await evaluate(pid)
-		expect((await readStates(pid)).translate?.status).toBe('ready')
+		expect((await readStates(pid)).translate?.status).toBe('pending')
 
 		const translateOriginal = STAGE_EXECUTORS.translate
 		let translateRuns = 0
@@ -453,9 +438,9 @@ describe('termbase gate plumbing', () => {
 			// config change path — evaluateAllProjectsForConfigChange không resume
 			const { evaluateAllProjectsForConfigChange } = await import('@api/pipeline/engine')
 			await evaluateAllProjectsForConfigChange([pid])
-			expect(translateRuns).toBe(0) // idle → ready chờ run kế, không tự chạy
+			expect(translateRuns).toBe(0) // idle → pending chờ run/re-run kế, không tự chạy
 			expect(activeRunExists(pid)).toBe(false)
-			expect((await readStates(pid)).translate?.status).toBe('ready')
+			expect((await readStates(pid)).translate?.status).toBe('pending')
 		} finally {
 			STAGE_EXECUTORS.translate = translateOriginal
 		}
@@ -464,9 +449,8 @@ describe('termbase gate plumbing', () => {
 	test('sweeper scope — evaluateAllProjectsForConfigChange chỉ đụng project được truyền vào', async () => {
 		// Regression: sweeper unscoped evaluate MỌI row trong stage_states — gồm
 		// project thật ngoài fixture. Process test trỏ PROJECTS_DIR vào temp dir
-		// rỗng → mọi key null → status project thật bị đè done→blocked (từng phá
-		// project dev thật khi chạy `bun test`). Victim 'done' ngoài scope phải
-		// nguyên vẹn status lẫn cacheKey.
+		// rỗng → integrity sai → status project thật bị đè (từng phá project dev
+		// thật khi chạy `bun test`). Victim 'done' ngoài scope phải nguyên vẹn.
 		const [victim] = await db
 			.insert(projects)
 			.values({ name: `sweeper-victim-${crypto.randomUUID().slice(0, 8)}`, status: 'ready' })
@@ -474,7 +458,7 @@ describe('termbase gate plumbing', () => {
 		for (const stage of STAGE_IDS) {
 			await db
 				.insert(stageStates)
-				.values({ projectId: victim.id, stageId: stage, status: 'done', cacheKey: 'victim-key' })
+				.values({ projectId: victim.id, stageId: stage, status: 'done' })
 		}
 		try {
 			const pid = await projectReadyForExtract()
@@ -483,7 +467,6 @@ describe('termbase gate plumbing', () => {
 			expect(victimStates.length).toBe(STAGE_IDS.length)
 			for (const s of victimStates) {
 				expect(s.status).toBe('done')
-				expect(s.cacheKey).toBe('victim-key')
 			}
 		} finally {
 			await db.delete(stageStates).where(eq(stageStates.projectId, victim.id))
@@ -494,9 +477,9 @@ describe('termbase gate plumbing', () => {
 	test('sweeper scope — unscoped (path PUT /api/config) bỏ qua project không có dir dưới PROJECTS_DIR', async () => {
 		// Regression 2: route PUT /api/config gọi sweeper KHÔNG truyền ids — trong
 		// process test (PROJECTS_DIR = temp dir của file khác do bun test chạy cùng
-		// process) đánh trúng project thật ngoài fixture: mọi key null → done bị đè
-		// blocked. Rule: sweeper chỉ chạm project mà project dir của nó tồn tại
-		// dưới PROJECTS_DIR hiện tại — victim không có dir → bỏ qua nguyên vẹn.
+		// process) đánh trúng project thật ngoài fixture: integrity sai → done bị
+		// đè. Rule: sweeper chỉ chạm project mà project dir của nó tồn tại dưới
+		// PROJECTS_DIR hiện tại — victim không có dir → bỏ qua nguyên vẹn.
 		const [victim] = await db
 			.insert(projects)
 			.values({ name: `sweeper-victim-${crypto.randomUUID().slice(0, 8)}`, status: 'ready' })
@@ -504,7 +487,7 @@ describe('termbase gate plumbing', () => {
 		for (const stage of STAGE_IDS) {
 			await db
 				.insert(stageStates)
-				.values({ projectId: victim.id, stageId: stage, status: 'done', cacheKey: 'victim-key' })
+				.values({ projectId: victim.id, stageId: stage, status: 'done' })
 		}
 		try {
 			await evaluateAllProjectsForConfigChange() // unscoped — đúng path của route
@@ -512,7 +495,6 @@ describe('termbase gate plumbing', () => {
 			expect(victimStates.length).toBe(STAGE_IDS.length)
 			for (const s of victimStates) {
 				expect(s.status).toBe('done')
-				expect(s.cacheKey).toBe('victim-key')
 			}
 		} finally {
 			await db.delete(stageStates).where(eq(stageStates.projectId, victim.id))

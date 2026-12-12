@@ -28,8 +28,15 @@ export type BusEvent =
 			payload: { stageId: string; status?: StageStatus; phase?: string | null; progress?: number; error?: boolean }
 	  }
 	| { id: number; type: 'log'; payload: { stageId: string; line: string } }
-	| { id: number; type: 'gate'; payload: { gateId: GateId; state: GateState } }
+	// state null: gate reset về "chưa tới lượt" (re-run v2 đè subtree chứa stage
+	// giữ gate — review cũ áp cho artifacts đã xoá, vô nghĩa)
+	| { id: number; type: 'gate'; payload: { gateId: GateId; state: GateState | null } }
 	| { id: number; type: 'pipeline'; payload: { active: boolean; startedAt?: string } }
+	// Re-run v2 (pipeline-run-controls 02): reset EAGER subtree — publish ĐÚNG 1
+	// event/reset mỗi lượt re-run, stageIds = subtree bị reset (kể cả stage re-run).
+	// Client xoá logs + progress của các stage này; idempotent + replay-safe
+	// (ring buffer replay lại đúng event, handler phải không gây side-effect kép).
+	| { id: number; type: 'reset'; payload: { stageIds: string[] } }
 
 export type BusListener = (event: BusEvent) => void
 

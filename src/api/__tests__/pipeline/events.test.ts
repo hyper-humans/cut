@@ -75,7 +75,7 @@ describe('publish + subscribe', () => {
 		unsubscribe()
 	})
 
-	test('payload event đủ 5 type: snapshot, stage, log, gate, pipeline', () => {
+	test('payload event đủ 6 type: snapshot, stage, log, gate, pipeline, reset', () => {
 		const pid = nextProject()
 		const { events, unsubscribe } = drain(pid)
 		publish(pid, 'snapshot', { projectId: pid, active: false, gates: { termbase: null, subs: null }, stages: [] })
@@ -83,7 +83,36 @@ describe('publish + subscribe', () => {
 		publish(pid, 'log', { stageId: 'separate', line: 'out' })
 		publish(pid, 'gate', { gateId: 'subs', state: 'approved' })
 		publish(pid, 'pipeline', { active: true })
-		expect(events.map((e) => e.type)).toEqual(['snapshot', 'stage', 'log', 'gate', 'pipeline'])
+		publish(pid, 'reset', { stageIds: ['translate', 'build_subtitles'] })
+		expect(events.map((e) => e.type)).toEqual(['snapshot', 'stage', 'log', 'gate', 'pipeline', 'reset'])
+		unsubscribe()
+	})
+
+	// Re-run v2 (pipeline-run-controls 02): event `reset` phải replay-safe — nằm
+	// trong ring buffer như mọi event, client reconnect với Last-Event-ID nhận
+	// lại ĐÚNG payload (handler idempotent phía client, phía bus chỉ cần replay
+	// nguyên văn).
+	test('event reset replay từ buffer (Last-Event-ID) — payload nguyên văn', () => {
+		const pid = nextProject()
+		publish(pid, 'pipeline', { active: true }) // id 1
+		const resetEvent = publish(pid, 'reset', { stageIds: ['demux', 'separate', 'transcribe'] }) // id 2
+		expect(resetEvent.type).toBe('reset')
+		expect(resetEvent.payload).toEqual({ stageIds: ['demux', 'separate', 'transcribe'] })
+
+		// client đã thấy id 1 trước khi reconnect → replay id 2 nguyên văn
+		const { events, unsubscribe } = drain(pid, 1)
+		const reset = events.find((e) => e.type === 'reset')
+		expect(reset).toBeDefined()
+		expect(reset?.payload).toEqual({ stageIds: ['demux', 'separate', 'transcribe'] })
+		unsubscribe()
+	})
+
+	test('gate event mang state null (reset gate về chưa tới lượt — v2)', () => {
+		const pid = nextProject()
+		const { events, unsubscribe } = drain(pid)
+		publish(pid, 'gate', { gateId: 'termbase', state: null })
+		const gate = events.find((e) => e.type === 'gate')
+		expect(gate?.payload).toEqual({ gateId: 'termbase', state: null })
 		unsubscribe()
 	})
 })
@@ -93,7 +122,7 @@ describe('isolated bus state', () => {
 		const pid = nextProject()
 		publish(pid, 'stage', { stageId: 'demux', status: 'done' })
 		clearProjectBusForTests()
-		const e = publish(pid, 'stage', { stageId: 'demux', status: 'ready' })
+		const e = publish(pid, 'stage', { stageId: 'demux', status: 'pending' })
 		expect(e.id).toBe(1)
 	})
 })

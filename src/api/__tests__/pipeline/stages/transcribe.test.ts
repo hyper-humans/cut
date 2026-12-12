@@ -13,11 +13,10 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 
 import { db } from '../../../../db'
 import { appConfig, projects, stageStates } from '../../../../db/schema'
-import { DEFAULT_GLOBAL_CONFIG, getGlobalConfig, resolveProjectConfig, type GlobalConfig, type ResolvedProjectConfig } from '@api/config/global-config'
+import { DEFAULT_GLOBAL_CONFIG, type GlobalConfig, type ResolvedProjectConfig } from '@api/config/global-config'
 import type { StageContext } from '@api/pipeline/engine'
 import { activeRunExists, evaluate, resetEngineForTests, runStage, waitForIdle } from '@api/pipeline/engine'
 import { clearProjectBusForTests } from '@api/pipeline/events'
-import { computeCacheKey } from '@api/pipeline/graph'
 import type { Transcript } from '@api/pipeline/types'
 import { clearTranscribeTestHooks, runTranscribe, setTranscribeTestHooks, transcribeStage, type TranscribeDeps } from '@api/pipeline/stages/transcribe'
 
@@ -542,8 +541,8 @@ describe('transcribe qua engine — done + HALT', () => {
 		clearProjectBusForTests()
 	})
 
-	// Project sẵn sàng chạy transcribe: upstream separate fulfilled (done +
-	// cacheKey khớp) + original/vocal/background.wav thật trên disk + hooks mock
+	// Project sẵn sàng chạy transcribe: upstream separate done (integrity v2) +
+	// original/vocal/background.wav thật trên disk + hooks mock
 	async function projectReadyForTranscribe(opts: { apiKey: string } = { apiKey: 'sk-test' }): Promise<string> {
 		const [row] = await db
 			.insert(projects)
@@ -561,18 +560,11 @@ describe('transcribe qua engine — done + HALT', () => {
 			.values({ id: 1, data, updatedAt: new Date() })
 			.onConflictDoUpdate({ target: appConfig.id, set: { data, updatedAt: new Date() } })
 
-		// upstream separate done: đủ outputs + status/cacheKey khớp key hiện tại
+		// upstream separate done: đủ outputs trên disk + status done (integrity v2)
 		await evaluate(pid)
-		const [project] = await db.select().from(projects).where(eq(projects.id, pid))
-		const global = await getGlobalConfig()
-		const key = await computeCacheKey(pid, 'separate', {
-			global,
-			config: resolveProjectConfig(global, project)
-		})
-		expect(key).not.toBeNull()
 		await db
 			.update(stageStates)
-			.set({ status: 'done', cacheKey: key, phase: null })
+			.set({ status: 'done', phase: null })
 			.where(and(eq(stageStates.projectId, pid), eq(stageStates.stageId, 'separate')))
 		return pid
 	}
@@ -596,7 +588,7 @@ describe('transcribe qua engine — done + HALT', () => {
 		})
 	}
 
-	test('happy path: transcribe done + transcript.json đúng shape + cacheKey ghi stage_states', async () => {
+	test('happy path: transcribe done + transcript.json đúng shape', async () => {
 		const pid = await projectReadyForTranscribe()
 		pollQueue = [{ status: 200, body: { output: { task_id: 't', task_status: 'SUCCEEDED', transcription_url: `${base}/result.json` } } }]
 		resultReply = providerResult
@@ -607,11 +599,6 @@ describe('transcribe qua engine — done + HALT', () => {
 
 		const states = await readStates(pid)
 		expect(states.transcribe?.status).toBe('done')
-		const [row] = await db
-			.select({ cacheKey: stageStates.cacheKey })
-			.from(stageStates)
-			.where(and(eq(stageStates.projectId, pid), eq(stageStates.stageId, 'transcribe')))
-		expect(row?.cacheKey).not.toBeNull()
 		const artifact = JSON.parse(await readFile(path.join(tempDir, pid, 'transcript.json'), 'utf8')) as Transcript
 		expect(artifact.language).toBe('zh')
 		expect(artifact.segments[0]?.id).toBe('seg-001')
@@ -638,8 +625,8 @@ describe('transcribe qua engine — done + HALT', () => {
 		expect(error.stage).toBe('transcribe')
 		expect(error.phase).toBe('submit')
 		expect(error.message).toContain('InvalidApiKey')
-		// HALT dataflow: downstream không bao giờ ready
-		expect(states.extract_terms?.status).toBe('blocked')
+		// HALT dataflow: downstream giữ pending (không dispatchable)
+		expect(states.extract_terms?.status).toBe('pending')
 		expect(activeRunExists(pid)).toBe(false)
 	})
 

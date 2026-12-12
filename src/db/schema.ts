@@ -1,7 +1,6 @@
 import { sql } from 'drizzle-orm'
 import {
 	bigint,
-	boolean,
 	check,
 	index,
 	integer,
@@ -19,10 +18,12 @@ export type ProjectStatus = 'uploading' | 'ready'
 
 // ── Module pipeline-backend (spec effort: §3 DB schema) ─────────────────────
 
-// Trạng thái 1 stage (pipeline-step-spec §2.1) — engine evaluate tính lại toàn đồ thị.
-// `stopped`: attempt bị dừng chủ ý (Stop API / restart sweep — pipeline-run-controls
-// 01) — KHÔNG error file, re-run cả stage là con đường duy nhất chạy lại.
-export type StageStatus = 'blocked' | 'ready' | 'running' | 'done' | 'failed' | 'stopped' | 'skipped'
+// Trạng thái 1 stage (state machine v2 — pipeline-run-controls 02) — engine
+// evaluate tính lại toàn đồ thị mỗi lượt. `pending` thay cho cả `blocked` lẫn
+// `ready` cũ; `skipped` derived theo outputs config; `stopped`: attempt bị dừng
+// chủ ý (Stop API / restart sweep — pipeline-run-controls 01) — KHÔNG error
+// file, re-run cả stage là con đường duy nhất chạy lại.
+export type StageStatus = 'pending' | 'running' | 'done' | 'failed' | 'stopped' | 'skipped'
 
 // Review gate state (pipeline-step-spec §2.2) — null trên projects = gate chưa
 // tới lượt trên đường đi
@@ -77,8 +78,9 @@ export const appConfig = pgTable(
 
 // Trạng thái điều khiển của 11 stage per project — KHÔNG bảng runs/history
 // (trạng thái thuộc thời điểm hiện tại, spec effort §3). pid = process spawn
-// đang chạy (cho startup sweep kill); cacheKey = key của lần chạy sinh artifact
-// hiện tại (done ⟺ đủ artifacts + key khớp — spec effort §5).
+// đang chạy (cho startup sweep kill). Model v2 (pipeline-run-controls 02) bỏ
+// cơ chế cache: `done` ⟺ lần chạy gần nhất thành công + outputs còn trên disk
+// (integrity check mỗi lượt evaluate — không còn cacheKey/held_failed).
 export const stageStates = pgTable(
 	'stage_states',
 	{
@@ -89,13 +91,6 @@ export const stageStates = pgTable(
 		stageId: text('stage_id').notNull(),
 		status: text('status').$type<StageStatus>().notNull(),
 		phase: text('phase'),
-		cacheKey: text('cache_key'),
-		// HOLD (invalidation audit): stage `failed` bị demote `blocked` giữa run
-		// active — chặn mọi đường tự động đưa stage về dataflow (start pipeline,
-		// gate approve, config change, sweeper đều không gỡ). Chỉ gỡ bởi re-run
-		// tường minh (stage-run API) + finalize success (safety net). Persistent
-		// qua restart vì nằm DB.
-		heldFailed: boolean('held_failed').notNull().default(false),
 		pid: integer('pid'),
 		updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow()
 	},

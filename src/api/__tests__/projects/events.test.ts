@@ -144,7 +144,7 @@ describe('GET /api/projects/:id/events', () => {
 
 	test('format dòng id:/event:/data: chuẩn SSE', async () => {
 		const pid = await createProject()
-		publish(pid, 'stage', { stageId: 'demux', status: 'ready' })
+		publish(pid, 'stage', { stageId: 'demux', status: 'pending' })
 		const res = await connect(pid)
 		const reader = sseReader(res)
 		const text = await reader.rawChunk()
@@ -158,7 +158,7 @@ describe('GET /api/projects/:id/events', () => {
 
 	test('Last-Event-ID → replay từ buffer (id > lastEventId) + nhận live tiếp theo', async () => {
 		const pid = await createProject()
-		publish(pid, 'stage', { stageId: 'demux', status: 'ready' }) // id 1
+		publish(pid, 'stage', { stageId: 'demux', status: 'pending' }) // id 1
 		publish(pid, 'log', { stageId: 'demux', line: 'line-1' }) // id 2
 		publish(pid, 'gate', { gateId: 'termbase', state: 'awaiting-review' }) // id 3
 
@@ -179,7 +179,7 @@ describe('GET /api/projects/:id/events', () => {
 
 	test('Last-Event-ID lớn hơn counter (server restart) → snapshot mới thay vì replay', async () => {
 		const pid = await createProject()
-		publish(pid, 'stage', { stageId: 'demux', status: 'ready' }) // counter = 1
+		publish(pid, 'stage', { stageId: 'demux', status: 'pending' }) // counter = 1
 		expect(currentCounter(pid)).toBe(1)
 		const res = await connect(pid, '999')
 		const reader = sseReader(res)

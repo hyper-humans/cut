@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import * as path from 'node:path'
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 
@@ -10,10 +10,11 @@ import {
 	dubVocalFittedPath,
 	errorsDirPath,
 	findInputArtifact,
-	fingerprintFile,
 	readStageError,
 	readSubtitles,
 	readTheme,
+	removeArtifactRel,
+	removeDirRel,
 	removeStageError,
 	stageErrorExists,
 	stageErrorPath,
@@ -98,49 +99,25 @@ describe('theme.json — Theme artifact extract_terms (translate-quality 03)', (
 	})
 })
 
-describe('fingerprintFile — semantics: input đổi → key đổi; touch → key giữ nguyên', () => {
-	test('file không tồn tại → null', async () => {
-		expect(await fingerprintFile(path.join(tempDir, 'nope.wav'))).toBeNull()
+describe('removeArtifactRel / removeDirRel — xoá artifact + thư mục (re-run reset v2)', () => {
+	test('removeArtifactRel: xoá file; file vắng → idempotent không throw', async () => {
+		const dir = path.join(tempDir, pid)
+		await mkdir(dir, { recursive: true })
+		await writeFile(path.join(dir, 'sub.mp4'), 'video')
+		await removeArtifactRel(pid, 'sub.mp4')
+		expect(await Bun.file(path.join(dir, 'sub.mp4')).exists()).toBe(false)
+		await removeArtifactRel(pid, 'sub.mp4') // lần nữa — vẫn ok
 	})
 
-	test('file nhỏ (≤ 16 MB) → content sha256: nội dung đổi → đổi; chỉ touch → giữ nguyên', async () => {
-		const file = path.join(tempDir, 'small.bin')
-		await writeFile(file, 'nội dung gốc')
-		const first = await fingerprintFile(file)
-		expect(first?.startsWith('c:')).toBe(true)
-
-		// touch (đổi mtime, giữ nội dung) → fingerprint không đổi
-		const later = new Date(Date.now() + 5000)
-		await utimes(file, later, later)
-		expect(await fingerprintFile(file)).toBe(first)
-
-		// nội dung đổi → fingerprint đổi
-		await writeFile(file, 'nội dung khác')
-		expect(await fingerprintFile(file)).not.toBe(first)
-	})
-
-	test('file lớn (> 16 MB) → mtime+size: touch → fingerprint đổi (mtime ns đổi)', async () => {
-		const file = path.join(tempDir, 'big.bin')
-		const chunk = Buffer.alloc(17 * 1024 * 1024, 7) // 17 MB > ngưỡng 16 MB
-		await writeFile(file, chunk)
-		const first = await fingerprintFile(file)
-		expect(first?.startsWith('m:')).toBe(true)
-		// fingerprint chứa size (bytes 17MB)
-		expect(first).toContain(String(17 * 1024 * 1024))
-
-		// touch (đổi mtime, cùng size) → fingerprint đổi — đặc tính mtime+size theo spec
-		const later = new Date(Date.now() + 5000)
-		await utimes(file, later, later)
-		expect(await fingerprintFile(file)).not.toBe(first)
-		await rm(file, { force: true })
-	})
-
-	test('nội dung khác nhau (cùng size) → fingerprint khác nhau', async () => {
-		const a = path.join(tempDir, 'a.bin')
-		const b = path.join(tempDir, 'b.bin')
-		await writeFile(a, 'AAAA')
-		await writeFile(b, 'AAAB')
-		expect(await fingerprintFile(a)).not.toBe(await fingerprintFile(b))
+	test('removeDirRel: xoá cả thư mục con (dub/tts units — re-run reset dub_tts)', async () => {
+		const ttsDir = path.join(tempDir, pid, 'dub', 'tts')
+		await mkdir(ttsDir, { recursive: true })
+		await writeFile(path.join(ttsDir, 'manifest.json'), '{}')
+		await writeFile(path.join(ttsDir, 'unit-001.wav'), 'wav-bytes')
+		await removeDirRel(pid, 'dub/tts')
+		expect(await Bun.file(path.join(ttsDir, 'manifest.json')).exists()).toBe(false)
+		expect(await Bun.file(path.join(ttsDir, 'unit-001.wav')).exists()).toBe(false)
+		await removeDirRel(pid, 'dub/tts') // dir vắng — idempotent
 	})
 })
 

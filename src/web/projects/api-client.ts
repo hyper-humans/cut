@@ -48,7 +48,8 @@ export async function uploadThumbnail(id: string, bytes: ArrayBuffer): Promise<b
 // treaty như trên; 404 "chưa tới lượt/chưa chạy" trả null cho UI tự render
 // empty state thay vì throw. ─────────────────────────────────────────────────
 
-// GET /api/projects/:id/pipeline — snapshot + cacheKey + updatedAt per stage.
+// GET /api/projects/:id/pipeline — snapshot + updatedAt per stage (v2: không
+// còn cacheKey — pipeline-run-controls 02).
 export async function getPipeline(id: string) {
 	const { data, error } = await client.api.projects({ id }).pipeline.get()
 	if (error || !data) throw new Error('Không tải được pipeline — thử lại sau')

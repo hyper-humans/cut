@@ -1,8 +1,8 @@
 // State orchestrator của detail page (ticket pipeline-ui 04): snapshot REST
-// (GET /pipeline — gốc, có cacheKey/updatedAt) + SSE apply tăng dần (stage/
-// gate/pipeline/log) + metadata + selection node. Snapshot event từ SSE thay
-// TOÀN BỘ status (guard regress) nhưng GIỮ cacheKey/updatedAt đã load từ REST
-// — SSE payload không mang 2 field đó.
+// (GET /pipeline — gốc, có updatedAt) + SSE apply tăng dần (stage/gate/pipeline/
+// log) + metadata + selection node. Snapshot event từ SSE thay TOÀN BỘ status
+// (guard regress) nhưng GIỮ updatedAt đã load từ REST — SSE payload không mang
+// field đó. Xoá logs/progress khi re-run reset sống ở event `reset` (ticket 03).
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import {
@@ -48,21 +48,6 @@ export function useProjectDetail(projectId: string) {
 
 	const reload = useCallback(() => setReloadTick((tick) => tick + 1), [])
 
-	// Xoá runtime state của ĐÚNG 1 stage (logs + progress) — demote failed →
-	// blocked giữa run: info attempt cũ không đeo sang lần chạy kế
-	const clearStageRuntime = (stageId: string) => {
-		setLogs((current) => {
-			if (!(stageId in current)) return current
-			const { [stageId]: _dropped, ...rest } = current
-			return rest
-		})
-		setProgress((current) => {
-			if (!(stageId in current)) return current
-			const { [stageId]: _dropped, ...rest } = current
-			return rest
-		})
-	}
-
 	// REST load lần đầu / khi reload() — cùng lúc đó SSE vẫn nối (EventSource
 	// riêng per projectId, không phụ thuộc tick này). ĐỔI project → xoá sạch
 	// state (click của project trước không níu project mới); reload() CÙNG
@@ -100,7 +85,8 @@ export function useProjectDetail(projectId: string) {
 		}
 	}, [projectId, reloadTick])
 
-	// SSE: snapshot thay toàn bộ (giữ cacheKey/updatedAt từ REST); còn lại patch
+	// SSE: snapshot thay toàn bộ state status (guard regress — SSE payload v2
+	// đủ thông tin trạng thái, không còn cacheKey để giữ); còn lại patch tăng dần
 	usePipelineEvents(projectId, {
 		onStatus: setSseStatus,
 		onSnapshot: (incoming) => {
@@ -121,7 +107,6 @@ export function useProjectDetail(projectId: string) {
 							status: st.status as PipelineStage['status'],
 							phase: st.phase,
 							error: st.error,
-							cacheKey: prior?.cacheKey ?? null,
 							updatedAt: prior?.updatedAt ?? null
 						} as PipelineStage
 					})
@@ -132,15 +117,6 @@ export function useProjectDetail(projectId: string) {
 			switch (event.type) {
 				case 'stage': {
 					const { stageId, status, phase, error } = event.payload
-					// failed → blocked (demote giữa run — invalidation audit 03): xoá
-					// sạch logs + progress của ĐÚNG stage đó ngay, attempt cũ không đeo
-					// sang lần chạy kế (stage khác không đụng). Status prior đọc từ
-					// snapshot render cuối — handler qua handlersRef luôn mới, và
-					// failed → demote blocked của cùng stage cách nhau cả một action
-					// user nên kịp render giữa hai event.
-					if (status === 'blocked' && snapshot?.stages.find((s) => s.stageId === stageId)?.status === 'failed') {
-						clearStageRuntime(stageId)
-					}
 					if (event.payload.progress !== undefined) {
 						setProgress((current) => ({ ...current, [stageId]: event.payload.progress! }))
 					}

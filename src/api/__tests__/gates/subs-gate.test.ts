@@ -16,9 +16,9 @@ import { db } from '../../../db/index'
 import { appConfig, projects, stageStates } from '../../../db/schema'
 import { api } from '@api/index'
 import { clearProjectBusForTests, subscribe, type BusEvent } from '@api/pipeline/events'
-import { computeCacheKey, stageOutputs, type StageId } from '@api/pipeline/graph'
-import { getGlobalConfig, resolveProjectConfig, subtitleConstraintsFor } from '@api/config/global-config'
+import { stageOutputs, type StageId } from '@api/pipeline/graph'
 import { evaluate, resetEngineForTests, waitForIdle, runStage } from '@api/pipeline/engine'
+import { STAGE_EXECUTORS } from '@api/pipeline/stages/registry'
 import { serializeViSrt } from '@api/pipeline/pure/serialize-srt'
 import { themeJsonContent } from '@api/__tests__/pipeline/theme-fixture.test-helper'
 
@@ -100,23 +100,17 @@ async function put(pid: string, relPath: string, content: string): Promise<void>
 	await writeFile(abs, content)
 }
 
+// Mô phỏng stage done v2: đủ outputs trên disk + status done (integrity là
+// chân lý — không còn cache key/fingerprint)
 async function fakeDone(pid: string, stageId: StageId): Promise<void> {
 	for (const rel of stageOutputs(stageId)) {
-		// theme.json ghi JSON hợp lệ — cache key translate (translate-quality 04)
-		// + build_subtitles (translate-quality 05) fingerprintJson(theme.json)
+		// theme.json ghi JSON hợp lệ — executor translate/build_subtitles đọc shape
 		if (rel === 'theme.json') await put(pid, rel, themeJsonContent())
 		else await put(pid, rel, `content-${rel}`)
 	}
-	const [row] = await db.select().from(projects).where(eq(projects.id, pid))
-	const global = await getGlobalConfig()
-	const key = await computeCacheKey(pid, stageId, {
-		global,
-		config: resolveProjectConfig(global, row)
-	})
-	expect(key).not.toBeNull()
 	await db
 		.update(stageStates)
-		.set({ status: 'done', cacheKey: key, phase: null })
+		.set({ status: 'done', phase: null })
 		.where(and(eq(stageStates.projectId, pid), eq(stageStates.stageId, stageId)))
 }
 
@@ -190,35 +184,19 @@ async function projectWithSubs(gate: 'awaiting-review' | 'approved'): Promise<st
 	await put(pid, 'input.mp4', 'video-input')
 	await db.update(projects).set({ termbaseGate: 'approved', subsGate: gate }).where(eq(projects.id, pid))
 	await evaluate(pid) // tạo 11 rows stage_states — fakeDone update cần row tồn tại
-	// junk inputs của demux..transcribe (chỉ fp vào key — nội dung không ai đọc),
-	// key transcribe đọc vocal.wav của separate — stable qua rewrite sau này
+	// junk outputs của demux..transcribe (nội dung không ai đọc — chỉ cần đủ file)
 	for (const s of ['demux', 'separate', 'transcribe'] as StageId[]) await fakeDone(pid, s)
-	// fixture thật — metadata/transcript/translation/subtitles/vi.srt (rewrite CŨNG
-	// đổi fp transcript → extract_terms/translate phải key SAU bước này)
+	// fixture thật — metadata/transcript/translation/subtitles/vi.srt
 	await writeSubtitlesFixture(pid)
-	await fakeDone(pid, 'extract_terms') // key từ transcript hiện tại; output junk không ai đọc
-	// translate done KHÔNG ghi lại output — translation.json là fixture thật
-	{
-		const global = await getGlobalConfig()
-		const key = await computeCacheKey(pid, 'translate', {
-			global,
-			config: resolveProjectConfig(global, (await db.select().from(projects).where(eq(projects.id, pid)))[0])
-		})
-		expect(key).not.toBeNull()
-		await db
-			.update(stageStates)
-			.set({ status: 'done', cacheKey: key, phase: null })
-			.where(and(eq(stageStates.projectId, pid), eq(stageStates.stageId, 'translate')))
-	}
-	const global = await getGlobalConfig()
-	const key = await computeCacheKey(pid, 'build_subtitles', {
-		global,
-		config: resolveProjectConfig(global, (await db.select().from(projects).where(eq(projects.id, pid)))[0])
-	})
-	expect(key).not.toBeNull()
+	await fakeDone(pid, 'extract_terms') // output junk không ai đọc
+	// translate + build_subtitles done — outputs là fixture thật (không ghi lại)
 	await db
 		.update(stageStates)
-		.set({ status: 'done', cacheKey: key, phase: null })
+		.set({ status: 'done', phase: null })
+		.where(and(eq(stageStates.projectId, pid), eq(stageStates.stageId, 'translate')))
+	await db
+		.update(stageStates)
+		.set({ status: 'done', phase: null })
 		.where(and(eq(stageStates.projectId, pid), eq(stageStates.stageId, 'build_subtitles')))
 	// evaluate CUỐI — fan-out tính đúng trạng thái với toàn bộ upstream done
 	await evaluate(pid)
@@ -361,16 +339,24 @@ describe('PATCH /api/projects/:id/cues/:cueId — chỉ text', () => {
 		expect(body.cue.flags).toContain('OUTSIDE_DURATION')
 	})
 
-	test('gate approved: PATCH vẫn cho sửa + evaluate lại → dub_plan/mux_sub key lệch → ready lại', async () => {
+	test('gate approved: PATCH cue vẫn cho sửa + resume ngầm — fan-out tự chạy lại với subtitles mới (stub executor)', async () => {
 		const pid = await projectWithSubs('approved')
-		// trước PATCH: fan-out đã evaluate với subtitles cũ → ready
-		expect((await readStates(pid)).dub_plan?.status).toBe('ready')
-		const res = await patchCue(pid, 'cue-003', { text: 'Bóng tối' })
-		expect(res.status).toBe(200)
-		const states = await readStates(pid)
-		// subtitles.json đổi → cache key dub_plan/mux_sub lệch → vẫn ready (đủ input,
-		// engine dispatch khi run active) — quan trọng: không kẹt done với key cũ
-		expect(states.dub_plan?.status).toBe('ready')
+		// trước PATCH: fan-out pending (đủ điều kiện, chưa có run)
+		expect((await readStates(pid)).dub_plan?.status).toBe('pending')
+		// patch fan-out executors — resume sau PATCH dispatch thật, stub ghi outputs
+		// để cascade chạy trọn mà không chạm ffmpeg/TTS
+		const originals = swapFanoutExecutors()
+		try {
+			const res = await patchCue(pid, 'cue-003', { text: 'Bóng tối' })
+			expect(res.status).toBe(200)
+			await waitForIdle(pid)
+			const states = await readStates(pid)
+			// resume ngầm (gate approved) → fan-out dispatch + chạy tới hết
+			expect(states.dub_plan?.status).toBe('done')
+			expect(states.mux_dub?.status).toBe('done')
+		} finally {
+			restoreExecutors(originals)
+		}
 		// textFinal segment 2 cập nhật
 		const artifact = JSON.parse(await readFile(path.join(dirOf(pid), 'subtitles.json'), 'utf8')) as {
 			segments: Array<{ id: string; textFinal: string }>
@@ -378,6 +364,30 @@ describe('PATCH /api/projects/:id/cues/:cueId — chỉ text', () => {
 		expect(artifact.segments[1].textFinal).toBe('Bóng tối')
 	})
 })
+
+// Swap toàn bộ fan-out (mux_sub + dub chain + mux_dub) sang executor giả ghi đủ
+// outputs — resume/PATCH paths dispatch thật; stub giữ cascade không chạm tool.
+// Trả map gốc cho restoreExecutors.
+function swapFanoutExecutors(): Map<StageId, (typeof STAGE_EXECUTORS)[StageId]> {
+	const originals = new Map<StageId, (typeof STAGE_EXECUTORS)[StageId]>()
+	for (const stage of ['mux_sub', 'dub_plan', 'dub_tts', 'dub_fit', 'mux_dub'] as StageId[]) {
+		originals.set(stage, STAGE_EXECUTORS[stage])
+		STAGE_EXECUTORS[stage] = {
+			run: async (ctx) => {
+				for (const rel of stageOutputs(stage)) {
+					const abs = path.join(ctx.projectDir, rel)
+					await mkdir(path.dirname(abs), { recursive: true })
+					await writeFile(abs, `${stage}#stub`)
+				}
+			}
+		}
+	}
+	return originals
+}
+
+function restoreExecutors(originals: Map<StageId, (typeof STAGE_EXECUTORS)[StageId]>): void {
+	for (const [stage, executor] of originals) STAGE_EXECUTORS[stage] = executor
+}
 
 // ── POST /api/projects/:id/gates/subs/approve ───────────────────────────────
 
@@ -400,7 +410,7 @@ describe('POST /api/projects/:id/gates/subs/approve', () => {
 		expect((await approveSubs(pid)).status).toBe(409)
 	})
 
-	test('approve → regenerate vi.srt (gồm text user sửa) + gate approved + event + fan-out ready', async () => {
+	test('approve → regenerate vi.srt (gồm text user sửa) + gate approved + event + fan-out dispatch (stub executor)', async () => {
 		const pid = await projectWithSubs('awaiting-review')
 		// user sửa text trước khi approve
 		const newText = 'Tiểu Mỹ độc hành khắp chốn giang hồ'
@@ -409,35 +419,44 @@ describe('POST /api/projects/:id/gates/subs/approve', () => {
 		const events: BusEvent[] = []
 		subscribe(pid, undefined, (e) => events.push(e))
 
-		const res = await approveSubs(pid)
-		expect(res.status).toBe(200)
-		const body = (await res.json()) as { gate: string; cues: number }
-		expect(body.gate).toBe('approved')
-		expect(body.cues).toBe(3)
+		// patch fan-out executors — approve resume dispatch thật; stub ghi outputs
+		// để cascade chạy trọn mà không chạm ffmpeg/TTS (assert runtime flake tránh)
+		const originals = swapFanoutExecutors()
+		try {
+			const res = await approveSubs(pid)
+			expect(res.status).toBe(200)
+			const body = (await res.json()) as { gate: string; cues: number }
+			expect(body.gate).toBe('approved')
+			expect(body.cues).toBe(3)
 
-		// vi.srt regenerated từ cues approved — gồm text user sửa
-		const srt = await readFile(path.join(dirOf(pid), 'vi.srt'), 'utf8')
-		expect(srt).toContain(newText)
-		expect(srt).toContain('2\r\n') // serialize đúng format
-		const expectedSrt = serializeViSrt([
-			{ start: CUE_001.start, end: CUE_001.end, lines: [newText] },
-			{ start: CUE_002.start, end: CUE_002.end, lines: [CUE_002.text] },
-			{ start: CUE_003.start, end: CUE_003.end, lines: [CUE_003.text] }
-		])
-		expect(srt).toBe(expectedSrt)
+			await waitForIdle(pid)
 
-		// gate event
-		expect(events.some((e) => e.type === 'gate' && e.payload.gateId === 'subs' && e.payload.state === 'approved')).toBe(true)
+			// vi.srt regenerated từ cues approved — gồm text user sửa
+			const srt = await readFile(path.join(dirOf(pid), 'vi.srt'), 'utf8')
+			expect(srt).toContain(newText)
+			expect(srt).toContain('2\r\n') // serialize đúng format
+			const expectedSrt = serializeViSrt([
+				{ start: CUE_001.start, end: CUE_001.end, lines: [newText] },
+				{ start: CUE_002.start, end: CUE_002.end, lines: [CUE_002.text] },
+				{ start: CUE_003.start, end: CUE_003.end, lines: [CUE_003.text] }
+			])
+			expect(srt).toBe(expectedSrt)
 
-		// gate DB
-		const [row] = await db.select({ subsGate: projects.subsGate }).from(projects).where(eq(projects.id, pid))
-		expect(row?.subsGate).toBe('approved')
+			// gate event
+			expect(events.some((e) => e.type === 'gate' && e.payload.gateId === 'subs' && e.payload.state === 'approved')).toBe(true)
 
-		// fan-out: mux_sub ∥ dub_plan ready (engine evaluate sau approve)
-		const states = await readStates(pid)
-		expect(states.mux_sub?.status).toBe('ready')
-		expect(states.dub_plan?.status).toBe('ready')
-		expect(states.mux_dub?.status).toBe('blocked') // dub_fit chưa done — HALT dataflow đúng
+			// gate DB
+			const [row] = await db.select({ subsGate: projects.subsGate }).from(projects).where(eq(projects.id, pid))
+			expect(row?.subsGate).toBe('approved')
+
+			// fan-out: mux_sub ∥ dub_plan dispatch đồng thời (resume ngầm) → done
+			const states = await readStates(pid)
+			expect(states.mux_sub?.status).toBe('done')
+			expect(states.dub_plan?.status).toBe('done')
+			expect(states.mux_dub?.status).toBe('done') // cả 2 nhánh hội tụ
+		} finally {
+			restoreExecutors(originals)
+		}
 	})
 
 	test('vi.srt sau approve là nguồn burn: re-approve sau build_subtitles re-run → awaiting lại', async () => {
@@ -458,7 +477,7 @@ describe('POST /api/projects/:id/gates/subs/approve', () => {
 // ── Qua engine thật: build_subtitles done → subsGate awaiting-review ────────
 
 describe('build_subtitles qua engine — done → gate awaiting (plumbing §5)', () => {
-	test('runStage build_subtitles (mock LLM — fast-path đã bỏ, mọi segment qua polish) → done + subsGate awaiting-review + downstream blocked', async () => {
+	test('runStage build_subtitles (mock LLM — fast-path đã bỏ, mọi segment qua polish) → done + subsGate awaiting-review + downstream pending', async () => {
 		// provider mock vào app_config TRƯỚC projectWithSubs — translate-quality 05:
 		// MỌI segment = 1 LLM call polish → stage không thể chạy thiếu provider.
 		// Seed TRƯỚC để mọi cache key (extract_terms/translate/build_subtitles đều
@@ -482,13 +501,14 @@ describe('build_subtitles qua engine — done → gate awaiting (plumbing §5)',
 				? { status: 200, body: chat(JSON.stringify({ textFinal: 'Tiểu Mỹ đến giang hồ gặp Đoạn Dự' })) }
 				: { status: 200, body: chat(JSON.stringify({ textFinal: 'Bóng đêm bao trùm' })) }
 		// xoá artifact build_subtitles để stage chạy thật (project mới: gate null —
-		// upstream done + artifacts đầy đủ, build_subtitles chưa)
+		// upstream done + artifacts đầy đủ, build_subtitles chưa; runStage v2 cũng
+		// tự xoá outputs subtree khi reset)
 		const { rm: rmFn } = await import('node:fs/promises')
 		await rmFn(path.join(dirOf(pid), 'subtitles.json'), { force: true })
 		await rmFn(path.join(dirOf(pid), 'vi.srt'), { force: true })
 		await db
 			.update(stageStates)
-			.set({ status: 'ready', cacheKey: null })
+			.set({ status: 'pending' })
 			.where(and(eq(stageStates.projectId, pid), eq(stageStates.stageId, 'build_subtitles')))
 
 		expect((await runStage(pid, 'build_subtitles')).ok).toBe(true)
@@ -498,9 +518,9 @@ describe('build_subtitles qua engine — done → gate awaiting (plumbing §5)',
 		expect(states.build_subtitles?.status).toBe('done')
 		const [proj] = await db.select({ subsGate: projects.subsGate }).from(projects).where(eq(projects.id, pid))
 		expect(proj?.subsGate).toBe('awaiting-review')
-		// gate chưa approved → fan-out blocked dù artifacts build_subtitles có
-		expect(states.mux_sub?.status).toBe('blocked')
-		expect(states.dub_plan?.status).toBe('blocked')
+		// gate chưa approved → fan-out pending (không dispatchable) dù upstream done
+		expect(states.mux_sub?.status).toBe('pending')
+		expect(states.dub_plan?.status).toBe('pending')
 		// artifact đúng shape (textFinal từ LLM polish — prompt mới có mandate +
 		// Policy + Theme, shape output không đổi)
 		const artifact = JSON.parse(await readFile(path.join(dirOf(pid), 'subtitles.json'), 'utf8')) as {
