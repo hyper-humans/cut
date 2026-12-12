@@ -1,8 +1,10 @@
 // State orchestrator của detail page (ticket pipeline-ui 04): snapshot REST
 // (GET /pipeline — gốc, có updatedAt) + SSE apply tăng dần (stage/gate/pipeline/
-// log) + metadata + selection node. Snapshot event từ SSE thay TOÀN BỘ status
-// (guard regress) nhưng GIỮ updatedAt đã load từ REST — SSE payload không mang
-// field đó. Xoá logs/progress khi re-run reset sống ở event `reset` (ticket 03).
+// log/reset) + metadata + selection node. Snapshot event từ SSE thay TOÀN BỘ
+// status (guard regress) nhưng GIỮ updatedAt đã load từ REST — SSE payload
+// không mang field đó. Xoá logs/progress khi re-run reset xử lý ở event `reset`
+// (pipeline-run-controls 03); follow v2 (quyết định nhảy selection) là pure
+// function ở follow-selection.ts, book thứ tự start sống ở ref dưới đây.
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import {
@@ -12,6 +14,7 @@ import {
 	type PipelineStage,
 	type ProjectMetadata
 } from './api-client'
+import { createStartOrder, nextFollowJump, noteStageStatus } from './follow-selection'
 import { usePipelineEvents, type SseStatus } from './use-pipeline-events'
 
 export type GateIdView = 'termbase' | 'subs'
@@ -48,6 +51,10 @@ export function useProjectDetail(projectId: string) {
 
 	const reload = useCallback(() => setReloadTick((tick) => tick + 1), [])
 
+	// Book thứ tự stage-start (mốc "bắt đầu sau" của follow v2) — ref sống hết
+	// page, ghi từ REST/SSE snapshot + stage event theo đúng thứ tự event đến
+	const startOrderRef = useRef(createStartOrder())
+
 	// REST load lần đầu / khi reload() — cùng lúc đó SSE vẫn nối (EventSource
 	// riêng per projectId, không phụ thuộc tick này). ĐỔI project → xoá sạch
 	// state (click của project trước không níu project mới); reload() CÙNG
@@ -64,11 +71,20 @@ export function useProjectDetail(projectId: string) {
 			setLogs({})
 			setProgress({})
 			setExplicitSelection(null)
+			// Book start-order thuộc project — project mới mở trang sách mới (mốc
+			// "bắt đầu sau" của project cũ không ngành sang project này)
+			startOrderRef.current = createStartOrder()
 		}
 		setLoadError(null)
 		getPipeline(projectId)
 			.then((detail) => {
-				if (!cancelled) setSnapshot(detail)
+				if (!cancelled) {
+					setSnapshot(detail)
+					// Snapshot REST lần đầu/lần reload — running hiện có nhận mốc start
+					// theo thứ tự mảng (topo) khi chưa từng quan sát; stage đã có seq giữ
+					// nguyên (reconcile không cấp lại — book chỉ có client tự ghi)
+					for (const st of detail.stages) noteStageStatus(startOrderRef.current, st.stageId, st.status)
+				}
 			})
 			.catch(() => {
 				if (!cancelled) setLoadError('Không tải được pipeline — server chưa chạy hoặc project vừa bị xoá.')
@@ -90,6 +106,10 @@ export function useProjectDetail(projectId: string) {
 	usePipelineEvents(projectId, {
 		onStatus: setSseStatus,
 		onSnapshot: (incoming) => {
+			// Reconcile book start-order TRƯỚC khi state thay — running mới trong
+			// snapshot (chưa từng thấy) nhận seq theo thứ tự mảng; reconnect giữa
+			// run không làm stage vẫn đang chạy nhảy seq
+			for (const st of incoming.stages) noteStageStatus(startOrderRef.current, st.stageId, st.status)
 			setSnapshot((current) => {
 				const byId = new Map<string, PipelineStage>(current?.stages.map((s) => [s.stageId as string, s]) ?? [])
 				return {
@@ -117,6 +137,10 @@ export function useProjectDetail(projectId: string) {
 			switch (event.type) {
 				case 'stage': {
 					const { stageId, status, phase, error } = event.payload
+					// Status transition vào `running` = 1 stage-start event — ghi mốc
+					// start order cho follow v2 (progress-only event không có status,
+					// không đụng book)
+					noteStageStatus(startOrderRef.current, stageId, status)
 					if (event.payload.progress !== undefined) {
 						setProgress((current) => ({ ...current, [stageId]: event.payload.progress! }))
 					}
@@ -148,6 +172,27 @@ export function useProjectDetail(projectId: string) {
 					})
 					break
 				}
+				case 'reset': {
+					// Re-run v2 (pipeline-run-controls 02/03): 1 event mang subtree bị
+					// reset (self + downstream, topo order) — xoá logs + progress của
+					// ĐÚNG stageIds. Handler idempotent; replay từ ring buffer sau
+					// refresh áp tuần tự — log cũ ghi TRƯỚC reset bị xoá (không hồi
+					// sinh), log mới sau reset sống. Status/phase/error của subtree
+					// tới qua các stage event `pending` ngay sau event này (server
+					// publish reset TRƯỚC) — không đụng snapshot ở đây.
+					const ids = new Set(event.payload.stageIds)
+					setLogs((current) => {
+						const next = { ...current }
+						for (const id of ids) delete next[id]
+						return next
+					})
+					setProgress((current) => {
+						const next = { ...current }
+						for (const id of ids) delete next[id]
+						return next
+					})
+					break
+				}
 				case 'gate': {
 					const { gateId, state } = event.payload
 					setSnapshot((current) =>
@@ -172,24 +217,28 @@ export function useProjectDetail(projectId: string) {
 		}
 	})
 
-	// Bám step đang chạy: user click chọn node running (hoặc node sắp chạy —
-	// re-run) → khi node đó xong và run nhảy sang bước kế, selection đổi theo
-	// step running mới. Ref "đang bám" chỉ bật khi selected đang running; click
-	// node tĩnh (done/blocked/failed — xem artifact/error) → không bao giờ bị
-	// giật theo. Node vừa xong thành 'done' mới bám — 'failed' giữ lại xem error.
+	// Bám step đang chạy (follow v2 — spec Q7, pipeline-run-controls 03): ref
+	// "đang bám" bật khi selected running; selected done → nhảy CHỈ sang stage
+	// running BẮT ĐẦU SAU nó (mốc = book thứ tự start event ở startOrderRef —
+	// nhánh song song start trước không hút selection). Chưa thấy running nào
+	// lúc node vừa xong → đứng yên GIỮ ref chờ event running kế (event đổ tuần
+	// tự). Click tay tắt follow; click node running → effect bật lại từ node đó;
+	// failed/stopped giữ selection xem error.
 	const followingRunRef = useRef(false)
 	useEffect(() => {
-		const selected = snapshot?.stages.find((s) => s.stageId === explicitSelection?.stageId)
+		const stages = snapshot?.stages ?? []
+		const selected = stages.find((s) => s.stageId === explicitSelection?.stageId)
 		if (selected?.status === 'running') {
 			followingRunRef.current = true
 			return
 		}
-		if (!followingRunRef.current || selected?.status !== 'done') return
-		// Event `stage` đổ về tuần tự (done → ready → running của bước kế) nên
-		// ngay lúc node xong có thể chưa thấy running nào — giữ ref chờ event
-		// running kế thay vì reset, chỉ khi bám được mới chuyển selection
-		const running = snapshot?.stages.find((s) => s.status === 'running')
-		if (running) setExplicitSelection({ kind: 'stage', stageId: running.stageId })
+		if (!followingRunRef.current || !explicitSelection) return
+		const jump = nextFollowJump(startOrderRef.current, {
+			following: true,
+			selectedStageId: explicitSelection.stageId,
+			stages
+		})
+		if (jump) setExplicitSelection({ kind: 'stage', stageId: jump as PipelineStage['stageId'] })
 	}, [snapshot, explicitSelection])
 
 	// Click user reset "đang bám" — effect trên quyết lại ngay sau render: chọn
