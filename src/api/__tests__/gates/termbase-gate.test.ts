@@ -490,4 +490,64 @@ describe('PATCH /api/projects/:id/terms', () => {
 			for (const [stage, executor] of originals) STAGE_EXECUTORS[stage] = executor
 		}
 	})
+
+	test('PATCH terms khi translate đang chạy → vẫn 200 NGAY (không 409 — busy guard là của re-run thôi); translate chạy lại với terms mới trong cùng run (ticket 06)', async () => {
+		const pid = await projectWithCandidates()
+		// translate executor đọc terms LÚC START → ghi outputs → giữ running
+		const translateOriginal = STAGE_EXECUTORS.translate
+		let release: () => void = () => {}
+		const held = new Promise<void>((r) => (release = r))
+		let translateAttempts = 0
+		STAGE_EXECUTORS.translate = {
+			run: async (ctx) => {
+				translateAttempts++
+				const attempt = translateAttempts
+				const terms = JSON.parse(await readFile(path.join(ctx.projectDir, 'terms.json'), 'utf8')) as {
+					version: number
+					entries: Array<{ vi: string }>
+				}
+				const captured = { version: terms.version, vi: terms.entries[0]?.vi ?? null }
+				const abs = path.join(ctx.projectDir, 'translation.json')
+				await writeFile(abs, JSON.stringify({ segments: [], captured, attempt }))
+				await held
+			}
+		}
+		try {
+			// approve → resume mở run + dispatch translate → attempt 1 held running
+			expect((await approve(pid, { entries: [{ word: '小美', vi: 'Tiểu Mỹ' }] })).status).toBe(200)
+			const readTranslateStatus = async () => {
+				const [r] = await db
+					.select()
+					.from(stageStates)
+					.where(and(eq(stageStates.projectId, pid), eq(stageStates.stageId, 'translate')))
+				return r?.status
+			}
+			for (let i = 0; i < 500 && (await readTranslateStatus()) !== 'running'; i++) await Bun.sleep(2)
+
+			// PATCH GIỮA CHỪNG — response 200 NGAY (route không đợi run, không 409:
+			// invalidation giữa chừng là hành vi chính thức — engine tự invalidated
+			// attempt cũ rồi re-dispatch với inputs mới)
+			const res = await patchTerms(pid, { entries: [{ word: '小美', vi: 'Tiểu Mỹ (v2)' }] })
+			expect(res.status).toBe(200)
+			const body = (await res.json()) as { version: number; gate: string }
+			expect(body.version).toBe(2)
+			expect(body.gate).toBe('approved')
+
+			release()
+			await waitForIdle(pid)
+			// attempt 1 bị invalidated → attempt 2 đọc terms v2
+			expect(translateAttempts).toBe(2)
+			const final = JSON.parse(await readFile(path.join(dirOf(pid), 'translation.json'), 'utf8')) as {
+				captured: { version: number; vi: string }
+				attempt: number
+			}
+			expect(final.attempt).toBe(2)
+			expect(final.captured).toEqual({ version: 2, vi: 'Tiểu Mỹ (v2)' })
+			const states = await db.select().from(stageStates).where(eq(stageStates.projectId, pid))
+			expect(states.find((s) => s.stageId === 'translate')?.status).toBe('done')
+		} finally {
+			release() // phòng test fail giữa chừng — không treo run của test kế
+			STAGE_EXECUTORS.translate = translateOriginal
+		}
+	})
 })
