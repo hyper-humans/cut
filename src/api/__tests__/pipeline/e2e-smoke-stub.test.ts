@@ -1,10 +1,10 @@
 // E2E smoke STUBBED (ticket 09 — mục 5): engine + toàn bộ route thật chạy trọn
 // đồ thị 11 stage KHÔNG key — mọi executor thay bằng fake qua seam
 // `STAGE_EXECUTORS` (ghi artifact + publish log/progress). Đủ để CI rẻ: upload
-// → start → SSE → approve 2 gate qua API → PATCH cue → re-run build_subtitles
-// (v2: reset EAGER fan-out + event reset + gate lại). Test e2e THẬT
-// (ffmpeg/demucs/DashScope/LLM/Piper) nằm ngoài suite — chạy qua harness riêng,
-// evidence trong ticket (map Notes).
+// (auto-start — pipeline-run-controls 04) → SSE → approve 2 gate qua API →
+// PATCH cue → re-run build_subtitles (v2: reset EAGER fan-out + event reset +
+// gate lại). Test e2e THẬT (ffmpeg/demucs/DashScope/LLM/Piper) nằm ngoài
+// suite — chạy qua harness riêng, evidence trong ticket (map Notes).
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import * as path from 'node:path'
 import { eq, like } from 'drizzle-orm'
@@ -124,9 +124,6 @@ async function uploadProject(name: string, bytes: Uint8Array<ArrayBuffer>): Prom
 	return body.id
 }
 
-const startPipelineReq = (pid: string) =>
-	api.handle(new Request(`http://localhost/api/projects/${pid}/pipeline/start`, { method: 'POST' }))
-
 const getPipelineReq = (pid: string) => api.handle(new Request(`http://localhost/api/projects/${pid}/pipeline`))
 
 interface Detail {
@@ -194,21 +191,21 @@ describe('e2e smoke stubbed — engine + routes chạy trọn đồ thị không
 		const calls = installFakeExecutors()
 		const pid = await uploadProject(`${runPrefix}sample`, Uint8Array.from([1, 2, 3, 4, 5]))
 
-		// SSE trước khi start — snapshot đầu phiên + mọi event sau đó
+		// ── đợt 1: AUTO-START (pipeline-run-controls 04) — upload xong pipeline
+		// tự mở run + cascade tới termbase gate, KHÔNG cần gọi start API
+		await waitForIdle(pid)
+
+		let detail = await pipelineDetail(pid)
+		expect(detail.gates.termbase).toBe('awaiting-review')
+
+		// SSE sau khi auto-start đã dừng ở gate — snapshot đầu phiên + mọi event
+		// sau đó (gate event của auto-start nằm trước phiên này — không replay vì
+		// không có Last-Event-ID; gate events sau approve vẫn thấy live)
 		const events: SseEvent[] = []
 		const sseRes = await api.handle(new Request(`http://localhost/api/projects/${pid}/events`))
 		expect(sseRes.status).toBe(200)
 		expect(sseRes.headers.get('content-type')).toContain('text/event-stream')
 		const sse = pumpSse(sseRes, events)
-
-		// ── đợt 1: tới termbase gate
-		expect((await startPipelineReq(pid)).status).toBe(200)
-		await waitForIdle(pid)
-
-		let detail = await pipelineDetail(pid)
-		expect(detail.gates.termbase).toBe('awaiting-review')
-		const termbaseTypes = events.filter((e) => e.type === 'gate' && (e.data as { gateId: string }).gateId === 'termbase')
-		expect(termbaseTypes.length).toBeGreaterThanOrEqual(1)
 
 		// ── approve termbase qua API (body entries đã "sửa")
 		const approveRes = await api.handle(
