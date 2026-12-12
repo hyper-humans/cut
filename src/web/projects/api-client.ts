@@ -100,9 +100,10 @@ export async function rerunStage(id: string, stageId: string): Promise<RerunResu
 	const { status, error } = await client.api.projects({ id }).stages({ stageId }).run.post()
 	if (status === 200) return { result: 'ok' }
 	if (status === 409) {
-		// Body 409: { error: 'stages currently running: …' } — `error` của treaty
-		// là union body mọi non-2xx nên đọc qua cast nhỏ tại biên này
-		const message = (error as { error?: string } | null)?.error ?? null
+		// Body 409: { error: 'stages currently running: …' } — treaty bọc body
+		// non-2xx trong { status, value } nên đọc qua `value.error` (cast nhỏ tại
+		// biên này; verify probe treaty trực tiếp)
+		const message = (error as { value?: { error?: string } } | null)?.value?.error ?? null
 		return { result: 'conflict', message }
 	}
 	return { result: 'error' }
