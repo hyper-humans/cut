@@ -339,45 +339,82 @@ describe('PATCH /api/projects/:id/cues/:cueId — chỉ text', () => {
 		expect(body.cue.flags).toContain('OUTSIDE_DURATION')
 	})
 
-	test('gate approved: PATCH cue vẫn cho sửa + resume ngầm — fan-out tự chạy lại với subtitles mới (stub executor)', async () => {
+	test('gate approved: PATCH cue → fan-out reset EAGER (cả 2 nhánh) + tự chạy lại với cues mới; build_subtitles KHÔNG chạy lại; subs gate stays approved (story 18, ticket 06)', async () => {
 		const pid = await projectWithSubs('approved')
-		// trước PATCH: fan-out pending (đủ điều kiện, chưa có run)
-		expect((await readStates(pid)).dub_plan?.status).toBe('pending')
-		// patch fan-out executors — resume sau PATCH dispatch thật, stub ghi outputs
-		// để cascade chạy trọn mà không chạm ffmpeg/TTS
+		// products STALE từ attempt trước + fan-out done — invalidation tường minh
+		// phải xoá sạch + đưa về pending rồi attempt mới ghi đè (không còn thì cũ)
+		for (const s of ['mux_sub', 'dub_plan', 'dub_tts', 'dub_fit', 'mux_dub'] as StageId[]) {
+			await fakeDone(pid, s)
+		}
+		await evaluate(pid) // fan-out done (outputs đủ trên disk + prior done)
+		expect((await readStates(pid)).mux_dub?.status).toBe('done')
+		// patch fan-out executors — stub "consume" vi.srt: product nhúng nội dung
+		// phụ đề hiện hành để assert sản phẩm phản ánh cues MỚI sau invalidation
 		const originals = swapFanoutExecutors()
+		const events: BusEvent[] = []
+		const unsubscribe = subscribe(pid, undefined, (e) => events.push(e))
 		try {
 			const res = await patchCue(pid, 'cue-003', { text: 'Bóng tối' })
 			expect(res.status).toBe(200)
 			await waitForIdle(pid)
+			unsubscribe()
 			const states = await readStates(pid)
-			// resume ngầm (gate approved) → fan-out dispatch + chạy tới hết
+			// reset + resume ngầm → fan-out chạy lại tới hết (cả 2 nhánh hội tụ)
 			expect(states.dub_plan?.status).toBe('done')
+			expect(states.mux_sub?.status).toBe('done')
 			expect(states.mux_dub?.status).toBe('done')
+			// ĐÚNG 1 event reset — subtree BELOW build_subtitles, đủ CẢ 2 nhánh
+			// fan-out (mux_sub + dub chain), KHÔNG chứa build_subtitles
+			const resets = events.filter((e) => e.type === 'reset')
+			expect(resets).toHaveLength(1)
+			expect(resets[0].payload).toEqual({
+				stageIds: ['mux_sub', 'dub_plan', 'dub_tts', 'dub_fit', 'mux_dub']
+			})
+			// subs gate stays approved — subtree KHÔNG chứa stage giữ gate: không có
+			// gate event nào (không null, không re-await)
+			expect(events.some((e) => e.type === 'gate')).toBe(false)
+			const [gateRow] = await db.select({ subsGate: projects.subsGate }).from(projects).where(eq(projects.id, pid))
+			expect(gateRow?.subsGate).toBe('approved')
+			// build_subtitles KHÔNG chạy lại — subtitles.json vẫn là bản user vừa sửa
+			// (route ghi theo edit; executor build_subtitles re-run sẽ ghi đè mất)
+			const artifact = JSON.parse(await readFile(path.join(dirOf(pid), 'subtitles.json'), 'utf8')) as {
+				segments: Array<{ id: string; textFinal: string }>
+			}
+			expect(artifact.segments[1].textFinal).toBe('Bóng tối')
+			// products phản ánh cues MỚI — mux_sub/mux_dub đọc vi.srt sau khi route
+			// regenerate (cũ: 'content-sub.mp4' junk từ fakeDone phải biến mất)
+			const subMp4 = await readFile(path.join(dirOf(pid), 'sub.mp4'), 'utf8')
+			expect(subMp4).toContain('Bóng tối')
+			expect(subMp4).not.toBe('content-sub.mp4')
+			const dubMp4 = await readFile(path.join(dirOf(pid), 'dub.mp4'), 'utf8')
+			expect(dubMp4).toContain('Bóng tối')
 		} finally {
+			unsubscribe()
 			restoreExecutors(originals)
 		}
-		// textFinal segment 2 cập nhật
-		const artifact = JSON.parse(await readFile(path.join(dirOf(pid), 'subtitles.json'), 'utf8')) as {
-			segments: Array<{ id: string; textFinal: string }>
-		}
-		expect(artifact.segments[1].textFinal).toBe('Bóng tối')
 	})
 })
 
 // Swap toàn bộ fan-out (mux_sub + dub chain + mux_dub) sang executor giả ghi đủ
 // outputs — resume/PATCH paths dispatch thật; stub giữ cascade không chạm tool.
-// Trả map gốc cho restoreExecutors.
+// mux_sub/mux_dub "consume" vi.srt: product nhúng nội dung phụ đề hiện hành
+// (assert sản phẩm phản ánh cues MỚI sau invalidation — ticket 06). Trả map gốc
+// cho restoreExecutors.
 function swapFanoutExecutors(): Map<StageId, (typeof STAGE_EXECUTORS)[StageId]> {
 	const originals = new Map<StageId, (typeof STAGE_EXECUTORS)[StageId]>()
 	for (const stage of ['mux_sub', 'dub_plan', 'dub_tts', 'dub_fit', 'mux_dub'] as StageId[]) {
 		originals.set(stage, STAGE_EXECUTORS[stage])
 		STAGE_EXECUTORS[stage] = {
 			run: async (ctx) => {
+				const srt =
+					stage === 'mux_sub' || stage === 'mux_dub'
+						? await readFile(path.join(ctx.projectDir, 'vi.srt'), 'utf8')
+						: null
 				for (const rel of stageOutputs(stage)) {
 					const abs = path.join(ctx.projectDir, rel)
 					await mkdir(path.dirname(abs), { recursive: true })
-					await writeFile(abs, `${stage}#stub`)
+					const product = srt !== null && (rel === 'sub.mp4' || rel === 'dub.mp4')
+					await writeFile(abs, product ? `product-of:${srt}` : `${stage}#stub`)
 				}
 			}
 		}
