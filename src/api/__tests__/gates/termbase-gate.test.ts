@@ -369,32 +369,72 @@ describe('PATCH /api/projects/:id/terms', () => {
 		expect((await patchTerms(pid, { entries: [] })).status).toBe(409)
 	})
 
-	test('sau approval: version++ một bước — v2 KHÔNG tự re-run translate (re-run = explicit reset, ticket 06)', async () => {
+	test('sau approval: version++ một bước → invalidation tường minh — translate chạy lại VỚI terms mới, downstream regenerated (story 17, ticket 06)', async () => {
 		const pid = await projectWithCandidates()
-		const translateOriginal = STAGE_EXECUTORS.translate
-		let translateRuns = 0
-		STAGE_EXECUTORS.translate = {
+		// Stub toàn downstream — đếm attempt per-stage; translate ĐỌC terms.json
+		// nhúng vào translation.json để chứng minh "chạy lại với thuật ngữ MỚI".
+		const calls: Record<string, number> = {}
+		const stub = (stage: StageId): typeof STAGE_EXECUTORS[StageId] => ({
 			run: async (ctx) => {
-				translateRuns++
-				for (const rel of stageOutputs('translate')) await put(ctx.projectId, rel, '{"segments":[]}')
+				calls[stage] = (calls[stage] ?? 0) + 1
+				for (const rel of stageOutputs(stage)) {
+					const abs = path.join(ctx.projectDir, rel)
+					await mkdir(path.dirname(abs), { recursive: true })
+					if (stage === 'translate' && rel === 'translation.json') {
+						const terms = JSON.parse(await readFile(path.join(ctx.projectDir, 'terms.json'), 'utf8')) as {
+							version: number
+							entries: Array<{ vi: string }>
+						}
+						await writeFile(
+							abs,
+							JSON.stringify({ segments: [], termsVersion: terms.version, firstTerm: terms.entries[0]?.vi ?? null })
+						)
+						continue
+					}
+					if (stage === 'build_subtitles' && rel === 'subtitles.json') {
+						// shape hợp lệ — approve subs route đọc cues để regenerate vi.srt
+						const subs = {
+							segments: [{ id: 'seg-001', textFinal: `lần ${calls[stage]}` }],
+							cues: [
+								{
+									id: 'cue-001',
+									segmentId: 'seg-001',
+									text: `lần ${calls[stage]}`,
+									lines: [`lần ${calls[stage]}`],
+									start: 0,
+									end: 1,
+									cps: 5,
+									flags: []
+								}
+							]
+						}
+						await writeFile(abs, JSON.stringify(subs))
+						continue
+					}
+					await writeFile(abs, `${stage}#attempt-${calls[stage]}`)
+				}
 			}
+		})
+		const swapped: StageId[] = ['translate', 'build_subtitles', 'mux_sub', 'dub_plan', 'dub_tts', 'dub_fit', 'mux_dub']
+		const originals = new Map<StageId, typeof STAGE_EXECUTORS[StageId]>()
+		for (const stage of swapped) {
+			originals.set(stage, STAGE_EXECUTORS[stage])
+			STAGE_EXECUTORS[stage] = stub(stage)
 		}
 		try {
 			// approve lần đầu (version 1) — resume tự dispatch translate → done
 			expect((await approve(pid, { entries: [{ word: '小美', vi: 'Tiểu Mỹ' }] })).status).toBe(200)
 			await waitForIdle(pid)
-			const readTranslate = async () => {
-				const [row] = await db
-					.select()
-					.from(stageStates)
-					.where(and(eq(stageStates.projectId, pid), eq(stageStates.stageId, 'translate')))
-				return row
+			expect(calls.translate).toBe(1)
+			const first = JSON.parse(await readFile(path.join(dirOf(pid), 'translation.json'), 'utf8')) as {
+				termsVersion: number
+				firstTerm: string
 			}
-			const afterFirst = await readTranslate()
-			expect(afterFirst?.status).toBe('done')
-			expect(translateRuns).toBe(1)
+			expect(first).toEqual({ segments: [], termsVersion: 1, firstTerm: 'Tiểu Mỹ' })
 
-			// PATCH terms — version++ một bước, không duyệt lại gate
+			// PATCH terms sau approval — version++ một bước, không duyệt lại gate
+			const events: BusEvent[] = []
+			const unsubscribe = subscribe(pid, undefined, (e) => events.push(e))
 			const res = await patchTerms(pid, { entries: [{ word: '小美', vi: 'Tiểu Mỹ (v2)' }] })
 			expect(res.status).toBe(200)
 			const body = (await res.json()) as { version: number; gate: string }
@@ -405,14 +445,47 @@ describe('PATCH /api/projects/:id/terms', () => {
 			expect(terms).toEqual({ version: 2, entries: [{ word: '小美', vi: 'Tiểu Mỹ (v2)' }] })
 
 			await waitForIdle(pid)
-			// v2 bỏ cache key — version++ không còn auto invalidate; translate giữ
-			// done (outputs còn trên disk). Explicit reset downstream + resume là
-			// việc ticket 06 (dùng chung routine re-run v2).
-			const afterPatch = await readTranslate()
-			expect(afterPatch?.status).toBe('done')
-			expect(translateRuns).toBe(1)
+			unsubscribe()
+
+			// invalidation tường minh (ticket 06 — dùng chung routine re-run): ĐÚNG 1
+			// event reset đúng subtree translate (KHÔNG extract_terms)
+			const resets = events.filter((e) => e.type === 'reset')
+			expect(resets).toHaveLength(1)
+			expect(resets[0].payload).toEqual({
+				stageIds: ['translate', 'build_subtitles', 'mux_sub', 'dub_plan', 'dub_tts', 'dub_fit', 'mux_dub']
+			})
+			// translate + build_subtitles chạy lại thật — với THUẬT NGỮ MỚI (v2)
+			expect(calls.translate).toBe(2)
+			expect(calls.build_subtitles).toBe(2)
+			const second = JSON.parse(await readFile(path.join(dirOf(pid), 'translation.json'), 'utf8')) as {
+				termsVersion: number
+				firstTerm: string
+			}
+			expect(second).toEqual({ segments: [], termsVersion: 2, firstTerm: 'Tiểu Mỹ (v2)' })
+			// upstream không đụng — extract_terms vẫn 1 attempt
+			expect(calls.extract_terms).toBeUndefined()
+			// fan-out re-run sau approve subs lại (gate re-await khi build_subtitles
+			// done lần nữa — subtree chứa stage giữ gate)
+			const [row] = await db.select().from(projects).where(eq(projects.id, pid))
+			expect(row.termbaseGate).toBe('approved') // GIỮ — subtree không chứa owner
+			expect(row.subsGate).toBe('awaiting-review')
+			for (const stage of ['mux_sub', 'dub_plan', 'dub_tts', 'dub_fit', 'mux_dub'] as StageId[]) {
+				expect(calls[stage], `${stage} chờ duyệt`).toBeUndefined()
+			}
+
+			const approveRes = await api.handle(
+				new Request(`http://localhost/api/projects/${pid}/gates/subs/approve`, { method: 'POST' })
+			)
+			expect(approveRes.status).toBe(200)
+			await waitForIdle(pid)
+			for (const stage of ['mux_sub', 'dub_plan', 'dub_tts', 'dub_fit', 'mux_dub'] as StageId[]) {
+				expect(calls[stage], `${stage} re-run`).toBe(1)
+			}
+			const states = await db.select().from(stageStates).where(eq(stageStates.projectId, pid))
+			for (const s of states) expect(s.status).toBe('done')
+			expect(row.termbaseGate).toBe('approved')
 		} finally {
-			STAGE_EXECUTORS.translate = translateOriginal
+			for (const [stage, executor] of originals) STAGE_EXECUTORS[stage] = executor
 		}
 	})
 })
