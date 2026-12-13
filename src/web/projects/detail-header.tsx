@@ -78,7 +78,7 @@ export function DetailHeader(props: {
 						#{project.id.slice(0, 8)}
 					</span>
 					<h1 className="min-w-0 truncate text-base font-semibold text-slate-900">{project.name}</h1>
-					{snapshot && <PipelineBadge pipeline={summarizeSnapshot(snapshot)} className="px-2 py-0.5 text-[11px]" />}
+					{snapshot && <PipelineBadge pipeline={summarizeSnapshot(snapshot)} className="px-2 py-0.5 text-[12px]" />}
 					{timerChip}
 				</div>
 				<div className="ml-auto flex shrink-0 items-center gap-2">

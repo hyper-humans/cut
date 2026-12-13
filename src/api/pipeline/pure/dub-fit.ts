@@ -1,88 +1,210 @@
-// Pure fit algorithm dub_fit (pipeline-step-spec §4.10 — ticket 07): per unit
-// rẻ → đắt — (1) absorb vào gap kế, (2) speed atempo round 0.05 clamp
-// [1.0, maxSpeed] giữ 1.0 khi vượt ≤ tolerance, (3) truncate tail + fade 50ms
-// → OVER_WINDOW khi cả maxSpeed cũng không đủ. Flags mềm — không halt. Placement:
-// unit đặt tại window.start; ghép 1 pass ffmpeg filter_complex (adelay per unit
-// + amix trên base silence). Pure — executor (stages/dub-fit.ts) lo ffmpeg.
-import type { DubFitFlag } from '../types'
+// Pure fit algorithm dub_fit (pipeline-step-spec §4.10 — ticket 07 + dub-rhythm
+// 02 — port tinh hoa creator app/steps/dubbing.py node 10): chunk theo gap →
+// 1 speed per chunk (band accept/max, grid 0.05) → anchor placement (line
+// start = max(prevEnd, cue anchor) — không overlap by construction, giữ nhịp
+// nghỉ gốc khi còn vừa) → vẫn tràn dù maxSpeed → truncate TỪ CUỐI + fade 50ms
+// + OVER_WINDOW. Flags mềm — không halt. Ghép 1 pass ffmpeg filter_complex
+// (adelay per line + amix trên base silence). Pure — executor
+// (stages/dub-fit.ts) lo ffmpeg. Spec chi tiết: .scratch/dub-rhythm/spec.md.
+import type { DubFitFlag, DubFitReportEntry } from '../types'
 
-export interface FitUnitConfig {
-	absorbRatio: number
-	gapFloor: number
-	speedTolerance: number
-	maxSpeed: number
+export interface FitChunkConfig {
+	chunkGap: number // gap ≥ chunkGap giữa 2 unit → chunk boundary (creator cut_off)
+	speedTolerance: number // bleed chấp nhận — deadline chunk = windowEnd cuối + tolerance
+	acceptSpeed: number // speed tối đa "chấp nhận được" không cần can thiệp (creator accept)
+	maxSpeed: number // trần atempo (creator max)
 }
 
-// Quyết fit 1 unit — input từ plan (window) + manifest (realDur) + config
-export interface FitDecisionInput {
+// 1 line fit — input từ plan (anchor = cue.start) + manifest (realDur đo thật)
+export interface FitLineInput {
+	unitId: string
+	cueId: string
+	anchor: number // cue.start — mốc sớm nhất line được phát (s)
+	realDur: number // giây, đo từ wav thật (manifest dub_tts)
+}
+
+// 1 unit fit — window = speech window của unit trên timeline
+export interface FitUnitInput {
+	unitId: string
 	windowStart: number
 	windowEnd: number
+	lines: FitLineInput[]
+}
+
+// 1 line đã đặt — placed interval là nguồn duck regions mux_dub (dub-rhythm 03)
+export interface PlacedLine {
+	unitId: string
+	cueId: string
+	start: number
+	end: number
 	realDur: number
-	// window.start của unit kế — null = unit cuối (bỏ qua absorb, §4.10)
-	nextWindowStart: number | null
-	config: FitUnitConfig
-}
-
-export interface FitDecision {
-	absorbedMs: number
-	speed: number // 1.0 luôn khi không cần; round bước 0.05; clamp [1.0, maxSpeed]
-	// Độ dài audio mục tiêu sau xử lý: fittedDur tính toán (giây). Truncated →
-	// đúng bằng available (windowDur + absorbed); fittedDur measured do executor.
-	targetDur: number
+	fittedDur: number // realDur / speed; truncated → keep sau cắt (tối thiểu 10ms)
 	truncated: boolean
-	flags: DubFitFlag[]
 }
 
-// Round bước 0.05 (Phụ lục A) — nearest grid point
-function roundSpeed(raw: number): number {
-	return Math.round(raw / 0.05) * 0.05
+export interface ChunkFitResult {
+	speed: number // 1 speed cho cả chunk (creator _process_chunk); ceil grid 0.05; clamp [1.0, maxSpeed]
+	fast: boolean // speed > acceptSpeed (creator grade 1 — warn, không halt)
+	flags: DubFitFlag[] // cấp chunk: FAST + TRUNCATED/OVER_WINDOW khi cắt
+	lines: PlacedLine[]
 }
 
-// ── decideUnitFit — thuật toán §4.10 ────────────────────────────────────────
-// 1. Absorb: chỉ khi có unit kế VÀ realDur > windowDur; gap clamp ≥ 0 (speech
-//    windows không overlap, phòng trường hợp hiếm); absorbable =
-//    min(absorbRatio × gap, gap − gapFloor) clamp ≥ 0 (gap ≤ gapFloor → 0).
-// 2. Speed: vượt > speedTolerance → speed = realDur/available round 0.05,
-//    clamp [1.0, maxSpeed]; vượt ≤ tolerance giữ 1.0 (bleed vào silence chấp nhận).
-// 3. Truncate: fittedDur vẫn vượt available + tolerance → cắt về available
-//    (fade 50ms ở executor); realDur/maxSpeed > available → cả maxSpeed cũng
-//    không đủ → thêm OVER_WINDOW (window quá nhỏ — báo hiệu data, mềm).
-export function decideUnitFit(input: FitDecisionInput): FitDecision {
-	const { windowStart, windowEnd, realDur, nextWindowStart, config } = input
-	const windowDur = windowEnd - windowStart
+const EPS = 1e-9
+const MIN_KEEP_SECONDS = 0.01 // creator: keep ≤ 10ms → silence 10ms (merge không vỡ)
+// Line được phép trễ tối đa DRIFT_TOLERANCE sau cue.start của nó — sub–tiếng
+// lệch trong ngưỡng này không cảm nhận được (dub-rhythm 02 v2 — user feedback:
+// placement v1 chỉ ràng buộc deadline cuối chunk làm line giữa chunk trôi
+// 0.66–0.9s, sub đổi mà tiếng câu trước còn đọc). Phụ lục A hardcode.
+const DRIFT_TOLERANCE_SECONDS = 0.3
 
-	let absorbed = 0
-	if (nextWindowStart !== null && realDur > windowDur) {
-		const gap = Math.max(0, nextWindowStart - windowEnd)
-		absorbed = Math.max(0, Math.min(config.absorbRatio * gap, gap - config.gapFloor))
+// Ceil bước 0.05 (Phụ lục A) — đảm bảo ràng buộc drift/deadline còn đứng sau
+// round (round-nearest có thể undershoot); trừ EPS phòng float 1.15/0.05 =
+// 22.999…→ ceil 23 đúng, 23.0000004 không có vì input đã qua các phép an toàn
+function ceilSpeed(raw: number): number {
+	return Math.ceil(raw / 0.05 - EPS) / 20
+}
+
+// ── chunkifyUnits — boundary tại gap ≥ chunkGap (creator `cut_off`) ──────────
+// Gap = windowStart unit kế − windowEnd unit hiện tại; unit đầu chunk mới khi
+// khoảng nghỉ trước nó đủ lớn — nghỉ đó giữ nguyên tuyệt đối (biên tự nhiên).
+export function chunkifyUnits(units: readonly FitUnitInput[], chunkGap: number): FitUnitInput[][] {
+	const chunks: FitUnitInput[][] = []
+	let current: FitUnitInput[] = []
+	for (const unit of units) {
+		if (current.length > 0 && unit.windowStart - current[current.length - 1].windowEnd >= chunkGap) {
+			chunks.push(current)
+			current = []
+		}
+		current.push(unit)
 	}
-	const available = windowDur + absorbed
-	const flags: DubFitFlag[] = absorbed > 0 ? ['ABSORBED'] : []
+	if (current.length > 0) chunks.push(current)
+	return chunks
+}
 
-	let speed = 1.0
-	if (realDur - available > config.speedTolerance) {
-		// available > 0 luôn với speech windows (windowDur > 0); windowDegenerate
-		// (0) → raw Infinity → clamp về maxSpeed — truncate về 0, deterministic
-		speed = Math.min(config.maxSpeed, Math.max(1.0, roundSpeed(realDur / available)))
+// Deadline chunk = windowEnd unit cuối + speedTolerance (bleed vào nghỉ sau
+// chunk được chấp nhận — creator chunk_end = end + tolerance; nghỉ ≥ chunkGap
+// phía sau vẫn còn nguyên phần lớn).
+function chunkDeadline(chunk: readonly FitUnitInput[], config: FitChunkConfig): number {
+	return chunk[chunk.length - 1].windowEnd + config.speedTolerance
+}
+
+// Đặt toàn bộ lines của chunk tại 1 speed — anchored: start = max(prevEnd,
+// anchor) — không overlap by construction, nhịp nghỉ gốc giữ nguyên khi còn
+// vừa (DRIFT budget trực tiếp trả cho pause). Không truncate ở bước này.
+function placeLines(chunk: readonly FitUnitInput[], speed: number): PlacedLine[] {
+	const placed: PlacedLine[] = []
+	let prevEnd = Number.NEGATIVE_INFINITY
+	for (const unit of chunk) {
+		for (const line of unit.lines) {
+			const start = Math.max(prevEnd, line.anchor)
+			const fittedDur = line.realDur / speed
+			placed.push({ unitId: line.unitId, cueId: line.cueId, start, end: start + fittedDur, realDur: line.realDur, fittedDur, truncated: false })
+			prevEnd = start + fittedDur
+		}
+	}
+	return placed
+}
+
+// ── fitChunk — least-drift speed (dub-rhythm 02 v3: sync sub–tiếng) ──────────
+// Tốc độ CHUNG của chunk (creator _process_chunk) theo 2 nhóm ràng buộc phân
+// quyền, ceil lên grid 0.05:
+// 1. DRIFT (sync sub–tiếng) — line j bắt đầu không trễ quá δ sau anchor của nó:
+//    speed ≥ cumRealDur(k..j−1) / (anchor_j − anchor_k + δ) với mọi cặp (k, j).
+//    CHỈ được đẩy tới acceptSpeed — cue zh dày (gap 0.04s, speech 2.6s) cho
+//    need vô hạn; vượt accept → các line đó xếp hàng (drift tích luỹ), chấp
+//    nhận vì slot vốn không đủ ở MỌI speed ≤ accept.
+// 2. DEADLINE (fit) — điều kiện khả thi không cắt: tổng speech đọc LIÊN TIẾP
+//    từ anchor đầu phải xong trước deadline: speed ≥ chunkRealDur /
+//    (deadline − anchor_0). (Suffix per-anchor v2.2 sai — 1 line biên slot 0.59s
+//    cho need 2.05× đẩy cả chunk 36s lên 1.4 dù chỉ cần 1.05.) Được đẩy tới
+//    maxSpeed.
+// speed = max(min(ceil(sync), accept), min(ceil(fit), max)).
+// Placement anchored max(prevEnd, anchor) → vẫn tràn deadline: SHIFT-LEFT
+// repair — kéo suffix đuôi sớm vào khoảng lặng trước nó, trần sớm hơn anchor
+// tối đa δ (và không overlap line trước, không âm); phần không absorb được →
+// truncate TỪ CUỐI (fade 50ms executor) + OVER_WINDOW. FAST khi speed >
+// acceptSpeed.
+export function fitChunk(chunk: readonly FitUnitInput[], config: FitChunkConfig): ChunkFitResult {
+	const lines = chunk.flatMap((u) => u.lines)
+	const n = lines.length
+	const deadline = chunkDeadline(chunk, config)
+	const chunkRealDur = lines.reduce((s, l) => s + l.realDur, 0)
+	const firstAnchor = lines[0].anchor
+
+	// prefix sum realDur — cum[j] = tổng realDur line 0..j−1
+	const cum = new Array<number>(n + 1).fill(0)
+	for (let i = 0; i < n; i++) cum[i + 1] = cum[i] + lines[i].realDur
+
+	let syncNeed = 1.0
+	for (let j = 1; j < n; j++) {
+		for (let k = 0; k < j; k++) {
+			const room = lines[j].anchor - lines[k].anchor + DRIFT_TOLERANCE_SECONDS
+			if (room > EPS) syncNeed = Math.max(syncNeed, (cum[j] - cum[k]) / room)
+		}
+	}
+	const fitRoom = Math.max(deadline - firstAnchor, EPS)
+	const fitNeed = chunkRealDur / fitRoom
+
+	const speed = Math.max(
+		Math.min(ceilSpeed(syncNeed), config.acceptSpeed),
+		Math.min(ceilSpeed(fitNeed), config.maxSpeed)
+	)
+	const placed = placeLines(chunk, speed)
+
+	// ── Shift-left repair — suffix đuôi kéo sớm vào lặng trước nó (≤ δ sớm)
+	const last = placed[placed.length - 1]
+	const shift = last !== undefined ? last.end - deadline : 0
+	if (shift > EPS) {
+		// tìm suffix nhỏ nhất absorb được trọn vẹn; nếu không → suffix absorb
+		// được nhiều nhất (bestX). X_max(suffix từ i) = min(
+		//   gap trước line i (không overlap),                     → min(gapBefore_i)
+		//   sớm nhất các line trong suffix được so anchor (+δ)    → minHeadroom + δ
+		// )
+		let bestX = 0
+		let bestI = -1
+		let minHeadroom = Number.POSITIVE_INFINITY
+		for (let i = n - 1; i >= 0; i--) {
+			minHeadroom = Math.min(minHeadroom, placed[i].start - lines[i].anchor)
+			const gapBefore = placed[i].start - (i > 0 ? placed[i - 1].end : 0)
+			const x = Math.min(shift, gapBefore, minHeadroom + DRIFT_TOLERANCE_SECONDS)
+			if (x > bestX + EPS) {
+				bestX = x
+				bestI = i
+			}
+			if (x >= shift - EPS) break // suffix từ i absorb trọn vẹn
+		}
+		if (bestX > EPS && bestI >= 0) {
+			for (let i = bestI; i < n; i++) {
+				placed[i].start -= bestX
+				placed[i].end -= bestX
+			}
+		}
 	}
 
-	const fittedDur = realDur / speed
-	let targetDur = fittedDur
-	let truncated = false
-	if (fittedDur - available > config.speedTolerance) {
-		targetDur = available
-		truncated = true
+	const flags: DubFitFlag[] = []
+	const fast = speed > config.acceptSpeed + EPS
+	if (fast) flags.push('FAST')
+
+	// Truncate từ cuối (creator Step5) — chỉ phần shift-left không absorb được:
+	// duyệt ngược, line đầu tiên vừa hết deadline chấm dứt — các line trước nó
+	// không đụng. Line bắt đầu SAU deadline → keep ≤ 0 → silence 10ms (merge
+	// không vỡ).
+	if (last !== undefined && last.end > deadline + EPS) {
 		flags.push('TRUNCATED')
-		if (realDur / config.maxSpeed > available) flags.push('OVER_WINDOW')
+		if (chunkRealDur / config.maxSpeed > deadline - firstAnchor + EPS) flags.push('OVER_WINDOW')
+		for (let i = placed.length - 1; i >= 0; i--) {
+			const line = placed[i]
+			if (line.end <= deadline + EPS) break
+			const start = Math.min(line.start, deadline)
+			const keep = Math.max(MIN_KEEP_SECONDS, deadline - start)
+			line.start = start
+			line.fittedDur = keep
+			line.end = start + keep
+			line.truncated = true
+		}
 	}
 
-	return {
-		absorbedMs: Math.round(absorbed * 1000),
-		speed,
-		targetDur,
-		truncated,
-		flags
-	}
+	return { speed, fast, flags, lines: placed }
 }
 
 // ── Placement — delay ms integer cho adelay ─────────────────────────────────
@@ -91,8 +213,77 @@ export function delayMsOf(windowStart: number): number {
 	return Math.round(windowStart * 1000)
 }
 
+// Gộp placed line intervals theo chunkIndex — 1 region duck PER CHUNK
+// (dub-rhythm 05): pause 0.15–0.3s giữa các line trong chunk là hơi thở, duck
+// per line làm background pumping (to–nhỏ từng câu). Report = nguồn duy nhất;
+// unit không có line bỏ qua. (dub-quality 09: trong vùng = backgroundVolume,
+// ngoài vùng = full 1.0.)
+export function duckRegionsOfReport(
+	units: ReadonlyArray<Pick<DubFitReportEntry, 'chunkIndex' | 'lines'>>
+): DuckRegion[] {
+	const byChunk = new Map<number, DuckRegion>()
+	units.forEach((unit, idx) => {
+		const key = unit.chunkIndex ?? idx
+		for (const line of unit.lines) {
+			const region = byChunk.get(key)
+			if (region) {
+				region.start = Math.min(region.start, line.start)
+				region.end = Math.max(region.end, Math.max(line.end, line.start + 0.001))
+			} else {
+				byChunk.set(key, { start: line.start, end: Math.max(line.end, line.start + 0.001) })
+			}
+		}
+	})
+	return [...byChunk.values()]
+}
+
+// ── Duck theo vùng speech (dub-quality 09 — dùng chung mux_dub) ──────────────
+// Background của mux_dub ép về duckedLevel TRONG vùng unit phát, mở full 1.0
+// NGOÀI vùng — music/SFX/tiếng la ở gap nghe nguyên trạng thay vì attenuate
+// ×backgroundVolume mọi lúc. Vocal stem KHÔNG pass-through ở gap (base dub_fit
+// vẫn là silence): vùng ngoài transcript có thể là tiếng zh ASR bỏ sót — energy
+// trong stem không phân biệt được tiếng la vs tiếng nói → sạch tuyệt đối bằng
+// construction (regression 2026-12-13: passthrough vocal làm dub lẫn tiếng
+// trung). Expression `volume` eval=frame: hình thang ramp ±DUCK_RAMP_SECONDS
+// quanh biên chống click; vùng chồng nhau → sum clip 1.
+
+export interface DuckRegion {
+	start: number // giây
+	end: number
+}
+
+export const DUCK_RAMP_SECONDS = 0.05 // ±50 ms — hằng số hardcode (Phụ lục A)
+
+// Số cho expression ffmpeg: fixed-point 6 chữ số, không trailing zeros —
+// hằng âm luôn nằm trong ngoặc (t-(-0.05) mới parse được, t--0.05 thì không).
+function exprNum(v: number): string {
+	const s = v.toFixed(6).replace(/0+$/, '').replace(/\.$/, '')
+	return s.startsWith('-') ? `(${s})` : s
+}
+
+// Expression gain của track bị duck tại thời điểm t: 1 ngoài vùng, duckedLevel
+// trong vùng, ramp tuyến tính ở biên. rampSeconds ≤ 0 → biên cứng `between`.
+// duckedLevel clamp [0, 1] — > 1 là boost TRONG vùng nói (ngược semantics;
+// schema backgroundVolume cũng chặn maximum 1). Trả null khi 0 vùng hợp lệ —
+// caller bỏ filter volume.
+export function buildDuckVolumeExpr(
+	regions: readonly DuckRegion[],
+	duckedLevel: number,
+	rampSeconds = DUCK_RAMP_SECONDS
+): string | null {
+	const valid = regions.filter((r) => r.end > r.start)
+	if (valid.length === 0) return null
+	const level = Math.min(1, Math.max(0, duckedLevel))
+	const trap = (r: DuckRegion): string =>
+		rampSeconds > 0
+			? `clip((t-${exprNum(r.start - rampSeconds)})/${exprNum(rampSeconds)},0,1)*clip((${exprNum(r.end + rampSeconds)}-t)/${exprNum(rampSeconds)},0,1)`
+			: `between(t,${exprNum(r.start)},${exprNum(r.end)})`
+	const ducked = `min(1,${valid.map(trap).join('+')})`
+	return `1-(1-${exprNum(level)})*${ducked}`
+}
+
 // ── Ghép 1 pass — filter_complex golden ─────────────────────────────────────
-// Inputs (do executor lắp đúng thứ tự): 0..N-1 = wav per unit (đã xử lý atempo/
+// Inputs (do executor lắp đúng thứ tự): 0..N-1 = wav per LINE (đã xử lý atempo/
 // truncate nếu cần — mix chỉ adelay), input N = base silence
 // anullsrc=r=<sampleRate>:cl=mono:d=<duration>. amix duration=first (base đầu
 // tiên) + normalize=0 (không tự chỉnh volume — gain là việc mux_dub).

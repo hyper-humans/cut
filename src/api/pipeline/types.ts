@@ -142,7 +142,7 @@ export interface SubtitlesFile {
 	cues: SubtitleCue[]
 }
 
-// ── dub chain (pipeline-step-spec §4.8–4.10 — ticket 07) ────────────────────
+// ── dub chain (pipeline-step-spec §4.8–4.10 — ticket 07 + dub-rhythm 01/02) ──
 
 // Flags dub_plan — mềm (§2.3: FLAG không halt); estDur chỉ để flag, v1 không
 // trim/split unit. FOREIGN_CHARS = ký tự ngoài Latin mở rộng (zh-leak).
@@ -153,15 +153,25 @@ export interface DubWindow {
 	end: number // seconds — speech window (word cuối .end)
 }
 
-// 1 Dub unit — đơn vị TTS đọc (GLOSSARY Dub unit): 1 Segment làm cơ sở, gộp
-// unit quá ngắn với neighbor (merge forward-only). ≠ Cue — đọc nguyên câu vắt
-// qua nhiều cue (cueIds giữ provenance).
+// 1 line đọc trong unit (dub-rhythm 01 — creator TtsTask.lines): 1 cue = 1
+// lần synth. window = cue timing word-anchored — anchor cho placement của
+// dub_fit (placeChunkLines), không phải slot cứng.
+export interface DubLine {
+	cueId: string
+	text: string // cue.text canonical NFC
+	window: DubWindow // cue.start/end
+}
+
+// 1 Dub unit — nhóm lines TTS đọc trên cùng speech window (GLOSSARY Dub unit):
+// 1 Segment làm cơ sở, gộp unit quá ngắn với neighbor (merge forward-only).
+// Unit KHÔNG còn là đơn vị synth — lines là (dub-rhythm 01).
 export interface DubUnit {
 	unitId: string // 'u-001'
 	segmentIds: string[]
-	text: string // textFinal canonical NFC của segment(s)
+	text: string // textFinal canonical NFC của segment(s) — join cue.text (provenance/debug)
 	window: DubWindow
 	cueIds: string[]
+	lines: DubLine[] // 1 cue = 1 line — đơn vị synth + placement
 	estDur: number // chars / dubPlan.cpsTTS — chỉ để flag EST_OVER
 	flags: DubPlanFlag[]
 }
@@ -171,18 +181,31 @@ export interface DubPlan {
 	units: DubUnit[]
 }
 
-// Flags dub_fit — mềm (không halt; HALT chỉ khi ffmpeg fail sinh file)
-export type DubFitFlag = 'ABSORBED' | 'TRUNCATED' | 'OVER_WINDOW'
+// Flags dub_fit — mềm (không halt; HALT chỉ khi ffmpeg fail sinh file).
+// ABSORBED bỏ ở dub-rhythm 02 — absorb 1 chiều thay bằng anchor placement;
+// FAST = speed vượt acceptSpeed (creator grade 1 — warn, không halt).
+export type DubFitFlag = 'FAST' | 'TRUNCATED' | 'OVER_WINDOW'
 
-// 1 dòng fit-report: quyết fit per unit; fittedDur đo từ wav thật
+// 1 line đã đặt trên timeline — placed interval là nguồn duck regions mux_dub
+// (dub-rhythm 03)
+export interface DubFitLineEntry {
+	cueId: string
+	start: number // placed start (giây)
+	end: number // placed end = start + fittedDur
+	realDur: number // đo từ wav thật (manifest)
+	fittedDur: number // đo từ wav thật sau speed/truncate
+	truncated: boolean
+}
+
+// 1 dòng fit-report per unit — speed/fast là quyết định CỦA CHUNK chứa unit
+// (dub-rhythm 02: 1 speed per chunk, creator _process_chunk)
 export interface DubFitReportEntry {
 	unitId: string
-	realDur: number
-	fittedDur: number // đo từ wav thật (sau speed/truncate)
-	absorbedMs: number
-	speed: number
-	truncated: boolean
-	flags: DubFitFlag[]
+	chunkIndex: number
+	speed: number // speed chung của chunk
+	fast: boolean // speed > acceptSpeed
+	flags: DubFitFlag[] // tổng hợp từ lines của unit (FAST chung chunk + per-line truncate)
+	lines: DubFitLineEntry[]
 }
 
 // dub/fit-report.json (shape chốt cứng §4.10); vocal-fitted.wav + report đủ 2 → done
@@ -190,16 +213,19 @@ export interface DubFitReport {
 	units: DubFitReportEntry[]
 }
 
-// 1 dòng manifest dub_tts — realDur đo từ wav thật (decode WAV header)
+// 1 dòng manifest dub_tts — PER LINE (dub-rhythm 01); realDur đo từ wav thật
+// (decode WAV header)
 export interface DubTtsManifestEntry {
 	unitId: string
-	file: string // 'u-001-a1b2c3d4.wav' (tên trong dub/tts/)
+	lineIndex: number // 0-based trong unit.lines
+	cueId: string
+	file: string // 'u-001-1-a1b2c3d4.wav' (tên trong dub/tts/)
 	realDur: number
 	voice: string // voice id (project config voice — model id)
 	model: string // model path resolved (PiperNativeTTS.getModelPath())
 }
 
-// dub/tts/manifest.json — done ⟺ liệt kê đủ mọi unit trong plan (§4.9)
+// dub/tts/manifest.json — done ⟺ liệt kê đủ mọi line của mọi unit trong plan (§4.9)
 export interface DubTtsManifest {
 	units: DubTtsManifestEntry[]
 }

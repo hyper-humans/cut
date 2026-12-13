@@ -32,7 +32,7 @@ interface SegSpec {
 
 const SEG_DEFAULTS = { minUnitDur: 1.0, maxMergeGap: 0.8, cpsTTS: 13 }
 
-function fixtureOf(segs: SegSpec[], cues: Array<{ id: string; segmentId: string }> = []) {
+function fixtureOf(segs: SegSpec[], cues: Array<{ id: string; segmentId: string; text?: string; start?: number; end?: number }> = []) {
 	const segments: SubtitleSegment[] = segs.map((s) => ({
 		id: s.id,
 		textFinal: s.textFinal,
@@ -49,18 +49,20 @@ function fixtureOf(segs: SegSpec[], cues: Array<{ id: string; segmentId: string 
 	const cueList: SubtitleCue[] = cues.map((c, i) => ({
 		id: c.id,
 		segmentId: c.segmentId,
-		text: 'x',
-		lines: ['x'],
-		start: segs[i]?.start ?? 0,
-		end: segs[i]?.end ?? 0,
+		text: c.text ?? 'x',
+		lines: [c.text ?? 'x'],
+		start: c.start ?? segs[i]?.start ?? 0,
+		end: c.end ?? segs[i]?.end ?? 0,
 		cps: 1,
 		flags: []
 	}))
 	return { segments, cues: cueList, transcriptSegments }
 }
 
-const planOf = (segs: SegSpec[], cues?: Array<{ id: string; segmentId: string }>) =>
-	planDubUnits({ ...fixtureOf(segs, cues), config: SEG_DEFAULTS })
+const planOf = (
+	segs: SegSpec[],
+	cues?: Array<{ id: string; segmentId: string; text?: string; start?: number; end?: number }>
+) => planDubUnits({ ...fixtureOf(segs, cues), config: SEG_DEFAULTS })
 
 // ── 1 unit per segment + window từ word timestamps ──────────────────────────
 
@@ -92,6 +94,53 @@ describe('planDubUnits — 1 unit per segment', () => {
 		expect(plan.units[0].text).toBe('ábc')
 		expect(plan.units[0].cueIds).toEqual(['cue-001', 'cue-002'])
 		expect(plan.units[0].segmentIds).toEqual(['seg-001'])
+	})
+})
+
+// ── lines — 1 cue = 1 line đọc (dub-rhythm 01) ───────────────────────────────
+
+describe('planDubUnits — lines per cue (dub-rhythm 01)', () => {
+	test('lines = cues của segment: text NFC, window = cue timing, thứ tự cue', () => {
+		const plan = planOf(
+			[{ id: 'seg-001', textFinal: 'cau mot cau hai', start: 0, end: 3 }],
+			[
+				{ id: 'cue-001', segmentId: 'seg-001', text: 'c\u00e2u m\u1ed9t', start: 0, end: 1.4 },
+				{ id: 'cue-002', segmentId: 'seg-001', text: 'cau hai', start: 1.5, end: 3 }
+			]
+		)
+		expect(plan.units[0].lines).toEqual([
+			{ cueId: 'cue-001', text: 'câu một', window: { start: 0, end: 1.4 } }, // NFC từ \u00e2/\u1ed9
+			{ cueId: 'cue-002', text: 'cau hai', window: { start: 1.5, end: 3 } }
+		])
+		expect(plan.units[0].cueIds).toEqual(['cue-001', 'cue-002'])
+	})
+
+	test('cue text decomposed → line text NFC (không raw giữ lại)', () => {
+		const plan = planOf(
+			[{ id: 'seg-001', textFinal: 'ábc', start: 0, end: 2 }],
+			[{ id: 'cue-001', segmentId: 'seg-001', text: 'a\u0301bc', start: 0, end: 2 }]
+		)
+		expect(plan.units[0].lines[0].text).toBe('ábc')
+	})
+
+	test('merge unit → lines nối theo thứ tự', () => {
+		const plan = planOf(
+			[
+				{ id: 'seg-001', textFinal: 'qua', start: 0.0, end: 0.6 },
+				{ id: 'seg-002', textFinal: 'đây', start: 0.9, end: 1.5 }
+			],
+			[
+				{ id: 'cue-001', segmentId: 'seg-001', text: 'qua', start: 0, end: 0.6 },
+				{ id: 'cue-002', segmentId: 'seg-002', text: 'đây', start: 0.9, end: 1.5 }
+			]
+		)
+		expect(plan.units[0].lines.map((l) => l.cueId)).toEqual(['cue-001', 'cue-002'])
+		expect(plan.units[0].lines.map((l) => l.text)).toEqual(['qua', 'đây'])
+	})
+
+	test('segment không có cue → lines rỗng (unit bỏ qua ở dub_fit)', () => {
+		const plan = planOf([{ id: 'seg-001', textFinal: 'không cue', start: 0, end: 2 }])
+		expect(plan.units[0].lines).toEqual([])
 	})
 })
 

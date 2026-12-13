@@ -86,7 +86,9 @@ export interface ProjectConfigData {
 	extractTerms?: { tokenBudget?: number; charsPerToken?: number }
 	subtitles?: { constraints?: Record<string, SubtitleConstraint>; style?: SubtitleStyle }
 	dubPlan?: { minUnitDur?: number; maxMergeGap?: number; cpsTTS?: Record<string, number> }
-	dubFit?: { absorbRatio?: number; gapFloor?: number; speedTolerance?: number; maxSpeed?: number }
+	// dub-rhythm 02 — shape mới (chunkGap/acceptSpeed); legacy row còn
+	// absorbRatio/gapFloor → deepMergeConfig bỏ qua keys lạ, keys mới từ defaults
+	dubFit?: { chunkGap?: number; speedTolerance?: number; acceptSpeed?: number; maxSpeed?: number }
 }
 
 export const projects = pgTable('projects', {

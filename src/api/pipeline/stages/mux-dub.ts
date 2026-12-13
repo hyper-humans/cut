@@ -7,8 +7,10 @@
 // bằng ĐÚNG encode params mux_sub); audio filter_complex: vocal aresample 48k
 // → loudnorm apply linear (measured) → volume=volumeVocal SAU loudnorm (đặt
 // trước thì bị loudnorm chỉnh lại thành vô nghĩa) → aresample 48k về lại (quirk
-// loudnorm output cố định 192 kHz); background aresample 48k → volume=
-// backgroundVolume (static, không ducking, không loudnorm); amix normalize=0 →
+// loudnorm output cố định 192 kHz); background aresample 48k → volume= duck
+// expression theo vùng unit phát (dub-quality 09: trong vùng = backgroundVolume,
+// ngoài vùng = full 1.0 — tiếng la/music ở gap không còn bị attenuate; plan +
+// fit-report là nguồn vùng, ramp ±50 ms chống click); amix normalize=0 →
 // alimiter limit -1 dBFS level=disabled → AAC LC 192k 48k stereo +faststart.
 // KHÔNG dub/mix.wav; dub.mp4 luôn burn-in mọi combo. Fail measure ok + encode
 // fail → measured vào detail của errors/mux_dub.json. ffmpeg cwd = project dir
@@ -20,12 +22,14 @@ import {
 	dubMp4Path,
 	dubVocalFittedPath,
 	mutedMp4Path,
+	readDubFitReport,
 	readMetadata,
 	subMp4Path,
 	viSrtPath
 } from '../artifacts'
 import type { SubtitleStyle } from '../../config/global-config'
 import type { StageContext, StageExecutor } from '../engine'
+import { buildDuckVolumeExpr, duckRegionsOfReport, type DuckRegion } from '../pure/dub-fit'
 import { ensureExit, runFfmpeg, stageError, type SpawnOptions } from '../spawn'
 import { AUDIO_AAC_ARGS, buildSubtitlesVf, CONTAINER_MP4_ARGS, formatNum, VIDEO_BURN_ARGS } from './mux-sub'
 
@@ -85,6 +89,10 @@ export interface MixFilterInput {
 	measured: LoudnormMeasured | null // null → fallback dynamic
 	volumeVocal: number
 	backgroundVolume: number
+	// Expression duck background (dub-quality 09) — vùng unit phát ép về
+	// backgroundVolume, ngoài vùng mở full 1.0 (music/SFX/tiếng la ở gap nghe
+	// nguyên trạng như bản gốc). null → static volume=backgroundVolume.
+	bgDuckExpr: string | null
 }
 
 export function buildMixFilterComplex(input: MixFilterInput): string {
@@ -95,7 +103,10 @@ export function buildMixFilterComplex(input: MixFilterInput): string {
 			? target
 			: `${target}:measured_I=${m.inputI}:measured_TP=${m.inputTp}:measured_LRA=${m.inputLra}:measured_thresh=${m.inputThresh}:offset=${m.targetOffset}:linear=true`
 	const vocal = `[1:a]aresample=48000,${vocalLoudnorm},aresample=48000,volume=${formatNum(input.volumeVocal)}[voc]`
-	const background = `[2:a]aresample=48000,volume=${formatNum(input.backgroundVolume)}[bg]`
+	const background =
+		input.bgDuckExpr !== null
+			? `[2:a]aresample=48000,volume='${input.bgDuckExpr}':eval=frame[bg]`
+			: `[2:a]aresample=48000,volume=${formatNum(input.backgroundVolume)}[bg]`
 	const mix = `[voc][bg]amix=inputs=2:normalize=0,alimiter=limit=${LIMITER_LINEAR}:level=disabled[aout]`
 	return `${vocal};${background};${mix}`
 }
@@ -132,6 +143,24 @@ export function buildMuxDubArgs(input: MuxDubArgsInput): string[] {
 		'-progress', 'pipe:1',
 		input.outPath
 	]
+}
+
+// ── Background duck expr (dub-quality 09 + dub-rhythm 03/05) — vùng speech
+// thật từ fit-report, GỘP PER CHUNK ──────────────────────────────────────────
+// Region = [firstLineStart, lastLineEnd] per CHUNK (fit-report chunkIndex) —
+// không phải per line: pause 0.15–0.3s giữa các line trong chunk chỉ là hơi thở,
+// background phồng lên rồi bị duck lại từng câu là pumping (user feedback
+// dub-rhythm: background lúc to lúc nhỏ). Trong chunk duck liền mạch; GIỮA
+// các chunk (gap thật ≥ chunkGap) background mở full nguyên trạng. Report =
+// nguồn DUY NHẤT; không đọc được → HALT, rỗng → không duck (static hợp lệ).
+
+async function backgroundDuckExprOf(ctx: StageContext): Promise<string | null> {
+	const report = await readDubFitReport(ctx.projectId)
+	if (!report) {
+		throw stageError('encode', 'dub/fit-report.json không đọc được — dub_fit phải done trước', { stageId: 'mux_dub' })
+	}
+	const regions = duckRegionsOfReport(report.units)
+	return buildDuckVolumeExpr(regions, ctx.config.backgroundVolume)
 }
 
 // ── Executor ─────────────────────────────────────────────────────────────────
@@ -193,7 +222,8 @@ export const muxDubStage: StageExecutor = {
 		const mix = buildMixFilterComplex({
 			measured,
 			volumeVocal: ctx.config.volumeVocal,
-			backgroundVolume: ctx.config.backgroundVolume
+			backgroundVolume: ctx.config.backgroundVolume,
+			bgDuckExpr: await backgroundDuckExprOf(ctx)
 		})
 		const args = buildMuxDubArgs({
 			videoSourcePath,

@@ -27,6 +27,8 @@ import { Button } from '../components/ui/button'
 function fmtCueTime(seconds: number): string {
 	const m = Math.floor(seconds / 60)
 	const s = seconds - m * 60
+	// 59.96 → toFixed(1) ra "60.0" — carry sang phút thay vì hiển thị 00:60.0
+	if (Math.round(s * 10) >= 600) return `${String(m + 1).padStart(2, '0')}:00.0`
 	return `${String(m).padStart(2, '0')}:${s.toFixed(1).padStart(4, '0')}`
 }
 
@@ -118,15 +120,15 @@ export function GateDetailCard(props: {
 	const invalidRows = isTermbase && entries !== null ? entries.filter((e) => !e.word.trim() || !e.vi.trim()).length : 0
 	const canSave = isTermbase && entries !== null && invalidRows === 0 && !busy
 	const stateChip = isApproved ? (
-		<span className="inline-flex items-center rounded-full border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700">
+		<span className="inline-flex items-center rounded-full border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[12px] font-medium text-emerald-700">
 			Đã duyệt
 		</span>
 	) : awaiting ? (
-		<span className="inline-flex items-center rounded-full border border-purple-300 bg-purple-50 px-2 py-0.5 text-[10px] font-medium text-purple-700">
+		<span className="inline-flex items-center rounded-full border border-purple-300 bg-purple-50 px-2 py-0.5 text-[12px] font-medium text-purple-700">
 			Chờ duyệt
 		</span>
 	) : (
-		<span className="inline-flex items-center rounded-full border border-slate-200 bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-500">
+		<span className="inline-flex items-center rounded-full border border-slate-200 bg-slate-100 px-2 py-0.5 text-[12px] font-medium text-slate-500">
 			Chưa tới lượt
 		</span>
 	)
@@ -162,7 +164,7 @@ export function GateDetailCard(props: {
 							{subsAction.label}
 						</Button>
 					) : (
-						<span className="text-[10.5px] text-slate-400">
+						<span className="text-[12px] text-slate-400">
 							{isTermbase ? '' : isApproved ? 'Đã duyệt — pipeline chạy tiếp' : 'Chưa tới lượt'}
 						</span>
 					)}
@@ -199,7 +201,7 @@ function TermbaseTable(props: {
 }) {
 	if (props.entries === null) {
 		return (
-			<p className="rounded-lg bg-slate-50 px-2.5 py-2.5 text-[11px] text-slate-400">
+			<p className="rounded-lg bg-slate-50 px-2.5 py-2.5 text-[12px] text-slate-400">
 				Chưa tới lượt — dữ liệu hiện sau khi Extract terms chạy xong.
 			</p>
 		)
@@ -223,15 +225,15 @@ function TermbaseTable(props: {
 	return (
 		<>
 			<div className={`${ROWS_GRID} pb-1.5`}>
-				<span className="text-center text-[10px] font-semibold tracking-wider text-slate-400 uppercase">#</span>
-				<span className="text-[10px] font-semibold tracking-wider text-slate-400 uppercase">Thuật ngữ (nguồn)</span>
-				<span className="text-[10px] font-semibold tracking-wider text-slate-400 uppercase">Bản dịch (vi)</span>
+				<span className="text-center text-[12px] font-semibold tracking-wider text-slate-400 uppercase">#</span>
+				<span className="text-[12px] font-semibold tracking-wider text-slate-400 uppercase">Thuật ngữ (nguồn)</span>
+				<span className="text-[12px] font-semibold tracking-wider text-slate-400 uppercase">Bản dịch (vi)</span>
 				<span />
 			</div>
 			<div className="space-y-1.5">
 				{props.entries.map((entry, index) => (
 					<div key={index} className={ROWS_GRID}>
-						<span aria-hidden="true" className="text-center font-mono text-[10px] text-slate-300 select-none">
+						<span aria-hidden="true" className="text-center font-mono text-[12px] text-slate-300 select-none">
 							{index + 1}
 						</span>
 						<input
@@ -261,13 +263,13 @@ function TermbaseTable(props: {
 					</div>
 				))}
 				{props.entries.length === 0 && (
-					<p className="rounded-lg border border-dashed border-slate-200 px-2.5 py-4 text-center text-[11px] text-slate-400">
+					<p className="rounded-lg border border-dashed border-slate-200 px-2.5 py-4 text-center text-[12px] text-slate-400">
 						Danh sách rỗng — translate sẽ dịch tự do. Bấm “+ Thêm dòng” để ép thuật ngữ.
 					</p>
 				)}
 			</div>
 			{props.invalidRows > 0 && (
-				<p className="mt-1.5 text-[10.5px] text-amber-700">
+				<p className="mt-1.5 text-[12px] text-amber-700">
 					{props.invalidRows} dòng chưa điền đủ — điền đủ rồi bấm Duyệt.
 				</p>
 			)}
@@ -278,7 +280,7 @@ function TermbaseTable(props: {
 function CueList(props: { cues: CueView[] | null }) {
 	if (!props.cues) {
 		return (
-			<p className="rounded-lg bg-slate-50 px-2.5 py-2.5 text-[11px] text-slate-400">
+			<p className="rounded-lg bg-slate-50 px-2.5 py-2.5 text-[12px] text-slate-400">
 				Chưa tới lượt — hiện sau khi Build subtitles chạy xong.
 			</p>
 		)
@@ -288,26 +290,26 @@ function CueList(props: { cues: CueView[] | null }) {
 			<ul className="divide-y divide-slate-100 overflow-hidden rounded-xl border border-slate-200 bg-white">
 				{props.cues.map((cue) => (
 					<li key={cue.id} className="flex items-baseline gap-2.5 px-2.5 py-1.5">
-						<span className="shrink-0 font-mono text-[10px] text-slate-400">
+						<span className="shrink-0 font-mono text-[12px] text-slate-400">
 							{fmtCueTime(cue.start)} → {fmtCueTime(cue.end)}
 						</span>
-						<span className="min-w-0 flex-1 text-[11px] text-slate-700">{cue.text}</span>
+						<span className="min-w-0 flex-1 text-[12px] text-slate-700">{cue.text}</span>
 						{cue.flags.length > 0 ? (
 							<span
-								className="shrink-0 rounded-full border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[9.5px] font-medium text-amber-700"
+								className="shrink-0 rounded-full border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[12px] font-medium text-amber-700"
 								title={cue.flags.join(', ')}
 							>
 								{cue.flags.join(', ')}
 							</span>
 						) : (
-							<span className="shrink-0 rounded-full border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[9.5px] text-slate-400">
+							<span className="shrink-0 rounded-full border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[12px] text-slate-400">
 								CPS {cue.cps}
 							</span>
 						)}
 					</li>
 				))}
 			</ul>
-			<p className="mt-1.5 text-[10.5px] text-slate-400">
+			<p className="mt-1.5 text-[12px] text-slate-400">
 				Chỉ xem — vi phạm CPS mềm chỉ được đánh dấu, không dừng pipeline.
 			</p>
 		</>

@@ -57,9 +57,9 @@ describe('getGlobalConfig', () => {
 		expect(cfg.dubPlan.minUnitDur).toBe(1.0)
 		expect(cfg.dubPlan.maxMergeGap).toBe(0.8)
 		expect(cfg.dubPlan.cpsTTS.vi).toBe(13)
-		expect(cfg.dubFit.absorbRatio).toBe(0.6)
-		expect(cfg.dubFit.gapFloor).toBe(1.2)
+		expect(cfg.dubFit.chunkGap).toBe(1.5) // dub-rhythm 02 — creator tolerance boundary
 		expect(cfg.dubFit.speedTolerance).toBe(0.2)
+		expect(cfg.dubFit.acceptSpeed).toBe(1.2) // creator accept — band chất lượng
 		expect(cfg.dubFit.maxSpeed).toBe(1.4)
 		expect(cfg.tts.defaultVoice).toBe('hub:doanhdoanh-vietnamese-vi-nmh19xx')
 		expect(cfg.mux.volumeVocal).toBe(1.0)
@@ -194,7 +194,19 @@ describe('resolveProjectConfig — ticket 05: CHỈ project row, credentials t�
 		expect(resolved.subtitles.constraints.vi).toEqual(DEFAULT_GLOBAL_CONFIG.subtitles.constraints.vi)
 		expect(resolved.subtitles.style).toEqual(DEFAULT_GLOBAL_CONFIG.subtitles.style)
 		expect(resolved.dubPlan).toEqual({ minUnitDur: 1.0, maxMergeGap: 0.8, cpsTTS: { vi: 13 } })
-		expect(resolved.dubFit).toEqual({ absorbRatio: 0.6, gapFloor: 1.2, speedTolerance: 0.2, maxSpeed: 1.4 })
+		expect(resolved.dubFit).toEqual({ chunkGap: 1.5, speedTolerance: 0.2, acceptSpeed: 1.2, maxSpeed: 1.4 })
+	})
+
+	test('row LEGACY dubFit shape cũ (absorbRatio/gapFloor) → keys mới từ defaults (keys cũ ride-along, consumers bỏ qua — dub-rhythm 02)', () => {
+		const legacyDubFit = { absorbRatio: 0.6, gapFloor: 1.2, speedTolerance: 0.2, maxSpeed: 1.4 } as unknown as NonNullable<
+			Project['config']
+		>['dubFit']
+		const resolved = resolveProjectConfig(DEFAULT_GLOBAL_CONFIG, row({ dubFit: legacyDubFit }))
+		// deepMergeConfig spread — keys cũ còn trong object nhưng không consumer nào đọc
+		expect(resolved.dubFit.chunkGap).toBe(1.5)
+		expect(resolved.dubFit.speedTolerance).toBe(0.2)
+		expect(resolved.dubFit.acceptSpeed).toBe(1.2)
+		expect(resolved.dubFit.maxSpeed).toBe(1.4)
 	})
 
 	test('row legacy thiếu 1 section → section đó CODE defaults; section có rồi → project thắng', async () => {

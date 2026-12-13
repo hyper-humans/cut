@@ -171,14 +171,14 @@ function StageNode(props: {
 			}}
 		>
 			<span
-				className={`flex w-[22px] shrink-0 items-center justify-center border-r text-[11px] font-bold ${
+				className={`flex w-[22px] shrink-0 items-center justify-center border-r text-[12px] font-bold ${
 					STAGE_NUM_CLASS[awaiting ? 'awaiting' : props.status] ?? STAGE_NUM_CLASS.pending
 				}`}
 			>
 				{stageNumber(props.node.id)}
 			</span>
 			<span className="flex min-w-0 flex-1 items-center justify-center px-1">
-				<span className="text-[10px] leading-tight font-semibold">{meta.label}</span>
+				<span className="text-[12px] leading-tight font-semibold">{meta.label}</span>
 			</span>
 			{running && (
 				<span
@@ -206,7 +206,7 @@ export function DagLegend() {
 		</span>
 	)
 	return (
-		<div className="flex items-center gap-2 text-[10px] text-slate-400">
+		<div className="flex items-center gap-2 text-[12px] text-slate-400">
 			{item(swatch('pending'), 'pending')}
 			{item(swatch('running'), 'running')}
 			{item(swatch('awaiting'), 'chờ duyệt')}

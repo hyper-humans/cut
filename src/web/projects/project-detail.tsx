@@ -197,7 +197,7 @@ export function ProjectDetailPage(props: {
 						<div className="mb-2 flex items-center justify-between gap-2">
 							<h2 className="text-xs font-semibold text-slate-800">
 								Pipeline{' '}
-								<span className="ml-1 font-mono text-[10px] font-normal text-slate-400">11 stage</span>
+								<span className="ml-1 font-mono text-[12px] font-normal text-slate-400">11 stage</span>
 							</h2>
 							<DagLegend />
 						</div>

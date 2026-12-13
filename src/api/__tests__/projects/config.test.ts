@@ -147,6 +147,9 @@ describe('PATCH /api/projects/:id/config', () => {
 		expect((await patch(pid, { targetLanguage: 42 })).status).toBe(400)
 		expect((await patch(pid, { outputs: { dub: 'yes' } })).status).toBe(400)
 		expect((await patch(pid, { volumeVocal: -1 })).status).toBe(400)
+		// backgroundVolume cap ≤ 1 (dub-quality 09): > 1 qua duck expression là
+		// boost TRONG vùng nói — ngược semantics
+		expect((await patch(pid, { backgroundVolume: 1.5 })).status).toBe(400)
 	})
 
 	test('project không tồn tại → 404', async () => {

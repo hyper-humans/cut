@@ -1,10 +1,12 @@
-// Tests executor dub_tts (ticket 07 — spec §4.9): sequential synth per unit
-// (session warm — createSynth đúng 1 lần khi có unit cần synth), per-unit
-// cache = chính filename hash8 (file tồn tại → skip, KHÔNG load session),
-// retry 3 attempt/unit → vẫn hỏng → throw phase 'synthesize', ffmpeg normalize
-// mono s16le 44.1 kHz (verify bằng ffprobe thật), manifest đủ mọi unit trong
-// plan + realDur đo từ wav thật (decode header), progress i/N, log per unit.
-// Live smoke cuối file chạy Piper thật (model cached OS cache — lần đầu mạng).
+// Tests executor dub_tts (ticket 07 + dub-rhythm 01 — spec §4.9): sequential
+// synth PER LINE (1 cue = 1 lần synth — session warm — createSynth đúng 1 lần
+// khi có line cần synth), per-line cache = chính filename hash8 (file tồn tại
+// → skip, KHÔNG load session), line text rỗng → silence 0.1s không synth,
+// retry 3 attempt/line → vẫn hỏng → throw phase 'synthesize', ffmpeg normalize
+// mono s16le 44.1 kHz (verify bằng ffprobe thật), manifest đủ mọi line mọi
+// unit trong plan + realDur đo từ wav thật (decode header), progress i/N,
+// log per line. Live smoke cuối file chạy Piper thật (model cached OS cache —
+// lần đầu mạng).
 import { mkdir, mkdtemp, readdir, rm, stat } from 'node:fs/promises'
 import * as path from 'node:path'
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
@@ -13,16 +15,15 @@ import { DEFAULT_GLOBAL_CONFIG, resolveProjectConfig, type ResolvedProjectConfig
 import {
 	dubTtsDir,
 	dubTtsManifestPath,
-	readDubPlan,
 	readDubTtsManifest,
 	writeDubPlan
 } from '@api/pipeline/artifacts'
-import { dubHash8, unitWavFileName } from '@api/pipeline/pure/dub-tts'
+import { dubHash8, lineWavFileName, SILENCE_FALLBACK_SECONDS } from '@api/pipeline/pure/dub-tts'
 import { makeSineWav } from '@api/__tests__/pipeline/wav-fixture.test-helper'
 import { probeMediaJson } from '@api/pipeline/stages/demux'
 import { dubTtsStage, type DubTtsDeps, type PiperSynthSession } from '@api/pipeline/stages/dub-tts'
 import type { StageContext } from '@api/pipeline/engine'
-import type { DubPlan } from '@api/pipeline/types'
+import type { DubLine, DubPlan, DubUnit } from '@api/pipeline/types'
 
 const PROJECT_ID = '33333333-3333-4333-8333-333333333333'
 const VOICE = 'test-voice'
@@ -33,16 +34,46 @@ const CONFIG: ResolvedProjectConfig = {
 	voice: VOICE
 }
 
+const lineOf = (cueId: string, text: string, start: number, end: number): DubLine => ({
+	cueId,
+	text,
+	window: { start, end }
+})
+
+const unitOf = (unitId: string, text: string, lines: DubLine[]): DubUnit => ({
+	unitId,
+	segmentIds: [`seg-${unitId.slice(-1).padStart(3, '0')}`],
+	text,
+	window: { start: lines[0]?.window.start ?? 0, end: lines[lines.length - 1]?.window.end ?? 1 },
+	cueIds: lines.map((l) => l.cueId),
+	lines,
+	estDur: 0.5,
+	flags: []
+})
+
 const planOf3: DubPlan = {
 	units: [
-		{ unitId: 'u-001', segmentIds: ['seg-001'], text: 'qua đây', window: { start: 0, end: 1.5 }, cueIds: [], estDur: 0.5, flags: [] },
-		{ unitId: 'u-002', segmentIds: ['seg-002'], text: 'tiếp theo nào', window: { start: 2, end: 3.5 }, cueIds: [], estDur: 1.0, flags: [] },
-		{ unitId: 'u-003', segmentIds: ['seg-003'], text: 'kết thúc', window: { start: 4, end: 5.5 }, cueIds: [], estDur: 0.6, flags: [] }
+		unitOf('u-001', 'qua đây', [lineOf('cue-001', 'qua đây', 0, 1.5)]),
+		unitOf('u-002', 'tiếp theo nào', [lineOf('cue-002', 'tiếp theo nào', 2, 3.5)]),
+		unitOf('u-003', 'kết thúc', [lineOf('cue-003', 'kết thúc', 4, 5.5)])
 	]
 }
 
 const fakeModelPath = '/models/fake.onnx'
 const wav22050 = () => makeSineWav({ sampleRate: 22050, channels: 1, seconds: 0.3, frequency: 300 })
+
+// ── Regression (dub thiếu tiếng — lồng tiếng chỉ còn vài mệnh đề) ────────────
+// Native espeak bridge của pipertts 1.3.0 cần espeak_TextToPhonemesWithTerminator
+// (API espeak-ng mà Homebrew 1.52 lẫn prebuild linux-x64 của package đều không
+// export) → dlsym fail → fallback single-clause: chỉ phonemize mệnh đề TRƯỚC
+// dấu phẩy ĐẦU TIÊN, phần còn lại của line bị drop lặng lẽ. Module phải ép
+// PIPER_ESPEAK_BRIDGE=0 (CLI phonemizer đọc đủ mọi clause) ngay lúc import —
+// loader đọc env đúng MỘT lần lúc getEspeakBridge() đầu rồi cache.
+describe('phonemizer guard — ép CLI thay native bridge', () => {
+	test('import dub-tts set PIPER_ESPEAK_BRIDGE=0 (trước getEspeakBridge đầu)', () => {
+		expect(process.env.PIPER_ESPEAK_BRIDGE).toBe('0')
+	})
+})
 
 interface FakeState {
 	voices: string[]
@@ -100,10 +131,10 @@ function makeCtx(): StageContext {
 	}
 }
 
-const fileNameOf = (unitId: string, text: string) => unitWavFileName(unitId, text, VOICE, VOICE)
+const fileNameOf = (unitId: string, lineIndex: number, text: string) => lineWavFileName(unitId, lineIndex, text, VOICE, VOICE)
 
 describe('dub_tts executor', () => {
-	test('happy path: 3 units → 3 wav 44.1k mono s16le + manifest đủ + progress i/N + log per unit', async () => {
+	test('happy path: 3 units × 1 line → 3 wav 44.1k mono s16le + manifest per line + progress i/N', async () => {
 		await writeDubPlan(PROJECT_ID, planOf3)
 		const deps = fakeDeps(async () => wav22050())
 		await dubTtsStage.run(makeCtx(), deps)
@@ -113,7 +144,9 @@ describe('dub_tts executor', () => {
 		expect(manifest!.units).toHaveLength(3)
 		for (const unit of planOf3.units) {
 			const entry = manifest!.units.find((e) => e.unitId === unit.unitId)!
-			expect(entry.file).toBe(fileNameOf(unit.unitId, unit.text))
+			expect(entry.lineIndex).toBe(0)
+			expect(entry.cueId).toBe(unit.lines[0].cueId)
+			expect(entry.file).toBe(fileNameOf(unit.unitId, 0, unit.lines[0].text))
 			expect(entry.voice).toBe(VOICE)
 			expect(entry.model).toBe(VOICE) // voice ↔ model 1:1 (§4.9) — manifest deterministic
 			expect(entry.realDur).toBeCloseTo(0.3, 1) // normalize giữ duration
@@ -122,19 +155,67 @@ describe('dub_tts executor', () => {
 			expect(probe.exitCode).toBe(0)
 			expect(probe.json?.streams?.[0]).toMatchObject({ codec_name: 'pcm_s16le', sample_rate: '44100', channels: 1 })
 		}
-		// progress i/N — 3 units
+		// progress i/N — 3 lines
 		expect(progress).toEqual([33, 67, 100])
-		// log per unit (synth per unit — taxonomy §7)
-		expect(logs.some((l) => l.includes('[1/3]') && l.includes('u-001'))).toBe(true)
+		// log per line (synth per line — taxonomy §7)
+		expect(logs.some((l) => l.includes('u-001#1 [1/3]'))).toBe(true)
 		expect(logs.some((l) => l.includes('[3/3]'))).toBe(true)
 	}, 30_000)
 
-	test('cache hit: file tồn tại đúng hash → skip synth unit đó, realDur đo từ file có sẵn', async () => {
+	test('1 unit nhiều lines → N synth calls, manifest lineIndex 0..N-1, file -1-/-2-', async () => {
+		const plan: DubPlan = {
+			units: [
+				unitOf('u-001', 'câu một câu hai', [
+					lineOf('cue-001', 'câu một', 0, 1.4),
+					lineOf('cue-002', 'câu hai', 1.5, 3.0)
+				])
+			]
+		}
+		await writeDubPlan(PROJECT_ID, plan)
+		const deps = fakeDeps(async () => wav22050())
+		await dubTtsStage.run(makeCtx(), deps)
+
+		expect(deps.state.synthCalls).toEqual(['câu một', 'câu hai'])
+		const manifest = await readDubTtsManifest(PROJECT_ID)
+		expect(manifest!.units).toHaveLength(2)
+		expect(manifest!.units[0]).toMatchObject({ unitId: 'u-001', lineIndex: 0, cueId: 'cue-001' })
+		expect(manifest!.units[0].file).toMatch(/^u-001-1-[0-9a-f]{8}\.wav$/)
+		expect(manifest!.units[1]).toMatchObject({ unitId: 'u-001', lineIndex: 1, cueId: 'cue-002' })
+		expect(manifest!.units[1].file).toMatch(/^u-001-2-[0-9a-f]{8}\.wav$/)
+		expect(progress).toEqual([50, 100])
+	}, 30_000)
+
+	test('line text rỗng → silence 0.1s (không synth, không fail)', async () => {
+		const plan: DubPlan = {
+			units: [
+				unitOf('u-001', 'gồm câu rỗng', [
+					lineOf('cue-001', 'có nội dung', 0, 1.4),
+					lineOf('cue-002', '   ', 1.5, 3.0)
+				])
+			]
+		}
+		await writeDubPlan(PROJECT_ID, plan)
+		const deps = fakeDeps(async () => wav22050())
+		await dubTtsStage.run(makeCtx(), deps)
+
+		expect(deps.state.synthCalls).toEqual(['có nội dung']) // line rỗng không synth
+		const manifest = await readDubTtsManifest(PROJECT_ID)
+		expect(manifest!.units).toHaveLength(2)
+		const silent = manifest!.units[1]
+		expect(silent.cueId).toBe('cue-002')
+		expect(silent.realDur).toBeCloseTo(SILENCE_FALLBACK_SECONDS, 3)
+		// silence file tồn tại đúng tên cache (text rỗng → hash của '   ' trimmed = '')
+		const exists = await stat(path.join(dubTtsDir(PROJECT_ID), silent.file))
+		expect(exists.isFile()).toBe(true)
+		expect(logs.some((l) => l.includes('text rỗng → silence'))).toBe(true)
+	}, 30_000)
+
+	test('cache hit: file tồn tại đúng hash → skip synth line đó, realDur đo từ file có sẵn', async () => {
 		await writeDubPlan(PROJECT_ID, planOf3)
 		// u-001 đã synth từ run trước (44.1k, dài hơn — 0.5s)
 		const cachedDir = dubTtsDir(PROJECT_ID)
 		await mkdir(cachedDir, { recursive: true })
-		const cachedName = fileNameOf('u-001', 'qua đây')
+		const cachedName = fileNameOf('u-001', 0, 'qua đây')
 		await Bun.write(path.join(cachedDir, cachedName), makeSineWav({ sampleRate: 44100, channels: 1, seconds: 0.5, frequency: 250 }))
 
 		const deps = fakeDeps(async () => wav22050())
@@ -151,7 +232,7 @@ describe('dub_tts executor', () => {
 		const cachedDir = dubTtsDir(PROJECT_ID)
 		await mkdir(cachedDir, { recursive: true })
 		for (const u of planOf3.units) {
-			await Bun.write(path.join(cachedDir, fileNameOf(u.unitId, u.text)), makeSineWav({ sampleRate: 44100, channels: 1, seconds: 0.3, frequency: 200 }))
+			await Bun.write(path.join(cachedDir, fileNameOf(u.unitId, 0, u.lines[0].text)), makeSineWav({ sampleRate: 44100, channels: 1, seconds: 0.3, frequency: 200 }))
 		}
 		const deps = fakeDeps(async () => wav22050())
 		await dubTtsStage.run(makeCtx(), deps)
@@ -161,7 +242,7 @@ describe('dub_tts executor', () => {
 		expect(manifest!.units).toHaveLength(3)
 	})
 
-	test('retry: synth hỏng 2 lần rồi ok → unit vẫn xong (tối đa 3 attempt)', async () => {
+	test('retry: synth hỏng 2 lần rồi ok → line vẫn xong (tối đa 3 attempt)', async () => {
 		await writeDubPlan(PROJECT_ID, { units: [planOf3.units[0]] })
 		let attempts = 0
 		const deps = fakeDeps(async () => {
@@ -206,7 +287,7 @@ describe('dub_tts executor', () => {
 		await writeDubPlan(PROJECT_ID, { units: [planOf3.units[0]] })
 		const cachedDir = dubTtsDir(PROJECT_ID)
 		await mkdir(cachedDir, { recursive: true })
-		await Bun.write(path.join(cachedDir, 'u-001-deadbeef.wav'), 'orphan cũ') // hash cũ
+		await Bun.write(path.join(cachedDir, 'u-001-1-deadbeef.wav'), 'orphan cũ') // hash cũ
 		await Bun.write(path.join(cachedDir, 'rác.txt'), 'không phải wav')
 
 		const deps = fakeDeps(async () => wav22050())
@@ -235,24 +316,17 @@ describe('dub_tts executor', () => {
 // ── Live smoke — Piper thật (bắt buộc ticket 07; model cached OS cache) ──────
 
 describe('live smoke — Piper thật (doanhdoanh vi)', () => {
-	test('synth 1 unit ngắn thật → wav 44.1k mono s16le + realDur hợp lệ', async () => {
+	test('synth 1 line ngắn thật → wav 44.1k mono s16le + realDur hợp lệ', async () => {
 		const plan: DubPlan = {
 			units: [
-				{
-					unitId: 'u-001',
-					segmentIds: ['seg-001'],
-					text: 'Xin chào, đây là bài kiểm tra giọng đọc.',
-					window: { start: 0, end: 3 },
-					cueIds: [],
-					estDur: 1,
-					flags: []
-				}
+				unitOf('u-001', 'Xin chào, đây là bài kiểm tra giọng đọc.', [
+					lineOf('cue-001', 'Xin chào, đây là bài kiểm tra giọng đọc.', 0, 3)
+				])
 			]
 		}
 		await writeDubPlan(PROJECT_ID, plan)
 		// voice default global (hub:doanhdoanh-vietnamese-vi-nmh19xx) — deps mặc định (Piper thật)
 		const ctx = makeCtx()
-		ctx.config = { ...CONFIG, voice: null as unknown as string } // resolve thực tế: defaultVoice global
 		// config.voice resolved không bao giờ null — dùng defaultVoice global trực tiếp:
 		ctx.config = { ...CONFIG, voice: DEFAULT_GLOBAL_CONFIG.tts.defaultVoice }
 		await dubTtsStage.run(ctx)
@@ -260,7 +334,11 @@ describe('live smoke — Piper thật (doanhdoanh vi)', () => {
 		const manifest = await readDubTtsManifest(PROJECT_ID)
 		expect(manifest!.units).toHaveLength(1)
 		const entry = manifest!.units[0]
-		expect(entry.realDur).toBeGreaterThan(0.3)
+		// Threshold regression comma: text 40ch có 1 dấu phẩy — đọc đủ ≈ 1.7–2.0s
+		// (đo thật 1.985s với sentenceSilence 0.25 — dub-quality 09); bridge native
+		// hỏng (fallback single-clause) chỉ còn "Xin chào," ≈ 0.8s (bug lồng tiếng
+		// thiếu tiếng) → 1.4 phân cách 2 trạng thái an toàn 2 chiều.
+		expect(entry.realDur).toBeGreaterThan(1.4)
 		expect(entry.voice).toBe('hub:doanhdoanh-vietnamese-vi-nmh19xx')
 		const probe = await probeMediaJson(path.join(dubTtsDir(PROJECT_ID), entry.file))
 		expect(probe.json?.streams?.[0]).toMatchObject({ codec_name: 'pcm_s16le', sample_rate: '44100', channels: 1 })

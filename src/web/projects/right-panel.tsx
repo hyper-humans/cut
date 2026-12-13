@@ -94,7 +94,7 @@ export function RightPanel(props: {
 			<section className="border-b border-slate-100 p-3.5">
 				<div className="mb-2 flex items-center justify-between gap-2">
 					<h2 className="text-xs font-semibold text-slate-800">Quick Preview</h2>
-					<div className="flex items-center gap-1 font-mono text-[10px]">
+					<div className="flex items-center gap-1 font-mono text-[12px]">
 						{(['sub', 'dub'] as HeroKind[]).map((kind) => (
 							<button
 								key={kind}
@@ -129,11 +129,11 @@ export function RightPanel(props: {
 							<span className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-sm text-slate-900 shadow-lg transition group-hover:scale-105">
 								▶
 							</span>
-							<span className="mt-1.5 rounded bg-black/70 px-2 py-0.5 font-mono text-[10px] text-white">{heroFile}</span>
+							<span className="mt-1.5 rounded bg-black/70 px-2 py-0.5 font-mono text-[12px] text-white">{heroFile}</span>
 						</button>
 					) : (
 						<div className="absolute inset-0 flex flex-col items-center justify-center px-4 text-center">
-							<span className="rounded-full bg-black/65 px-2.5 py-1 text-[11px] font-medium text-white">{heroMsg}</span>
+							<span className="rounded-full bg-black/65 px-2.5 py-1 text-[12px] font-medium text-white">{heroMsg}</span>
 						</div>
 					)}
 				</div>
@@ -143,9 +143,9 @@ export function RightPanel(props: {
 			<section className="border-b border-slate-100 p-3.5">
 				<div className="mb-2 flex items-baseline justify-between gap-2">
 					<h2 className="text-xs font-semibold text-slate-800">Deliverables</h2>
-					<span className="text-[10px] text-slate-400">Tên file trên disk giữ nguyên</span>
+					<span className="text-[12px] text-slate-400">Tên file trên disk giữ nguyên</span>
 				</div>
-				<p className="mb-2.5 text-[11px] text-slate-500">
+				<p className="mb-2.5 text-[12px] text-slate-500">
 					Sẵn sàng{' '}
 					<strong className="font-mono text-slate-800">
 						{readyCount}/{eligibleCount}
@@ -157,12 +157,12 @@ export function RightPanel(props: {
 						<li key={d.name} className={`flex items-center justify-between gap-2 px-2.5 py-2 ${d.skipped ? 'bg-slate-50/70 opacity-65' : ''}`}>
 							<div className="min-w-0 flex-1">
 								<div className="flex items-center gap-1.5">
-									<span className={`text-[10px] ${d.ready ? 'text-indigo-600' : 'text-slate-400'}`}>{d.video ? '▶' : '≡'}</span>
+									<span className={`text-[12px] ${d.ready ? 'text-indigo-600' : 'text-slate-400'}`}>{d.video ? '▶' : '≡'}</span>
 									<span className={`truncate text-xs font-medium ${d.ready ? 'text-slate-900' : 'text-slate-500'}`}>
 										{d.label}
 									</span>
 								</div>
-								<div className="mt-0.5 flex items-center gap-1.5 pl-4 font-mono text-[10.5px] text-slate-400">
+								<div className="mt-0.5 flex items-center gap-1.5 pl-4 font-mono text-[12px] text-slate-400">
 									<span className="truncate">{d.name}</span>
 								</div>
 							</div>
@@ -171,7 +171,7 @@ export function RightPanel(props: {
 									<button
 										type="button"
 										onClick={() => setPlaying(d.name)}
-										className="rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 transition hover:border-indigo-300 hover:text-indigo-700"
+										className="rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[12px] font-medium text-slate-700 transition hover:border-indigo-300 hover:text-indigo-700"
 									>
 										Xem
 									</button>
@@ -181,18 +181,18 @@ export function RightPanel(props: {
 										href={mediaUrl(props.projectId, d.name)}
 										download={d.name}
 										title={`Tải ${d.name}`}
-										className="rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-[11px] font-medium text-slate-600 transition hover:border-indigo-300 hover:text-indigo-700"
+										className="rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-[12px] font-medium text-slate-600 transition hover:border-indigo-300 hover:text-indigo-700"
 									>
 										↓
 									</a>
 								)}
 								{d.skipped && (
-									<span title={d.skipNote} className="rounded-full border border-slate-200 bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-500">
+									<span title={d.skipNote} className="rounded-full border border-slate-200 bg-slate-100 px-2 py-0.5 text-[12px] font-medium text-slate-500">
 										skipped
 									</span>
 								)}
 								{!d.ready && !d.skipped && (
-									<span className="rounded-full border border-dashed border-slate-300 bg-slate-50 px-2 py-0.5 text-[10px] text-slate-400">
+									<span className="rounded-full border border-dashed border-slate-300 bg-slate-50 px-2 py-0.5 text-[12px] text-slate-400">
 										chưa tạo
 									</span>
 								)}
@@ -210,7 +210,7 @@ export function RightPanel(props: {
 						<button
 							type="button"
 							onClick={() => setRawConfig((v) => !v)}
-							className="rounded-md border border-slate-200 bg-white px-2 py-0.5 font-mono text-[10px] font-medium text-slate-600 transition hover:bg-slate-50 hover:text-slate-900"
+							className="rounded-md border border-slate-200 bg-white px-2 py-0.5 font-mono text-[12px] font-medium text-slate-600 transition hover:bg-slate-50 hover:text-slate-900"
 						>
 							{'{ } Raw'}
 						</button>
@@ -234,7 +234,7 @@ export function RightPanel(props: {
 											type="button"
 											disabled={toggling}
 											onClick={() => handleToggleOutput(key)}
-											className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10.5px] font-medium transition ${
+											className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[12px] font-medium transition ${
 												outputs[key]
 													? 'border-indigo-300 bg-indigo-50 text-indigo-700'
 													: 'border-slate-200 bg-slate-50 text-slate-400'
@@ -245,12 +245,12 @@ export function RightPanel(props: {
 									))}
 								</div>
 							</div>
-							<p className="text-[10px] text-slate-400">
+							<p className="text-[12px] text-slate-400">
 								Outputs toggles sửa được (map quyết 5) — tắt subtitles → mux_sub + vi.srt skipped ngay trên DAG.
 							</p>
 						</div>
 					) : (
-						<pre className="thin-scroll max-h-64 overflow-y-auto rounded-lg border border-slate-800 bg-slate-900 p-2.5 font-mono text-[10.5px] leading-relaxed whitespace-pre-wrap text-slate-300">
+						<pre className="thin-scroll max-h-64 overflow-y-auto rounded-lg border border-slate-800 bg-slate-900 p-2.5 font-mono text-[12px] leading-relaxed whitespace-pre-wrap text-slate-300">
 							{JSON.stringify(props.config, null, 2)}
 						</pre>
 					)}
@@ -261,7 +261,7 @@ export function RightPanel(props: {
 			{playing && (
 				<Modal ariaLabel={`Xem ${playing}`} title={playing} onClose={() => setPlaying(null)} className="max-w-3xl">
 					<video controls autoPlay src={mediaUrl(props.projectId, playing)} className="aspect-video w-full rounded-lg bg-black" />
-					<p className="mt-3 border-t border-slate-200 pt-3 text-[11px] text-slate-500">
+					<p className="mt-3 border-t border-slate-200 pt-3 text-[12px] text-slate-500">
 						{props.metadataDuration != null && (
 							<span className="mr-3 font-mono">Thời lượng: {formatDuration(props.metadataDuration)}</span>
 						)}
@@ -276,8 +276,8 @@ export function RightPanel(props: {
 function ConfigRow(props: { label: string; value: string }) {
 	return (
 		<div className="flex items-center justify-between gap-2">
-			<span className="text-slate-500">{props.label}</span>
-			<span className="min-w-0 truncate text-right font-mono text-[11px] text-slate-800" title={props.value}>
+			<span className="shrink-0 whitespace-nowrap text-slate-500">{props.label}</span>
+			<span className="min-w-0 truncate text-right font-mono text-[12px] text-slate-800" title={props.value}>
 				{props.value}
 			</span>
 		</div>

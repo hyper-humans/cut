@@ -26,7 +26,7 @@ _Avoid_: step, node (khi nói bước biến đổi)
 File kết quả bất biến giữa các **Stage**, sống trong project dir. Outputs còn trên disk là điều kiện integrity cho `done` (state machine v2 — pipeline-run-controls 02).
 
 **Segment**:
-Câu trọn vẹn cắt từ transcript — đơn vị cho Translate và cho TTS đọc (**Dub unit**). 1 Segment → 1..n **Cue**.
+Câu trọn vẹn cắt từ transcript — đơn vị cho Translate và cho **Dub unit**. 1 Segment → 1..n **Cue**.
 _Avoid_: sentence (khi nói đơn vị đã chuẩn hóa), câu ASR thô (provider sentences chưa chuẩn hóa)
 
 **Chunk**:
@@ -77,8 +77,12 @@ Cách phụ đề xuất hiện trong output video: **Cue** được render th�
 _Avoid_: hardsub, hardcode (khi nói phụ đề trong pipeline — dùng burn-in)
 
 **Dub unit**:
-Đơn vị TTS đọc: 1 **Segment** làm cơ sở, gộp unit quá ngắn với neighbor. Dub unit ≠ **Cue** — TTS đọc nguyên câu vắt qua nhiều cue.
+Nhóm lines giọng đọc trên cùng speech window: 1 **Segment** làm cơ sở, gộp unit quá ngắn với neighbor. Không còn là đơn vị synth từ dub-rhythm — **Dub line** là.
 _Avoid_: dub segment
+
+**Dub line**:
+Đơn vị TTS đọc (dub-rhythm): 1 **Cue** = 1 lần synth — text = cue text, timing cue = anchor placement của dub_fit (line phát tại max(line trước kết thúc, cue.start)). Nhịp nghỉ giữa câu theo timing gốc khi còn vừa; tràn → chunk xếp sát nhau.
+_Avoid_: line phụ đề (line render ≤2 dòng của cue — khác)
 
 **CPS (characters per second)**:
 Tốc độ đọc phụ đề đo theo ký tự trên mỗi giây hiển thị; Netflix vi quy định tối đa 17 CPS (adult), 13 CPS (children). Là constraint trung tâm của **Time budget** — vi phạm còn lại sau polish được flag trong **Cue**, không dừng pipeline.

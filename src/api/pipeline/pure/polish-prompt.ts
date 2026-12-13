@@ -47,6 +47,7 @@ import { charLen } from './line-split'
 import { getFreeTranslationRules } from './free-translation-rules'
 import { getHanVietPolicyPrompt } from './hanviet-policy'
 import { languageDisplayName } from './language-display-name'
+import { getViNaturalnessRulesPrompt } from './vi-naturalness-rules'
 
 // ── Hằng số thuật toán (Phụ lục A — hardcode, không config) ─────────────────
 
@@ -114,6 +115,13 @@ export function buildPolishBatchPrompt(input: PolishBatchPromptInput): string {
 	lines.push(
 		`MANDATE REORDER — bản dịch hiện tại là literal dịch máy, có thể SAI thứ tự từ (dịch word-by-word theo tiếng ${src}). Nguyên văn tiếng ${src} là nguồn nghĩa duy nhất: hiểu nghĩa qua nguyên văn, viết tiếng ${tgt} tự nhiên theo ngữ pháp tiếng ${tgt}, KHÔNG bám thứ tự từ của bản dịch hiện tại.`,
 	)
+	// VI Naturalness Rules — 3 pattern calque zh→vi thật đã lọt qua polish cũ
+	// (dub-quality 09): gate zh→vi như Hán Việt Policy, cặp khác bỏ trống.
+	const viNaturalness = getViNaturalnessRulesPrompt(input.sourceLanguage, input.targetLanguage)
+	if (viNaturalness) {
+		lines.push(viNaturalness)
+		lines.push('')
+	}
 	lines.push('')
 	lines.push(
 		`Nguyên văn tiếng ${src} đã cắt thành ${input.chunks.length} chunk (kèm budget ký tự) — viết ĐÚNG 1 dòng tiếng ${tgt} cho MỖI chunk, giữ thứ tự, không gộp chunk, không bỏ chunk; nội dung của chunk nào ở nguyên chunk đó (không chuyển từ/ý sang chunk khác):`,

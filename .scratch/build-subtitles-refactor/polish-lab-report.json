@@ -1,0 +1,537 @@
+{
+  "reports": [
+    {
+      "segmentId": "seg-001",
+      "chunkCount": 3,
+      "fitAttempt1": false,
+      "attemptsUsed": 3,
+      "chunks": [
+        {
+          "zh": "星源古墟之内，",
+          "budgetVi": 16,
+          "windowDur": 1.08,
+          "attempts": [
+            25,
+            25,
+            19
+          ],
+          "bestChars": 19,
+          "bestText": "Tinh Nguyên Cổ Khư,",
+          "fit": false,
+          "estCps": 17.6
+        },
+        {
+          "zh": "我与失散许久的好兄弟乌鸦终于重逢，",
+          "budgetVi": 38,
+          "windowDur": 2.52,
+          "attempts": [
+            45,
+            35,
+            35
+          ],
+          "bestChars": 35,
+          "bestText": "ta gặp lại huynh đệ Ô Nha thất lạc,",
+          "fit": true,
+          "estCps": 13.9
+        },
+        {
+          "zh": "却遭到四族数十尊战王的联手镇压。",
+          "budgetVi": 39,
+          "windowDur": 2.56,
+          "attempts": [
+            55,
+            41,
+            35
+          ],
+          "bestChars": 35,
+          "bestText": "bị chục Chiến Vương Tứ Tộc trấn áp.",
+          "fit": true,
+          "estCps": 13.7
+        }
+      ],
+      "texts": [
+        "Tinh Nguyên Cổ Khư,",
+        "ta gặp lại huynh đệ Ô Nha thất lạc,",
+        "bị chục Chiến Vương Tứ Tộc trấn áp."
+      ],
+      "logs": [
+        "seg-001 attempt=1 ok latencyMs=718 usage {prompt: 1526, completion: 73, total: 1599}",
+        "seg-001 attempt=1 ok latencyMs=615 usage {prompt: 1889, completion: 63, total: 1952}",
+        "seg-001 attempt=1 ok latencyMs=511 usage {prompt: 969, completion: 58, total: 1027}"
+      ]
+    },
+    {
+      "segmentId": "seg-002",
+      "chunkCount": 2,
+      "fitAttempt1": false,
+      "attemptsUsed": 3,
+      "chunks": [
+        {
+          "zh": "危急关头，我们兄弟二人并肩作战，",
+          "budgetVi": 34,
+          "windowDur": 2.28,
+          "attempts": [
+            49,
+            41,
+            38
+          ],
+          "bestChars": 38,
+          "bestText": "Nguy cấp, huynh đệ sát cánh chiến đấu,",
+          "fit": false,
+          "estCps": 16.7
+        },
+        {
+          "zh": "配合无间。",
+          "budgetVi": 13,
+          "windowDur": 0.88,
+          "attempts": [
+            21,
+            19,
+            19
+          ],
+          "bestChars": 19,
+          "bestText": "phối hợp khít khao.",
+          "fit": false,
+          "estCps": 21.6
+        }
+      ],
+      "texts": [
+        "Nguy cấp, huynh đệ sát cánh chiến đấu,",
+        "phối hợp khít khao."
+      ],
+      "logs": [
+        "seg-002 attempt=1 ok latencyMs=520 usage {prompt: 1364, completion: 43, total: 1407}",
+        "seg-002 attempt=1 ok latencyMs=504 usage {prompt: 1625, completion: 39, total: 1664}",
+        "seg-002 attempt=1 ok latencyMs=484 usage {prompt: 850, completion: 38, total: 888}"
+      ]
+    },
+    {
+      "segmentId": "seg-003",
+      "chunkCount": 2,
+      "fitAttempt1": false,
+      "attemptsUsed": 3,
+      "chunks": [
+        {
+          "zh": "我一拳轰碎暗族三大战王防守的同时，",
+          "budgetVi": 43,
+          "windowDur": 2.84,
+          "attempts": [
+            53,
+            53,
+            49
+          ],
+          "bestChars": 49,
+          "bestText": "Ta một quyền phá phòng thủ ba Chiến Vương Ám Tộc,",
+          "fit": false,
+          "estCps": 17.3
+        },
+        {
+          "zh": "乌鸦的最强杀招已然蓄势成型。",
+          "budgetVi": 42,
+          "windowDur": 2.8,
+          "attempts": [
+            48,
+            44,
+            44
+          ],
+          "bestChars": 44,
+          "bestText": "sát chiêu mạnh nhất của Ô Nha đã thành hình.",
+          "fit": false,
+          "estCps": 15.7
+        }
+      ],
+      "texts": [
+        "Ta một quyền phá phòng thủ ba Chiến Vương Ám Tộc,",
+        "sát chiêu mạnh nhất của Ô Nha đã thành hình."
+      ],
+      "logs": [
+        "seg-003 attempt=1 ok latencyMs=737 usage {prompt: 1472, completion: 52, total: 1524}",
+        "seg-003 attempt=1 ok latencyMs=483 usage {prompt: 1741, completion: 50, total: 1791}",
+        "seg-003 attempt=1 ok latencyMs=527 usage {prompt: 921, completion: 47, total: 968}"
+      ]
+    },
+    {
+      "segmentId": "seg-004",
+      "chunkCount": 1,
+      "fitAttempt1": true,
+      "attemptsUsed": 1,
+      "chunks": [
+        {
+          "zh": "杀意归一。",
+          "budgetVi": 23,
+          "windowDur": 1.56,
+          "attempts": [
+            15
+          ],
+          "bestChars": 15,
+          "bestText": "Sát Ý Quy Nhất.",
+          "fit": true,
+          "estCps": 9.6
+        }
+      ],
+      "texts": [
+        "Sát Ý Quy Nhất."
+      ],
+      "logs": [
+        "seg-004 attempt=1 ok latencyMs=326 usage {prompt: 1382, completion: 15, total: 1397}"
+      ]
+    },
+    {
+      "segmentId": "seg-005",
+      "chunkCount": 1,
+      "fitAttempt1": true,
+      "attemptsUsed": 1,
+      "chunks": [
+        {
+          "zh": "一剑断三臂，此子好狠的手段。",
+          "budgetVi": 63,
+          "windowDur": 4.12,
+          "attempts": [
+            51
+          ],
+          "bestChars": 51,
+          "bestText": "Một kiếm chém đứt ba cánh tay, tên này thật độc ác.",
+          "fit": true,
+          "estCps": 12.4
+        }
+      ],
+      "texts": [
+        "Một kiếm chém đứt ba cánh tay, tên này thật độc ác."
+      ],
+      "logs": [
+        "seg-005 attempt=1 ok latencyMs=618 usage {prompt: 1341, completion: 33, total: 1374}"
+      ]
+    },
+    {
+      "segmentId": "seg-006",
+      "chunkCount": 3,
+      "fitAttempt1": false,
+      "attemptsUsed": 3,
+      "chunks": [
+        {
+          "zh": "霎时间，",
+          "budgetVi": 11,
+          "windowDur": 0.72,
+          "attempts": [
+            9,
+            9,
+            9
+          ],
+          "bestChars": 9,
+          "bestText": "Chớp mắt,",
+          "fit": true,
+          "estCps": 12.5
+        },
+        {
+          "zh": "所有战王的目光纷纷落向那三道断臂身影，",
+          "budgetVi": 41,
+          "windowDur": 2.68,
+          "attempts": [
+            55,
+            44,
+            40
+          ],
+          "bestChars": 40,
+          "bestText": "Mọi Chiến Vương nhìn về ba bóng cụt tay,",
+          "fit": true,
+          "estCps": 14.9
+        },
+        {
+          "zh": "脸上写满了难以置信。",
+          "budgetVi": 23,
+          "windowDur": 1.52,
+          "attempts": [
+            24,
+            19,
+            19
+          ],
+          "bestChars": 19,
+          "bestText": "mặt đầy vẻ khó tin.",
+          "fit": true,
+          "estCps": 12.5
+        }
+      ],
+      "texts": [
+        "Chớp mắt,",
+        "Mọi Chiến Vương nhìn về ba bóng cụt tay,",
+        "mặt đầy vẻ khó tin."
+      ],
+      "logs": [
+        "seg-006 attempt=1 ok latencyMs=623 usage {prompt: 1464, completion: 55, total: 1519}",
+        "seg-006 attempt=1 ok latencyMs=606 usage {prompt: 1759, completion: 47, total: 1806}",
+        "seg-006 attempt=1 ok latencyMs=446 usage {prompt: 907, completion: 45, total: 952}"
+      ]
+    },
+    {
+      "segmentId": "seg-007",
+      "chunkCount": 3,
+      "fitAttempt1": false,
+      "attemptsUsed": 3,
+      "chunks": [
+        {
+          "zh": "要知道，他们三位可都是法则圆满、",
+          "budgetVi": 33,
+          "windowDur": 2.16,
+          "attempts": [
+            48,
+            34,
+            34
+          ],
+          "bestChars": 34,
+          "bestText": "Ba người họ đều Pháp Tắc Viên Mãn,",
+          "fit": false,
+          "estCps": 15.7
+        },
+        {
+          "zh": "肉身无瑕的半步星主，",
+          "budgetVi": 21,
+          "windowDur": 1.4,
+          "attempts": [
+            33,
+            33,
+            33
+          ],
+          "bestChars": 33,
+          "bestText": "Nhục Thân Vô Hà, Bán Bộ Tinh Chủ,",
+          "fit": false,
+          "estCps": 23.6
+        },
+        {
+          "zh": "即便在整个四族战场也是最顶尖的强者。",
+          "budgetVi": 44,
+          "windowDur": 2.92,
+          "attempts": [
+            56,
+            42,
+            42
+          ],
+          "bestChars": 42,
+          "bestText": "khắp Tứ Tộc Chiến Trường cũng là đỉnh cấp.",
+          "fit": true,
+          "estCps": 14.4
+        }
+      ],
+      "texts": [
+        "Ba người họ đều Pháp Tắc Viên Mãn,",
+        "Nhục Thân Vô Hà, Bán Bộ Tinh Chủ,",
+        "khắp Tứ Tộc Chiến Trường cũng là đỉnh cấp."
+      ],
+      "logs": [
+        "seg-007 attempt=1 ok latencyMs=680 usage {prompt: 1554, completion: 76, total: 1630}",
+        "seg-007 attempt=1 ok latencyMs=716 usage {prompt: 1923, completion: 68, total: 1991}",
+        "seg-007 attempt=1 ok latencyMs=716 usage {prompt: 1001, completion: 68, total: 1069}"
+      ]
+    },
+    {
+      "segmentId": "seg-008",
+      "chunkCount": 1,
+      "fitAttempt1": true,
+      "attemptsUsed": 1,
+      "chunks": [
+        {
+          "zh": "该死！",
+          "budgetVi": 12,
+          "windowDur": 0.84,
+          "attempts": [
+            10
+          ],
+          "bestChars": 10,
+          "bestText": "Chết tiệt!",
+          "fit": true,
+          "estCps": 11.9
+        }
+      ],
+      "texts": [
+        "Chết tiệt!"
+      ],
+      "logs": [
+        "seg-008 attempt=1 ok latencyMs=291 usage {prompt: 1305, completion: 12, total: 1317}"
+      ]
+    },
+    {
+      "segmentId": "seg-009",
+      "chunkCount": 2,
+      "fitAttempt1": false,
+      "attemptsUsed": 3,
+      "chunks": [
+        {
+          "zh": "暗族第一战王死死捂住右肩，",
+          "budgetVi": 31,
+          "windowDur": 2.04,
+          "attempts": [
+            45,
+            45,
+            40
+          ],
+          "bestChars": 40,
+          "bestText": "Ám Tộc Đệ Nhất Chiến Vương bịt vai phải,",
+          "fit": false,
+          "estCps": 19.6
+        },
+        {
+          "zh": "鲜血不断从断臂之处喷涌而出。",
+          "budgetVi": 35,
+          "windowDur": 2.32,
+          "attempts": [
+            53,
+            37,
+            27
+          ],
+          "bestChars": 27,
+          "bestText": "máu trào ra từ chỗ đứt tay.",
+          "fit": true,
+          "estCps": 11.6
+        }
+      ],
+      "texts": [
+        "Ám Tộc Đệ Nhất Chiến Vương bịt vai phải,",
+        "máu trào ra từ chỗ đứt tay."
+      ],
+      "logs": [
+        "seg-009 attempt=1 ok latencyMs=740 usage {prompt: 1470, completion: 56, total: 1526}",
+        "seg-009 attempt=1 ok latencyMs=608 usage {prompt: 1744, completion: 49, total: 1793}",
+        "seg-009 attempt=1 ok latencyMs=719 usage {prompt: 924, completion: 41, total: 965}"
+      ]
+    },
+    {
+      "segmentId": "seg-010",
+      "chunkCount": 3,
+      "fitAttempt1": false,
+      "attemptsUsed": 3,
+      "chunks": [
+        {
+          "zh": "旁边另外两位暗族战王同样面目扭曲，",
+          "budgetVi": 40,
+          "windowDur": 2.64,
+          "attempts": [
+            51,
+            53,
+            53
+          ],
+          "bestChars": 51,
+          "bestText": "Hai Chiến Vương Ám Tộc kế bên cũng mặt mày vặn vẹo,",
+          "fit": false,
+          "estCps": 19.3
+        },
+        {
+          "zh": "原本雄浑至极的气息此刻",
+          "budgetVi": 28,
+          "windowDur": 1.84,
+          "attempts": [
+            32,
+            24,
+            24
+          ],
+          "bestChars": 24,
+          "bestText": "khí tức vốn hùng hậu giờ",
+          "fit": true,
+          "estCps": 13
+        },
+        {
+          "zh": "已然变得紊乱不堪。",
+          "budgetVi": 19,
+          "windowDur": 1.28,
+          "attempts": [
+            27,
+            20,
+            21
+          ],
+          "bestChars": 20,
+          "bestText": "đã hỗn loạn vô cùng.",
+          "fit": false,
+          "estCps": 15.6
+        }
+      ],
+      "texts": [
+        "Hai Chiến Vương Ám Tộc kế bên cũng mặt mày vặn vẹo,",
+        "khí tức vốn hùng hậu giờ",
+        "đã hỗn loạn vô cùng."
+      ],
+      "logs": [
+        "seg-010 attempt=1 ok latencyMs=815 usage {prompt: 1493, completion: 70, total: 1563}",
+        "seg-010 attempt=1 ok latencyMs=819 usage {prompt: 1854, completion: 64, total: 1918}",
+        "seg-010 attempt=1 ok latencyMs=714 usage {prompt: 942, completion: 62, total: 1004}"
+      ]
+    },
+    {
+      "segmentId": "seg-011",
+      "chunkCount": 4,
+      "fitAttempt1": false,
+      "attemptsUsed": 3,
+      "chunks": [
+        {
+          "zh": "而另一侧，我与乌鸦的情况也好不到哪去，",
+          "budgetVi": 40,
+          "windowDur": 2.64,
+          "attempts": [
+            45,
+            40,
+            40
+          ],
+          "bestChars": 40,
+          "bestText": "Bên kia, ta và Ô Nha cũng chẳng khá hơn,",
+          "fit": true,
+          "estCps": 15.2
+        },
+        {
+          "zh": "生物战甲表面布满了密密麻麻的裂纹，",
+          "budgetVi": 36,
+          "windowDur": 2.4,
+          "attempts": [
+            45,
+            41,
+            33
+          ],
+          "bestChars": 33,
+          "bestText": "Sinh Vật Chiến Giáp nứt chi chít,",
+          "fit": true,
+          "estCps": 13.8
+        },
+        {
+          "zh": "大片漆黑组织虽然还在不断蠕动，",
+          "budgetVi": 31,
+          "windowDur": 2.08,
+          "attempts": [
+            47,
+            35,
+            23
+          ],
+          "bestChars": 23,
+          "bestText": "mảng đen vẫn ngọ nguậy,",
+          "fit": true,
+          "estCps": 11.1
+        },
+        {
+          "zh": "却始终……",
+          "budgetVi": 5,
+          "windowDur": 0.39,
+          "attempts": [
+            10,
+            10,
+            6
+          ],
+          "bestChars": 6,
+          "bestText": "nhưng…",
+          "fit": false,
+          "estCps": 15.4
+        }
+      ],
+      "texts": [
+        "Bên kia, ta và Ô Nha cũng chẳng khá hơn,",
+        "Sinh Vật Chiến Giáp nứt chi chít,",
+        "mảng đen vẫn ngọ nguậy,",
+        "nhưng…"
+      ],
+      "logs": [
+        "seg-011 attempt=1 ok latencyMs=721 usage {prompt: 1534, completion: 88, total: 1622}",
+        "seg-011 attempt=1 ok latencyMs=715 usage {prompt: 1984, completion: 76, total: 2060}",
+        "seg-011 attempt=1 ok latencyMs=659 usage {prompt: 984, completion: 62, total: 1046}"
+      ]
+    }
+  ],
+  "usageTotals": {
+    "prompt": 37922,
+    "completion": 1450,
+    "total": 39372
+  }
+}

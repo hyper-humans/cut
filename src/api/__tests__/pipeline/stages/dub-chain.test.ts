@@ -122,13 +122,16 @@ describe('integration dub chain plan → tts → fit (Piper thật)', () => {
 		expect(plan!.units[0].window).toEqual({ start: 0.1, end: 2.9 })
 		expect(plan!.units[0].cueIds).toEqual(['cue-001', 'cue-002'])
 		expect(plan!.units[1].cueIds).toEqual(['cue-003'])
+		// lines per cue (dub-rhythm 01) — 1 cue = 1 line đọc
+		expect(plan!.units[0].lines.map((l) => l.cueId)).toEqual(['cue-001', 'cue-002'])
+		expect(plan!.units[1].lines.map((l) => l.cueId)).toEqual(['cue-003'])
 
 		// ── dub_tts — Piper thật (model cached OS cache)
 		await dubTtsStage.run(makeCtx('dub_tts'))
 		const manifest = await readDubTtsManifest(PROJECT_ID)
-		expect(manifest!.units).toHaveLength(2)
+		expect(manifest!.units).toHaveLength(3) // PER LINE — 3 cue = 3 line
 		for (const entry of manifest!.units) {
-			expect(entry.file).toMatch(/^u-00[12]-[0-9a-f]{8}\.wav$/)
+			expect(entry.file).toMatch(/^u-00[12]-[12]-[0-9a-f]{8}\.wav$/)
 			expect(entry.realDur).toBeGreaterThan(0.3) // giọng đọc thật
 			expect(entry.voice).toBe(VOICE)
 		}
@@ -136,12 +139,19 @@ describe('integration dub chain plan → tts → fit (Piper thật)', () => {
 		// ── dub_fit — ffmpeg thật
 		await dubFitStage.run(makeCtx('dub_fit'))
 		const report = await readDubFitReport(PROJECT_ID)
-		expect(report!.units).toHaveLength(2)
+		expect(report!.units).toHaveLength(2) // per unit — lines con nằm trong entry
 		for (let i = 0; i < 2; i++) {
-			expect(report!.units[i].unitId).toBe(manifest!.units[i].unitId)
-			expect(report!.units[i].realDur).toBeCloseTo(manifest!.units[i].realDur, 6)
-			expect(report!.units[i].fittedDur).toBeGreaterThan(0)
-			expect(report!.units[i].fittedDur).toBeLessThanOrEqual(manifest!.units[i].realDur + 0.001)
+			expect(report!.units[i].unitId).toBe(plan!.units[i].unitId)
+			expect(report!.units[i].lines).toHaveLength(plan!.units[i].lines.length)
+			for (const line of report!.units[i].lines) {
+				const manifestEntry = manifest!.units.find((m) => m.cueId === line.cueId)!
+				expect(line.realDur).toBeCloseTo(manifestEntry.realDur, 6)
+				expect(line.fittedDur).toBeGreaterThan(0)
+				expect(line.fittedDur).toBeLessThanOrEqual(line.realDur + 0.001)
+				// placed interval hợp lệ trên timeline (không overlap line trước trong unit)
+				expect(line.start).toBeGreaterThanOrEqual(0)
+				expect(line.end).toBeCloseTo(line.start + line.fittedDur, 6)
+			}
 		}
 
 		// vocal-fitted.wav — full-length bằng duration video, chuẩn mono s16le 44.1k

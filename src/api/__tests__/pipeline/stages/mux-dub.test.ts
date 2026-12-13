@@ -7,7 +7,9 @@
 // loudnorm (linear measured | dynamic fallback) → volume sau loudnorm → amix
 // normalize=0 → alimiter -1 dBFS level=disabled → AAC LC 192k 48k stereo
 // +faststart. KHÔNG dub/mix.wav. Encode fail → measured vào detail. Executor
-// chạy FFMPEG THẬT trên fixtures nhỏ.
+// đọc dub/plan.json + dub/fit-report.json để duck background theo vùng unit
+// phát (dub-quality 09 — trong vùng = backgroundVolume, ngoài vùng = full).
+// Executor chạy FFMPEG THẬT trên fixtures nhỏ.
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import * as path from 'node:path'
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
@@ -19,15 +21,18 @@ import {
 	dubVocalFittedPath,
 	metadataPath,
 	mutedMp4Path,
+	readDubFitReport,
 	subMp4Path,
-	viSrtPath
+	viSrtPath,
+	writeDubFitReport
 } from '@api/pipeline/artifacts'
+import { buildDuckVolumeExpr } from '@api/pipeline/pure/dub-fit'
 import { runSpawn } from '@api/pipeline/spawn'
 import { probeMediaJson } from '@api/pipeline/stages/demux'
 import { buildMixFilterComplex, buildMuxDubArgs, muxDubStage, parseLoudnormMeasurements, type LoudnormMeasured } from '@api/pipeline/stages/mux-dub'
 import { makeSineWav } from '@api/__tests__/pipeline/wav-fixture.test-helper'
 import type { StageContext } from '@api/pipeline/engine'
-import type { MetadataFile } from '@api/pipeline/types'
+import type { DubFitReport, MetadataFile } from '@api/pipeline/types'
 
 // ── Fixtures + helpers ───────────────────────────────────────────────────────
 
@@ -86,6 +91,22 @@ const MEASURED: LoudnormMeasured = {
 	targetOffset: '0.05'
 }
 
+// dub/fit-report.json — nguồn DUY NHẤT vùng duck background (dub-rhythm 03,
+// dub-quality 09): placed line interval [0.3, 1.2] → bg full ngoài vùng,
+// ×backgroundVolume trong vùng.
+const FIT_REPORT: DubFitReport = {
+	units: [
+		{
+			unitId: 'u-001',
+			chunkIndex: 0,
+			speed: 1,
+			fast: false,
+			flags: [],
+			lines: [{ cueId: 'cue-001', start: 0.3, end: 1.2, realDur: 0.9, fittedDur: 0.9, truncated: false }]
+		}
+	]
+}
+
 let tempDir = ''
 let phases: string[]
 let logs: string[]
@@ -138,6 +159,7 @@ async function seedDubInputs(opts: { vocalAmplitude?: number; silenceVocal?: boo
 	await genVideoFixture('sub.mp4')
 	await Bun.write(viSrtPath(PROJECT_ID), SRT_CONTENT)
 	await Bun.write(metadataPath(PROJECT_ID), JSON.stringify(METADATA))
+	await writeDubFitReport(PROJECT_ID, FIT_REPORT)
 	// vocal-fitted: mono s16le 44.1k (đúng shape §4.10) — amplitude nhỏ để loudnorm
 	// linear phải boost; digital silence (amplitude 0) → measured -inf → fallback
 	const amp = opts.silenceVocal ? 0 : (opts.vocalAmplitude ?? 0.01)
@@ -189,11 +211,11 @@ describe('parseLoudnormMeasurements — parse khối JSON trong stderr thật', 
 	})
 })
 
-// ── buildMixFilterComplex — golden 2 biến thể ────────────────────────────────
+// ── buildMixFilterComplex — golden 3 biến thể ────────────────────────────────
 
-describe('buildMixFilterComplex — golden (linear measured | fallback dynamic)', () => {
+describe('buildMixFilterComplex — golden (linear measured | fallback dynamic | bg duck)', () => {
 	test('measured → loudnorm linear với measured values, volume SAU loudnorm', () => {
-		expect(buildMixFilterComplex({ measured: MEASURED, volumeVocal: 1, backgroundVolume: 0.25 })).toBe(
+		expect(buildMixFilterComplex({ measured: MEASURED, volumeVocal: 1, backgroundVolume: 0.25, bgDuckExpr: null })).toBe(
 			'[1:a]aresample=48000,loudnorm=I=-16:TP=-1.5:LRA=11:measured_I=-21.75:measured_TP=-18.06:measured_LRA=0.00:measured_thresh=-31.75:offset=0.05:linear=true,aresample=48000,volume=1[voc];' +
 				'[2:a]aresample=48000,volume=0.25[bg];' +
 				'[voc][bg]amix=inputs=2:normalize=0,alimiter=limit=0.8912509381337456:level=disabled[aout]'
@@ -201,15 +223,24 @@ describe('buildMixFilterComplex — golden (linear measured | fallback dynamic)'
 	})
 
 	test('measured null → fallback 1-pass dynamic (không measured_*/linear)', () => {
-		expect(buildMixFilterComplex({ measured: null, volumeVocal: 1.5, backgroundVolume: 0.4 })).toBe(
+		expect(buildMixFilterComplex({ measured: null, volumeVocal: 1.5, backgroundVolume: 0.4, bgDuckExpr: null })).toBe(
 			'[1:a]aresample=48000,loudnorm=I=-16:TP=-1.5:LRA=11,aresample=48000,volume=1.5[voc];' +
 				'[2:a]aresample=48000,volume=0.4[bg];' +
 				'[voc][bg]amix=inputs=2:normalize=0,alimiter=limit=0.8912509381337456:level=disabled[aout]'
 		)
 	})
 
+	test('bgDuckExpr → volume expression thay static volume (duck theo vùng — dub-quality 09)', () => {
+		const expr = buildDuckVolumeExpr([{ start: 0.3, end: 1.2 }], 0.25)
+		expect(buildMixFilterComplex({ measured: MEASURED, volumeVocal: 1, backgroundVolume: 0.25, bgDuckExpr: expr })).toBe(
+			'[1:a]aresample=48000,loudnorm=I=-16:TP=-1.5:LRA=11:measured_I=-21.75:measured_TP=-18.06:measured_LRA=0.00:measured_thresh=-31.75:offset=0.05:linear=true,aresample=48000,volume=1[voc];' +
+				"[2:a]aresample=48000,volume='1-(1-0.25)*min(1,clip((t-0.25)/0.05,0,1)*clip((1.25-t)/0.05,0,1))':eval=frame[bg];" +
+				'[voc][bg]amix=inputs=2:normalize=0,alimiter=limit=0.8912509381337456:level=disabled[aout]'
+		)
+	})
+
 	test('alimiter -1 dBFS level=disabled: limit = 10^(-1/20) = 0.8912509381337456', () => {
-		const f = buildMixFilterComplex({ measured: null, volumeVocal: 1, backgroundVolume: 0.25 })
+		const f = buildMixFilterComplex({ measured: null, volumeVocal: 1, backgroundVolume: 0.25, bgDuckExpr: null })
 		expect(f).toContain('alimiter=limit=0.8912509381337456:level=disabled')
 		expect(f).toContain('amix=inputs=2:normalize=0')
 	})
@@ -218,7 +249,7 @@ describe('buildMixFilterComplex — golden (linear measured | fallback dynamic)'
 // ── buildMuxDubArgs — golden 2 combos ────────────────────────────────────────
 
 describe('buildMuxDubArgs — golden combo outputs.subtitles ON/OFF', () => {
-	const mix = buildMixFilterComplex({ measured: MEASURED, volumeVocal: 1, backgroundVolume: 0.25 })
+	const mix = buildMixFilterComplex({ measured: MEASURED, volumeVocal: 1, backgroundVolume: 0.25, bgDuckExpr: null })
 
 	test('combo ON: -c:v copy từ sub.mp4 — KHÔNG -vf, không re-encode', () => {
 		expect(
@@ -375,6 +406,21 @@ describe('mux_dub executor (ffmpeg thật)', () => {
 		await seedDubInputs()
 		await Bun.write(dubVocalFittedPath(PROJECT_ID), 'not-a-wav')
 		await expect(muxDubStage.run(makeCtx())).rejects.toMatchObject({ phase: 'measure' })
+	})
+
+	test('dub/fit-report.json thiếu → throw phase encode (duck cần vùng line — dub-rhythm 03)', async () => {
+		await seedDubInputs()
+		await rm(path.join(tempDir, PROJECT_ID, 'dub', 'fit-report.json'), { force: true })
+		await expect(muxDubStage.run(makeCtx())).rejects.toMatchObject({ phase: 'encode' })
+	})
+
+	test('fit-report rỗng (0 unit) → không duck — static backgroundVolume (hợp lệ)', async () => {
+		await seedDubInputs()
+		await writeDubFitReport(PROJECT_ID, { units: [] })
+		await muxDubStage.run(makeCtx())
+		// expr null → static volume — encode vẫn xong, không HALT
+		const probe = await probeMediaJson(dubMp4Path(PROJECT_ID))
+		expect(probe.exitCode).toBe(0)
 	})
 
 	test('measure ok + encode fail (background rác) → phase encode, measured vào detail, cleanup dub.mp4', async () => {

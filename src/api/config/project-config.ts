@@ -58,6 +58,11 @@ export function validateProjectConfigPatch(raw: unknown): PatchResult {
 				if (v !== null && (typeof v !== 'number' || !Number.isFinite(v) || v < 0)) {
 					return { ok: false, error: `${key} phải là số ≥ 0 hoặc null` }
 				}
+				// backgroundVolume cap ≤ 1 (dub-quality 09): qua duck expression, > 1
+				// là boost background TRONG vùng nói — ngược semantics bed
+				if (key === 'backgroundVolume' && typeof v === 'number' && v > 1) {
+					return { ok: false, error: 'backgroundVolume phải là số trong [0, 1] hoặc null' }
+				}
 				value[key] = v as number | null
 				break
 		}

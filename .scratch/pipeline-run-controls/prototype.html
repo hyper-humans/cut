@@ -1,0 +1,853 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PROTOTYPE — pipeline run controls v2 (logic demo)</title>
+<!--
+	PROTOTYPE (throwaway — logic branch, theo skill prototype/LOGIC.md).
+	Câu hỏi: "Model trạng thái + controls mới của pipeline (pending/running/done/failed/stopped/skipped,
+	re-run reset downstream + xoá artifacts/logs, guard khi đang chạy, stop per-step + stop-all,
+	follow selection, auto-start, bỏ cache) có đúng ý user không?"
+	Engine là pure module (không DOM) — phần đúng đắn sẽ lift vào code thật; phần HTML vứt đi.
+-->
+<style>
+	:root {
+		--bg: #f8fafc; --panel: #ffffff; --line: #e2e8f0; --line2: #cbd5e1;
+		--mut: #64748b; --mut2: #94a3b8; --ink: #1e293b;
+		--acc: #4f46e5; --acc-soft: #eef2ff;
+		--ok: #047857; --ok-bg: #ecfdf5; --ok-line: #6ee7b7;
+		--bad: #b91c1c; --bad-bg: #fef2f2; --bad-line: #fca5a5;
+		--warn: #b45309; --warn-bg: #fffbeb; --warn-line: #fcd34d;
+		--gate: #7e22ce; --gate-bg: #faf5ff; --gate-line: #d8b4fe;
+	}
+	* { box-sizing: border-box; }
+	body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.5 ui-sans-serif, system-ui, -apple-system, sans-serif; }
+	header.top { background: var(--panel); border-bottom: 1px solid var(--line); padding: 14px 22px; }
+	header.top h1 { margin: 0; font-size: 16px; }
+	header.top h1 .proto { color: var(--bad); font-size: 11px; letter-spacing: .08em; border: 1px solid var(--bad-line); border-radius: 4px; padding: 1px 6px; vertical-align: 2px; margin-right: 8px; }
+	header.top p { margin: 6px 0 0; max-width: 860px; font-size: 12.5px; color: var(--mut); }
+	header.top p b { color: var(--ink); }
+
+	.tabs { display: flex; gap: 6px; padding: 10px 22px 0; flex-wrap: wrap; }
+	.tab { border: 1px solid var(--line2); background: var(--panel); border-radius: 8px 8px 0 0; border-bottom: none; padding: 6px 14px; font-size: 12px; font-weight: 600; color: var(--mut); cursor: pointer; }
+	.tab.on { color: var(--acc); border-color: var(--acc); box-shadow: inset 0 -2px 0 var(--acc); }
+
+	#layout { display: flex; gap: 14px; padding: 14px 22px 26px; align-items: flex-start; flex-wrap: wrap; }
+	.col-main { flex: 1 1 640px; min-width: 560px; display: flex; flex-direction: column; gap: 12px; }
+	.col-side { flex: 0 0 340px; display: flex; flex-direction: column; gap: 12px; }
+	.card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px 16px; }
+	.card h2 { font-size: 12px; margin: 0 0 8px; color: var(--mut); text-transform: uppercase; letter-spacing: .05em; }
+
+	/* scenario */
+	.scen-desc { font-size: 12.5px; color: var(--mut); margin: 0 0 10px; }
+	.scen-steps { display: flex; flex-direction: column; gap: 6px; }
+	.step { display: flex; align-items: center; gap: 10px; }
+	.step .no { flex: 0 0 22px; height: 22px; border-radius: 999px; border: 1px solid var(--line2); color: var(--mut2); font-size: 11px; display: flex; align-items: center; justify-content: center; }
+	.step.done .no { background: var(--ok-bg); border-color: var(--ok-line); color: var(--ok); }
+	.step.cur .no { background: var(--acc); border-color: var(--acc); color: #fff; }
+	.step button { border: 1px solid var(--line2); background: var(--panel); border-radius: 8px; padding: 5px 12px; font-size: 12px; font-weight: 600; color: var(--ink); cursor: pointer; }
+	.step button:disabled { opacity: .4; cursor: not-allowed; }
+	.step button.primary { border-color: var(--acc); background: var(--acc); color: #fff; }
+	.step button.primary:disabled { background: var(--acc-soft); border-color: var(--line2); color: var(--mut2); }
+	.step .watch { font-size: 11px; color: var(--mut2); }
+	.step.done button { opacity: .45; }
+
+	/* buttons */
+	.btn { border: 1px solid var(--line2); background: var(--panel); color: var(--ink); font-weight: 600; font-size: 12px; padding: 6px 12px; border-radius: 8px; cursor: pointer; }
+	.btn:hover:not(:disabled) { border-color: var(--mut2); }
+	.btn:disabled { opacity: .45; cursor: not-allowed; }
+	.btn.acc { background: var(--acc); border-color: var(--acc); color: #fff; }
+	.btn.acc:hover:not(:disabled) { background: #4338ca; }
+	.btn.danger { color: var(--bad); border-color: var(--bad-line); background: var(--bad-bg); }
+
+	/* state table */
+	table.state { width: 100%; border-collapse: collapse; font-size: 12px; }
+	table.state th { text-align: left; font-size: 10px; text-transform: uppercase; letter-spacing: .05em; color: var(--mut2); padding: 3px 6px; border-bottom: 1px solid var(--line); }
+	table.state td { padding: 3.5px 6px; border-bottom: 1px solid var(--line); }
+	table.state tr.cur-row td { background: var(--acc-soft); }
+	.chip { display: inline-block; font-size: 10px; font-weight: 700; border-radius: 999px; border: 1px solid; padding: 1px 8px; }
+	.chip.pending  { color: var(--mut); border-color: var(--line2); background: #f1f5f9; }
+	.chip.running  { color: #fff; border-color: var(--acc); background: var(--acc); }
+	.chip.done     { color: var(--ok); border-color: var(--ok-line); background: var(--ok-bg); }
+	.chip.failed   { color: var(--bad); border-color: var(--bad-line); background: var(--bad-bg); }
+	.chip.stopped  { color: var(--warn); border-color: var(--warn-line); background: var(--warn-bg); }
+	.chip.skipped  { color: var(--mut2); border-color: var(--line); background: var(--bg); }
+	.chip.gate-wait { color: var(--gate); border-color: var(--gate-line); background: var(--gate-bg); }
+	.phase { font-family: ui-monospace, monospace; font-size: 10px; color: var(--acc); }
+
+	/* DAG */
+	#dag-wrap { overflow-x: auto; }
+	#dag { position: relative; }
+	#dag svg.edges { position: absolute; inset: 0; pointer-events: none; }
+	.nw { position: absolute; width: 84px; height: 40px; }
+	.node { width: 100%; height: 100%; border-radius: 9px; border: 1.5px solid; display: flex; align-items: stretch; overflow: hidden; cursor: pointer; padding: 0; font: inherit; }
+	.node .num { width: 21px; flex: 0 0 auto; display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; border-right: 1px solid rgb(0 0 0 / 6%); }
+	.node .lbl { flex: 1; display: flex; align-items: center; justify-content: center; font-size: 9.5px; font-weight: 600; text-align: center; padding: 1px 2px; }
+	.node .prog { position: absolute; left: 0; bottom: 0; height: 3px; background: rgb(255 255 255 / 85%); }
+	.node.st-pending { background: #f1f5f9; border-color: var(--line2); color: var(--mut); }
+	.node.st-pending .num { background: var(--line); color: var(--mut2); }
+	.node.st-running { background: var(--acc); border-color: var(--acc); color: #fff; }
+	.node.st-running .num { background: #6366f1; color: #fff; }
+	.node.st-done { background: var(--ok-bg); border-color: var(--ok-line); color: var(--ok); }
+	.node.st-done .num { background: #a7f3d0; color: var(--ok); }
+	.node.st-failed { background: var(--bad-bg); border-color: var(--bad-line); color: var(--bad); }
+	.node.st-failed .num { background: #fecaca; color: var(--bad); }
+	.node.st-stopped { background: var(--warn-bg); border-color: var(--warn-line); color: var(--warn); }
+	.node.st-stopped .num { background: #fef3c7; color: var(--warn); }
+	.node.st-skipped { background: var(--bg); border-color: var(--line); color: var(--mut2); }
+	.node.st-skipped .num { background: var(--line); color: var(--mut2); }
+	.node.st-gate { background: var(--gate); border-color: var(--gate); color: #fff; }
+	.node.st-gate .num { background: var(--gate); color: #fff; }
+	.node.sel { box-shadow: 0 0 0 2px var(--acc), 0 0 0 4px var(--acc-soft); }
+	.gate-tag { position: absolute; top: -17px; left: 50%; transform: translateX(-50%); font-size: 8.5px; font-weight: 600; color: var(--gate); white-space: nowrap; }
+
+	/* detail card */
+	.dv-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+	.dv-head h3 { margin: 0; font-size: 13.5px; }
+	.mono { font-family: ui-monospace, monospace; font-size: 10px; color: var(--mut2); }
+	.arts { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+	.art { border: 1px solid var(--line); background: var(--bg); color: var(--mut2); border-radius: 6px; padding: 1px 7px; font-family: ui-monospace, monospace; font-size: 10.5px; }
+	.art.on { border-color: var(--ok-line); background: var(--ok-bg); color: var(--ok); }
+	pre.logs { margin: 8px 0 0; height: 130px; overflow: auto; background: #0f172a; color: #cbd5e1; border-radius: 9px; padding: 9px 11px; font: 10.5px/1.5 ui-monospace, monospace; white-space: pre-wrap; }
+
+	/* engine log */
+	#elog { height: 420px; overflow: auto; font: 10.5px/1.55 ui-monospace, monospace; }
+	#elog .ln { color: var(--mut); }
+	#elog .ln b { color: var(--ink); font-weight: 600; }
+	#elog .ln.k-reset { color: var(--warn); font-weight: 700; }
+	#elog .ln.k-guard { color: var(--bad); font-weight: 700; }
+	#elog .ln.k-gate { color: var(--gate); font-weight: 700; }
+	#elog .ln.k-done { color: var(--ok); }
+
+	#banner { position: fixed; top: 12px; left: 50%; transform: translateX(-50%); z-index: 40; background: var(--warn-bg); border: 1px solid var(--warn-line); color: var(--warn); font-size: 12px; font-weight: 600; padding: 8px 16px; border-radius: 10px; display: none; }
+	.hint { font-size: 11px; color: var(--mut2); }
+	.gatebox { border: 1px solid var(--gate-line); background: var(--gate-bg); border-radius: 10px; padding: 10px 14px; margin-bottom: 10px; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+	.gatebox b { color: var(--gate); font-size: 12.5px; }
+</style>
+</head>
+<body>
+
+<header class="top">
+	<h1><span class="proto">PROTOTYPE</span>Pipeline run controls — state machine v2 (bỏ cache)</h1>
+	<p><b>Câu hỏi demo này trả lời:</b> model trạng thái mới (pending · running · done · failed · stopped · skipped) với
+	<b>re-run reset toàn bộ downstream ngay lập tức + xoá artifacts/logs</b>, <b>không re-run khi đang chạy</b>,
+	<b>Stop từng step + Stop all</b>, <b>selection bám step running gần nhất</b>, <b>tạo project là chạy step 1 luôn</b> —
+	có đúng ý bạn không? Bấm tự do ở tab <b>Sân chơi</b>, hoặc đi theo 4 kịch bản hướng dẫn. Mỗi thay đổi state đều hiện ở
+	bảng trạng thái + Engine log bên phải.</p>
+</header>
+
+<div class="tabs" id="tabs"></div>
+
+<div id="layout">
+	<div class="col-main">
+		<div id="scen-slot"></div>
+		<div class="card" id="controls-card"></div>
+		<section class="card">
+			<h2>Trạng thái — 11 step</h2>
+			<table class="state" id="state-table"></table>
+		</section>
+		<section class="card">
+			<h2>DAG</h2>
+			<div id="dag-wrap"><div id="dag"></div></div>
+			<p class="hint" style="margin:6px 0 0">Click node để chọn (bấm node running = bật follow; bấm node khác = theo dõi tắt).</p>
+		</section>
+		<div id="detail-slot"></div>
+	</div>
+	<div class="col-side">
+		<section class="card"><h2>Engine log — mọi transition</h2><div id="elog"></div></section>
+	</div>
+</div>
+
+<div id="banner"></div>
+
+<script>
+'use strict';
+
+// ════════════════════════════════════════════════════════════════════════════
+// PURE ENGINE MODULE — không DOM, không document. Đolicies đúng như spec:
+// 6 statuses, evaluate v2 (không cache), re-run eager reset, stop/stop-all,
+// gate plumbing, auto-start = start() sau khi tạo. Phần này lift vào code thật.
+// ════════════════════════════════════════════════════════════════════════════
+
+const PipelineEngine = (() => {
+
+	const STAGE_DEFS = [
+		{ id: 'demux',           label: 'Demux',          deps: [],                  outputs: ['metadata.json', 'original.wav', 'muted.mp4'], dur: 2.0, phases: ['preflight', 'probe', 'extract'] },
+		{ id: 'separate',        label: 'Separate',       deps: ['demux'],           outputs: ['vocal.wav', 'background.wav'],                dur: 2.6, phases: ['load', 'infer', 'save'] },
+		{ id: 'transcribe',      label: 'Transcribe',     deps: ['separate'],        outputs: ['transcript.json'],                            dur: 2.0, phases: ['upload', 'submit', 'poll'] },
+		{ id: 'extract_terms',   label: 'Extract terms',  deps: ['transcribe'],      outputs: ['terms-candidates.json', 'theme.json'],        dur: 1.6, phases: ['extract'] },
+		{ id: 'translate',       label: 'Translate',      deps: ['extract_terms'],   outputs: ['translation.json'],                           dur: 2.0, phases: ['translate'], gates: ['termbase'] },
+		{ id: 'build_subtitles', label: 'Build subtitles',deps: ['translate'],       outputs: ['subtitles.json', 'vi.srt'],                   dur: 1.8, phases: ['polish'],    gates: ['termbase'] },
+		{ id: 'mux_sub',         label: 'Mux sub',        deps: ['build_subtitles'], outputs: ['sub.mp4'],                                    dur: 2.0, phases: ['encode'],    gates: ['termbase', 'subs'] },
+		{ id: 'dub_plan',        label: 'Dub plan',       deps: ['build_subtitles'], outputs: ['dub/plan.json'],                              dur: 1.2, phases: ['plan'],      gates: ['termbase', 'subs'] },
+		{ id: 'dub_tts',         label: 'Dub TTS',        deps: ['dub_plan'],        outputs: ['dub/tts/manifest.json'],                      dur: 2.4, phases: ['synthesize'],gates: ['termbase', 'subs'] },
+		{ id: 'dub_fit',         label: 'Dub fit',        deps: ['dub_tts'],         outputs: ['dub/vocal-fitted.wav', 'dub/fit-report.json'],dur: 1.6, phases: ['fit'],       gates: ['termbase', 'subs'] },
+		{ id: 'mux_dub',         label: 'Mux dub',        deps: ['dub_fit'],         outputs: ['dub.mp4'],                                    dur: 2.0, phases: ['measure', 'encode'], gates: ['termbase', 'subs'] },
+	];
+	const BY_ID = Object.fromEntries(STAGE_DEFS.map((s) => [s.id, s]));
+	const GATES_REQUIRED = { translate: ['termbase'], build_subtitles: ['termbase'], mux_sub: ['termbase', 'subs'], dub_plan: ['termbase', 'subs'], dub_tts: ['termbase', 'subs'], dub_fit: ['termbase', 'subs'], mux_dub: ['termbase', 'subs'] };
+
+	// edge mux_sub→mux_dub chỉ khi outputs.subtitles (đúng đồ thị thật)
+	const EDGES = [
+		['demux', 'separate'], ['separate', 'transcribe'], ['transcribe', 'extract_terms'],
+		['extract_terms', 'translate'], ['translate', 'build_subtitles'],
+		['build_subtitles', 'mux_sub'], ['build_subtitles', 'dub_plan'],
+		['dub_plan', 'dub_tts'], ['dub_tts', 'dub_fit'],
+		['mux_sub', 'mux_dub', 'outputs.subtitles'], ['dub_fit', 'mux_dub'],
+	];
+
+	function now() { return new Date().toTimeString().slice(0, 8); }
+
+	function initial() {
+		const stages = {};
+		for (const s of STAGE_DEFS) stages[s.id] = { status: 'pending', phase: null, progress: 0 };
+		return {
+			stages,
+			artifacts: new Set(),
+			logs: Object.fromEntries(STAGE_DEFS.map((s) => [s.id, []])),
+			gates: { termbase: null, subs: null },
+			config: { outputs: { subtitles: true, dub: true } },
+			running: new Set(),
+			cancel: new Set(),
+			startedAtMs: {},
+			lastStartAt: {},   // wall-clock mốc start — follow dùng (spec §10.3)
+			lastGen: {},       // gen toàn cục tie-break
+			genSeq: 0,
+			engineLog: [],
+			active: false,
+		};
+	}
+
+	function log(st, text, kind = '') {
+		st.engineLog.push({ t: now(), text, kind });
+		if (st.engineLog.length > 500) st.engineLog.splice(0, st.engineLog.length - 500);
+	}
+	function slog(st, id, line) {
+		const arr = st.logs[id];
+		arr.push(line);
+		if (arr.length > 200) arr.splice(0, arr.length - 200);
+	}
+
+	function isSkipped(st, id) {
+		if (id === 'mux_sub') return !st.config.outputs.subtitles;
+		if (['dub_plan', 'dub_tts', 'dub_fit', 'mux_dub'].includes(id)) return !st.config.outputs.dub;
+		return false;
+	}
+	function activeEdges(st) { return EDGES.filter((e) => e[2] !== 'outputs.subtitles' || st.config.outputs.subtitles); }
+	function downstreamOf(st, id) {
+		const out = new Set(); const stack = [id];
+		while (stack.length) {
+			const cur = stack.pop();
+			for (const [from, to] of activeEdges(st)) if (from === cur && !out.has(to)) { out.add(to); stack.push(to); }
+		}
+		return [...out];
+	}
+	function gatesOk(st, id) { return (GATES_REQUIRED[id] ?? []).every((g) => st.gates[g] === 'approved'); }
+	function depsDone(st, id) {
+		for (const [from, to, cond] of activeEdges(st)) {
+			if (to !== id) continue;
+			if (cond === 'outputs.subtitles' && !st.config.outputs.subtitles) continue;
+			if (st.stages[from].status !== 'done') return false;
+		}
+		return true;
+	}
+	function outputsPresent(st, id) { return BY_ID[id].outputs.every((f) => st.artifacts.has(f)); }
+
+	// evaluate v2 (spec §3): topo, KHÔNG cache. Trả danh sách dispatchable.
+	function evaluate(st) {
+		const dispatchable = [];
+		for (const def of STAGE_DEFS) {
+			const id = def.id, cell = st.stages[id];
+			if (isSkipped(st, id)) {
+				if (cell.status !== 'skipped') { cell.status = 'skipped'; cell.phase = null; log(st, `evaluate: ${id} → skipped (outputs off)`); }
+				continue;
+			}
+			if (cell.status === 'running' || cell.status === 'failed' || cell.status === 'stopped') continue;
+			if (!outputsPresent(st, id)) {
+				if (cell.status !== 'pending') { cell.status = 'pending'; log(st, `evaluate: ${id} → pending (outputs vắng trên disk)`); }
+			} else if (cell.status === 'done' || cell.status === 'skipped') {
+				if (cell.status !== 'done') { cell.status = 'done'; log(st, `evaluate: ${id} → done lại (outputs còn, config bật lại)`); }
+				continue;
+			}
+			if (depsDone(st, id) && gatesOk(st, id)) dispatchable.push(id);
+		}
+		return dispatchable;
+	}
+
+	function startStage(st, id) {
+		st.running.add(id);
+		st.stages[id].status = 'running';
+		st.stages[id].phase = BY_ID[id].phases[0];
+		st.stages[id].progress = 0;
+		st.startedAtMs[id] = Date.now();
+		st.genSeq += 1;
+		st.lastStartAt[id] = Date.now();
+		st.lastGen[id] = st.genSeq;
+		st.active = true;
+		log(st, `dispatch ${id}${(GATES_REQUIRED[id] ?? []).length ? ' (deps done + gates approved)' : ''}`);
+		slog(st, id, `▶ bắt đầu ${id} — phase ${st.stages[id].phase}`);
+	}
+
+	function dispatchAll(st) {
+		for (const id of evaluate(st)) if (!st.running.has(id)) startStage(st, id);
+		if (st.running.size === 0 && st.active) {
+			st.active = false;
+			log(st, 'run kết thúc — không còn step nào chạy');
+		}
+	}
+
+	function clearStageOutputs(st, id) { for (const f of BY_ID[id].outputs) st.artifacts.delete(f); }
+
+	function finalize(st, id, stopped) {
+		st.running.delete(id);
+		const cell = st.stages[id];
+		if (stopped || st.cancel.has(id)) {
+			st.cancel.delete(id);
+			cell.status = 'stopped'; cell.phase = null; cell.progress = 0;
+			clearStageOutputs(st, id); // không artifact nửa vời
+			log(st, `stop: ${id} → stopped (không error file, outputs nửa vời xoá)`, 'k-reset');
+			slog(st, id, '■ bị stop — attempt kết thúc, không pause');
+		} else {
+			cell.status = 'done'; cell.phase = null; cell.progress = 100;
+			for (const f of BY_ID[id].outputs) st.artifacts.add(f);
+			const nexts = activeEdges(st).filter((e) => e[0] === id).map((e) => e[1]).filter((n) => !isSkipped(st, n));
+			log(st, `${id} done${nexts.length ? ` → ${nexts.join(', ')}` : ''}`, 'k-done');
+			if (id === 'extract_terms' && st.gates.termbase !== 'awaiting-review') {
+				st.gates.termbase = 'awaiting-review';
+				log(st, 'gate: termbase → awaiting-review (pipeline chờ duyệt)', 'k-gate');
+			}
+			if (id === 'build_subtitles' && st.gates.subs !== 'awaiting-review') {
+				st.gates.subs = 'awaiting-review';
+				log(st, 'gate: subs → awaiting-review (pipeline chờ duyệt)', 'k-gate');
+			}
+		}
+		dispatchAll(st);
+	}
+
+	// tick — gọi mỗi frame; trả true nếu state đổi (page re-render)
+	function tick(st, nowMs) {
+		if (st.running.size === 0) return false;
+		let changed = false;
+		for (const id of [...st.running]) {
+			const def = BY_ID[id];
+			const frac = Math.min(1, (nowMs - st.startedAtMs[id]) / (def.dur * 1000));
+			const cell = st.stages[id];
+			cell.progress = Math.round(frac * 100);
+			const pi = Math.min(def.phases.length - 1, Math.floor(frac * def.phases.length));
+			if (def.phases[pi] !== cell.phase) { cell.phase = def.phases[pi]; slog(st, id, `phase → ${cell.phase}`); changed = true; }
+			if (frac >= 1) { finalize(st, id, false); changed = true; }
+		}
+		return changed;
+	}
+
+	// ── Actions ────────────────────────────────────────────────────────────────
+
+	function start(st) {
+		if (st.running.size > 0) { log(st, 'GUARD: start bị chặn — run đang active', 'k-guard'); return 'active'; }
+		log(st, 'start pipeline — evaluate + dispatch toàn đồ thị');
+		st.active = true;
+		dispatchAll(st);
+		return 'ok';
+	}
+
+	// re-run v2 (spec §4): guard 409 khi đang chạy; reset downstream EAGER + xoá artifacts/logs; chạy thật
+	function rerun(st, id) {
+		const running = [...st.running];
+		if (running.length > 0) {
+			log(st, `GUARD 409: re-run ${id} bị chặn — đang có step chạy: ${running.join(', ')}`, 'k-guard');
+			return { ok: false, running };
+		}
+		const down = downstreamOf(st, id).filter((s) => !isSkipped(st, s));
+		const resetSet = new Set([...down, id]);
+		for (const d of down) {
+			clearStageOutputs(st, d);
+			st.logs[d] = [];
+			st.stages[d] = { status: 'pending', phase: null, progress: 0 };
+		}
+		if (down.length) log(st, `reset { ${down.join(', ')} } — re-run ${id}: downstream pending + artifacts/logs xoá`, 'k-reset');
+		// gate nằm trong subtree bị reset → về null (review cũ áp cho artifacts đã xoá — spec §4)
+		for (const g of ['termbase', 'subs']) {
+			const owner = g === 'termbase' ? 'extract_terms' : 'build_subtitles';
+			if (resetSet.has(owner) && st.gates[g] != null) {
+				st.gates[g] = null;
+				log(st, `gate: ${g} → null (chưa tới lượt — subtree bị reset)`, 'k-gate');
+			}
+		}
+		clearStageOutputs(st, id);
+		st.logs[id] = [];
+		st.stages[id] = { status: 'pending', phase: null, progress: 0 };
+		st.cancel.delete(id);
+		log(st, `re-run ${id} — chạy lại thật (không cache)`);
+		st.active = true;
+		dispatchAll(st);
+		return { ok: true, reset: down };
+	}
+
+	function stopStage(st, id) {
+		if (!st.running.has(id)) {
+			log(st, `GUARD 409: stop ${id} — step không đang running`, 'k-guard');
+			return 'not-running';
+		}
+		st.cancel.add(id);
+		slog(st, id, 'SIGTERM → process thoát — finalize stopped');
+		finalize(st, id, true);
+		return 'ok';
+	}
+
+	// stop-all (Q6): nút header — stop mọi step đang running
+	function stopAll(st) {
+		const running = [...st.running];
+		if (running.length === 0) { log(st, 'stop-all: không có step nào đang chạy', 'k-guard'); return []; }
+		for (const id of running) { st.cancel.add(id); slog(st, id, 'SIGTERM → process thoát — finalize stopped'); }
+		for (const id of running) finalize(st, id, true);
+		log(st, `STOP ALL — đã stop ${running.length} step: ${running.join(', ')}`, 'k-reset');
+		return running;
+	}
+
+	function approveGate(st, g) {
+		st.gates[g] = 'approved';
+		log(st, `gate: ${g} → approved — resume`, 'k-gate');
+		st.active = st.active || st.running.size > 0;
+		if (st.running.size === 0) st.active = true;
+		dispatchAll(st);
+	}
+
+	function setOutput(st, key, val) {
+		st.config.outputs[key] = val;
+		log(st, `config: outputs.${key} = ${val} — evaluate recompute skipped (không reset status)`);
+		dispatchAll(st);
+	}
+
+	return { STAGE_DEFS, BY_ID, GATES_REQUIRED, EDGES, initial, tick, start, rerun, stopStage, stopAll, approveGate, setOutput, downstreamOf, isSkipped };
+})();
+
+// ════════════════════════════════════════════════════════════════════════════
+// PAGE — thin shell: render state + buttons. Selection + follow là concern UI.
+// ════════════════════════════════════════════════════════════════════════════
+
+const POS = {
+	demux: [10, 60], separate: [104, 60], transcribe: [198, 60], extract_terms: [292, 60],
+	translate: [386, 60], build_subtitles: [480, 60],
+	mux_sub: [598, 6], dub_plan: [598, 114], dub_tts: [692, 114], dub_fit: [786, 114], mux_dub: [882, 60],
+};
+const NW = 84, NH = 40, CW = 976, CH = 162;
+const STATUS_VI = { pending: 'Pending', running: 'Running', done: 'Done', failed: 'Failed', stopped: 'Stopped', skipped: 'Skipped' };
+
+const page = {
+	engine: PipelineEngine.initial(),
+	selected: 'demux',
+	follow: false,
+	tab: 'free',
+	scenarioIdx: -1,   // scenario đang chạy (index trong SCENARIOS) — -1 = free play
+	stepIdx: 0,
+	lastElogLen: 0,
+	lastCardSig: '',
+	lastCardLogLen: 0,
+};
+
+const $ = (sel) => document.querySelector(sel);
+
+function showBanner(msg) {
+	const b = $('#banner');
+	b.textContent = msg;
+	b.style.display = 'block';
+	clearTimeout(showBanner._t);
+	showBanner._t = setTimeout(() => { b.style.display = 'none'; }, 3600);
+}
+
+function gateAwaitingOf(st, id) {
+	// "Chờ duyệt" chỉ khi gate awaiting VÀ stage giữ gate done (review áp cho kết quả hoàn thành)
+	if (id === 'extract_terms' && st.gates.termbase === 'awaiting-review' && st.stages.extract_terms.status === 'done') return 'termbase';
+	if (id === 'build_subtitles' && st.gates.subs === 'awaiting-review' && st.stages.build_subtitles.status === 'done') return 'subs';
+	return null;
+}
+
+// follow (spec §10.3, Q7 chốt): chỉ nhảy sang running BẮT ĐẦU SAU selected; running cũ không hút
+function applyFollow(st) {
+	const sel = page.selected;
+	const s = st.stages[sel];
+	if (s.status === 'running') { page.follow = true; return; }
+	if (!page.follow) return;
+	if (s.status !== 'done') { page.follow = false; return; }
+	const selT = st.lastStartAt[sel] ?? 0, selG = st.lastGen[sel] ?? 0;
+	let best = null, bT = selT, bG = selG;
+	for (const def of PipelineEngine.STAGE_DEFS) {
+		if (st.stages[def.id].status !== 'running') continue;
+		const t = st.lastStartAt[def.id] ?? 0, g = st.lastGen[def.id] ?? 0;
+		if (t > bT || (t === bT && g > bG)) { best = def.id; bT = t; bG = g; }
+	}
+	if (best) {
+		logFollowJump(st, sel, best);
+		page.selected = best;
+	}
+}
+function logFollowJump(st, from, to) {
+	st.engineLog.push({ t: new Date().toTimeString().slice(0, 8), text: `follow: selection nhảy theo — ${from} (done) → ${to} (running mới)`, kind: '' });
+}
+
+// ── render: state table ──────────────────────────────────────────────────────
+function renderStateTable(st) {
+	const rows = PipelineEngine.STAGE_DEFS.map((def, i) => {
+		const c = st.stages[def.id];
+		const gw = gateAwaitingOf(st, def.id);
+		const arts = def.outputs.filter((f) => st.artifacts.has(f)).length;
+		const selCls = page.selected === def.id ? ' class="cur-row"' : '';
+		return `<tr${selCls}>
+			<td>${i + 1}</td><td><b>${def.label}</b> <span class="mono">${def.id}</span></td>
+			<td>${gw ? '<span class="chip gate-wait">chờ duyệt</span> ' : ''}<span class="chip ${c.status}">${STATUS_VI[c.status]}${c.status === 'running' ? ' ' + c.progress + '%' : ''}</span></td>
+			<td>${c.phase ? `<span class="phase">${c.phase}</span>` : ''}</td>
+			<td class="mono">${arts}/${def.outputs.length} artifacts</td>
+			<td class="mono">${st.logs[def.id].length} dòng log</td>
+		</tr>`;
+	});
+	$('#state-table').innerHTML = `<thead><tr><th>#</th><th>Step</th><th>Trạng thái</th><th>Phase</th><th>Artifacts (trên disk)</th><th>Logs</th></tr></thead><tbody>${rows.join('')}</tbody>`;
+}
+
+// ── render: DAG (build 1 lần, update in place — không nuốt click) ───────────
+function renderDag(st) {
+	const dag = $('#dag');
+	dag.style.width = CW + 'px'; dag.style.height = CH + 'px';
+	if (!dag.dataset.built) {
+		dag.dataset.built = '1';
+		const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+		svg.setAttribute('class', 'edges'); svg.setAttribute('width', CW); svg.setAttribute('height', CH);
+		dag._edges = [];
+		for (const [from, to, cond] of PipelineEngine.EDGES) {
+			const [x1, y1] = POS[from], [x2, y2] = POS[to];
+			const ax = x1 + NW, ay = y1 + NH / 2, bx = x2, by = y2 + NH / 2, mx = (ax + bx) / 2;
+			const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+			path.setAttribute('d', `M ${ax} ${ay} C ${mx} ${ay}, ${mx} ${by}, ${bx} ${by}`);
+			path.setAttribute('fill', 'none'); path.setAttribute('stroke-width', '1.5');
+			if (cond) path.setAttribute('stroke-dasharray', '4 3');
+			svg.appendChild(path);
+			dag._edges.push({ from, to, cond: cond != null, path });
+		}
+		dag.appendChild(svg);
+		for (const def of PipelineEngine.STAGE_DEFS) {
+			const [x, y] = POS[def.id];
+			const wrap = document.createElement('div');
+			wrap.className = 'nw'; wrap.dataset.id = def.id;
+			wrap.style.left = x + 'px'; wrap.style.top = y + 'px';
+			const btn = document.createElement('button');
+			btn.className = 'node';
+			btn.innerHTML = `<span class="num">${PipelineEngine.STAGE_DEFS.indexOf(def) + 1}</span><span class="lbl">${def.label}</span>`;
+			btn.onclick = () => { select(def.id, true); };
+			wrap.appendChild(btn);
+			dag.appendChild(wrap);
+		}
+	}
+	for (const e of dag._edges) {
+		const dim = st.stages[e.to].status === 'skipped' || (e.cond && !st.config.outputs.subtitles);
+		e.path.setAttribute('stroke', dim ? '#e2e8f0' : e.cond ? '#a5b4fc' : '#cbd5e1');
+	}
+	for (const wrap of dag.querySelectorAll('.nw')) {
+		const id = wrap.dataset.id;
+		const c = st.stages[id];
+		const gw = gateAwaitingOf(st, id);
+		const btn = wrap.firstChild;
+		const cls = `node st-${gw ? 'gate' : c.status}${page.selected === id ? ' sel' : ''}`;
+		if (btn.className !== cls) btn.className = cls;
+		btn.title = `${id} — ${gw ? 'chờ duyệt' : STATUS_VI[c.status]}`;
+		let prog = btn.querySelector('.prog');
+		if (c.status === 'running') {
+			if (!prog) { prog = document.createElement('span'); prog.className = 'prog'; btn.appendChild(prog); }
+			prog.style.width = c.progress + '%';
+		} else if (prog) prog.remove();
+		let tag = wrap.querySelector('.gate-tag');
+		if (gw && !tag) { tag = document.createElement('span'); tag.className = 'gate-tag'; tag.textContent = 'Chờ duyệt'; wrap.appendChild(tag); }
+		else if (!gw && tag) tag.remove();
+	}
+}
+
+// ── render: controls card (free-play) + scenario block ──────────────────────
+// Chỉ rebuild DOM khi signature đổi — rebuild mỗi tick làm click bị miss.
+let lastFreeSig = '', lastScenSig = '';
+function renderControls(st) {
+	const free = page.tab === 'free';
+	const card = $('#controls-card');
+
+	// free-play controls
+	const freeSig = free ? st.running.size + '|' + JSON.stringify(st.config.outputs) : 'off';
+	if (free && freeSig !== lastFreeSig) {
+		lastFreeSig = freeSig;
+		card.style.display = '';
+		card.innerHTML = `
+		<h2>Điều khiển tự do</h2>
+		<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+			<button class="btn acc" id="c-start" ${st.running.size > 0 ? 'disabled' : ''}>▶ Start pipeline</button>
+			<button class="btn danger" id="c-stopall" ${st.running.size === 0 ? 'disabled' : ''}>■ Stop all (header)</button>
+			<button class="btn" id="c-new">＋ Tạo project mới (auto-start step 1)</button>
+			<span style="flex:1"></span>
+			<span class="hint">outputs:
+				<label><input type="checkbox" id="c-sub" ${st.config.outputs.subtitles ? 'checked' : ''}/> subtitles</label>
+				<label><input type="checkbox" id="c-dub" ${st.config.outputs.dub ? 'checked' : ''}/> dub</label>
+			</span>
+		</div>
+		<p class="hint" style="margin:6px 0 0">Run state: <b>${st.running.size > 0 ? 'ĐANG chạy (' + [...st.running].join(', ') + ')' : 'TẠM DỪNG'}</b>.
+		Stop all = nút header dừng MỌI step running (Q6); stop 1 step nằm trong detail card dưới.</p>`;
+		$('#c-start').onclick = () => { PipelineEngine.start(st); scheduleRender(); };
+		$('#c-stopall').onclick = () => { PipelineEngine.stopAll(st); scheduleRender(); };
+		$('#c-new').onclick = () => {
+			page.engine = PipelineEngine.initial();
+			page.selected = 'demux'; page.follow = false;
+			page.engine.engineLog.push({ t: new Date().toTimeString().slice(0, 8), text: 'project created — AUTO-START step 1 (Demux) ngay, không cần bấm Start', kind: 'k-done' });
+			PipelineEngine.start(page.engine);
+			showBanner('Project đã tạo — pipeline tự chạy step 1 luôn.');
+			resetLogDom();
+			scheduleRender(true);
+		};
+		$('#c-sub').onchange = (e) => { PipelineEngine.setOutput(st, 'subtitles', e.target.checked); scheduleRender(); };
+		$('#c-dub').onchange = (e) => { PipelineEngine.setOutput(st, 'dub', e.target.checked); scheduleRender(); };
+	}
+	if (!free) { card.style.display = 'none'; }
+
+	// scenario block
+	const slot = $('#scen-slot');
+	if (page.tab === 'free') { if (lastScenSig !== 'off') { slot.innerHTML = ''; lastScenSig = 'off'; } return; }
+	const sc = SCENARIOS[Number(page.tab)];
+	if (page.scenarioIdx !== Number(page.tab)) {
+		// reset engine về trạng thái đầu scenario + latch per step
+		page.engine = PipelineEngine.initial();
+		page.selected = 'demux'; page.follow = false;
+		page.scenarioIdx = Number(page.tab);
+		page.stepIdx = 0;
+		page.reached = sc.steps.map(() => false);
+		page.lastCardSig = '';
+		resetLogDom();
+	}
+	// latch (kịch bản 1 kiểu "watch live"): điều kiện đạt MỘT LẦN là giữ enabled —
+	// user chậm không làm kẹt scenario
+	if (page.stepIdx < sc.steps.length) {
+		const cur = sc.steps[page.stepIdx];
+		if (!cur.when || cur.when(page.engine)) page.reached[page.stepIdx] = true;
+	}
+	const enabledBits = sc.steps.map((s, i) => (i === page.stepIdx && page.reached[i]) ? 1 : 0).join('');
+	const scenSig = page.scenarioIdx + '|' + page.stepIdx + '|' + enabledBits;
+	if (scenSig === lastScenSig) return;
+	lastScenSig = scenSig;
+	const stepsHtml = sc.steps.map((s, i) => {
+		const done = i < page.stepIdx, cur = i === page.stepIdx;
+		const enabled = enabledBits[i] === '1';
+		return `<div class="step ${done ? 'done' : ''} ${cur ? 'cur' : ''}">
+			<span class="no">${done ? '✓' : i + 1}</span>
+			<button class="${cur && s.primary ? 'primary' : ''}" data-step="${i}" ${enabled ? '' : 'disabled'}>${s.label}</button>
+			<span class="watch">${cur ? (s.watch ?? '') : ''}</span>
+		</div>`;
+	}).join('');
+	slot.innerHTML = `<section class="card">
+		<h2>Kịch bản ${Number(page.tab) + 1} — ${sc.title}</h2>
+		<p class="scen-desc">${sc.desc}</p>
+		<div class="scen-steps">${stepsHtml}</div>
+		${page.stepIdx >= sc.steps.length ? '<p class="hint" style="margin:8px 0 0"><b>Hoàn thành.</b> Chuyển tab để thử kịch bản khác hoặc ra Sân chơi tự do.</p>' : ''}
+	</section>`;
+	slot.querySelectorAll('button[data-step]').forEach((b) => {
+		b.onclick = () => {
+			const step = sc.steps[Number(b.dataset.step)];
+			step.act(page.engine);
+			page.stepIdx = Number(b.dataset.step) + 1;
+			lastScenSig = ''; // force rebuild với step mới
+			scheduleRender(true);
+		};
+	});
+}
+
+// ── render: detail card ──────────────────────────────────────────────────────
+function cardSig(st) {
+	return page.selected + '|' + PipelineEngine.STAGE_DEFS.map((d) => st.stages[d.id].status).join(',') +
+		'|' + st.running.size + '|' + JSON.stringify(st.gates) + '|' + JSON.stringify(st.config.outputs) + '|' + (page.tab);
+}
+function renderDetail(st) {
+	const slot = $('#detail-slot');
+	const id = page.selected;
+	const def = PipelineEngine.BY_ID[id];
+	const c = st.stages[id];
+	const gw = gateAwaitingOf(st, id);
+	const sig = cardSig(st);
+	if (sig !== page.lastCardSig || slot.dataset.id !== id) {
+		page.lastCardSig = sig;
+		page.lastCardLogLen = st.logs[id].length;
+		const inArts = [];
+		for (const [from, to] of PipelineEngine.EDGES) {
+			if (to !== id) continue;
+			if (from === 'mux_sub' && !st.config.outputs.subtitles) continue;
+			for (const f of PipelineEngine.BY_ID[from].outputs) inArts.push([f, st.artifacts.has(f)]);
+		}
+		const rerunnable = c.status !== 'running' && c.status !== 'skipped';
+		const busy = st.running.size > 0;
+		slot.dataset.id = id;
+		slot.innerHTML = `
+			${gw ? `<div class="gatebox"><span><b>Review gate — ${gw === 'termbase' ? 'Bảng thuật ngữ' : 'Phụ đề (cue)'}</b> · step này xong, pipeline dừng chờ duyệt</span><button class="btn acc" id="d-approve">✓ Approve</button></div>` : ''}
+			<section class="card">
+				<div class="dv-head">
+					<h3>${def.label}</h3><span class="mono">${id}</span>
+					<span class="chip ${c.status}">${STATUS_VI[c.status]}${c.status === 'running' ? ' · ' + c.progress + '%' : ''}</span>
+					${c.phase ? `<span class="chip running" style="background:var(--acc-soft);color:var(--acc);border-color:var(--acc)">phase: ${c.phase}</span>` : ''}
+					<span style="flex:1"></span>
+					${c.status === 'running' ? '<button class="btn danger" id="d-stop">■ Stop step này</button>' : ''}
+					${rerunnable ? `<button class="btn" id="d-rerun" ${busy ? 'disabled title="Đang có step chạy — phải Stop trước"' : ''}>↺ Re-run</button>` : ''}
+				</div>
+				${busy && rerunnable ? `<p class="hint" style="color:var(--warn);margin:4px 0 0">⚠ Đang có step chạy: <b>${[...st.running].join(', ')}</b> — Re-run bị khoá (guard 409).</p>` : ''}
+				${c.status === 'stopped' ? '<p class="hint" style="color:var(--warn);margin:4px 0 0">Step đã <b>stopped</b> — không có pause; phải Re-run cả step.</p>' : ''}
+				<div style="display:grid;grid-template-columns:110px 1fr;gap:2px 10px;margin-top:8px;font-size:10px">
+					<div style="text-transform:uppercase;color:var(--mut2);font-weight:700">Artifact in</div>
+					<div class="arts">${inArts.map(([f, on]) => `<span class="art ${on ? 'on' : ''}">${on ? '✓' : '·'} ${f}</span>`).join('') || '<span class="art">—</span>'}</div>
+					<div style="text-transform:uppercase;color:var(--mut2);font-weight:700">Artifact out</div>
+					<div class="arts">${def.outputs.map((f) => `<span class="art ${st.artifacts.has(f) ? 'on' : ''}">${st.artifacts.has(f) ? '✓' : '·'} ${f}</span>`).join('')}</div>
+				</div>
+				<pre class="logs" id="d-logs"></pre>
+			</section>`;
+		if (gw) $('#d-approve').onclick = () => { PipelineEngine.approveGate(st, gw); scheduleRender(); };
+		const stopBtn = $('#d-stop');
+		if (stopBtn) stopBtn.onclick = () => { PipelineEngine.stopStage(st, id); scheduleRender(); };
+		const rerunBtn = $('#d-rerun');
+		if (rerunBtn) rerunBtn.onclick = () => {
+			const r = PipelineEngine.rerun(st, id);
+			if (!r.ok) showBanner(`Đang có step chạy (${r.running.join(', ')}) — phải Stop trước khi Re-run.`);
+			scheduleRender();
+		};
+	} else {
+		// live update: chip % + phase
+		const chip = slot.querySelector('.chip');
+		if (chip && c.status === 'running') chip.textContent = `Running · ${c.progress}%`;
+	}
+	// logs — append delta
+	const pre = $('#d-logs');
+	if (pre) {
+		const logs = st.logs[id];
+		if (logs.length !== page.lastCardLogLen || !pre.dataset.init || pre.dataset.for !== id) {
+			pre.dataset.init = '1'; pre.dataset.for = id;
+			pre.textContent = logs.length ? logs.join('\n') : 'Chưa có log — log chảy vào đây khi step chạy.';
+			page.lastCardLogLen = logs.length;
+			pre.scrollTop = pre.scrollHeight;
+		}
+	}
+}
+
+// ── render: engine log ───────────────────────────────────────────────────────
+function renderElog(st) {
+	const host = $('#elog');
+	const logs = st.engineLog;
+	if (logs.length < page.lastElogLen) { resetLogDom(); }
+	for (let i = page.lastElogLen; i < logs.length; i++) {
+		const ln = logs[i];
+		const div = document.createElement('div');
+		div.className = 'ln ' + (ln.kind || '');
+		div.innerHTML = `<span style="color:var(--mut2)">${ln.t}</span> ${escapeHtml(ln.text)}`;
+		host.appendChild(div);
+	}
+	page.lastElogLen = logs.length;
+	while (host.children.length > 300) host.removeChild(host.firstChild);
+	host.scrollTop = host.scrollHeight;
+}
+function resetLogDom() { $('#elog').innerHTML = ''; page.lastElogLen = 0; }
+
+function escapeHtml(s) { return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+
+function select(id, byUser) {
+	const st = page.engine;
+	if (byUser) page.follow = false;
+	page.selected = id;
+	if (st.stages[id].status === 'running') page.follow = true;
+	page.lastCardSig = ''; // force card re-render
+	scheduleRender();
+}
+
+let renderQueued = false;
+function scheduleRender(forceStateBlocks) {
+	if (renderQueued) return;
+	renderQueued = true;
+	requestAnimationFrame(() => {
+		renderQueued = false;
+		const st = page.engine;
+		renderControls(st);
+		renderStateTable(st);
+		renderDag(st);
+		renderDetail(st);
+		renderElog(st);
+	});
+}
+
+// ── Tabs + scenarios ─────────────────────────────────────────────────────────
+
+const SCENARIOS = [
+	{
+		title: 'Follow — selection bám step running gần nhất',
+		desc: 'Pipeline tự nhảy bước theo dataflow. Bạn chọn step đang running — khi nó xong và step kế bắt đầu, selection phải TỰ NHẢY theo (dòng "follow:" trong Engine log). Nếu step bạn xem xong mà chỉ còn step running CŨ ở nhánh khác → selection đứng yên (Q7).',
+		steps: [
+			{ label: '▶ Start pipeline', primary: true, act: (st) => PipelineEngine.start(st) },
+			{ label: 'Chọn Demux (đang running)', when: (st) => st.stages.demux.status === 'running', act: (st) => { page.selected = 'demux'; page.follow = true; page.lastCardSig = ''; } , watch: 'follow bật — ring quanh node' },
+			{ label: 'Xem selection tự nhảy: Demux xong → Separate', when: (st) => st.stages.separate.status === 'running', act: () => {}, watch: 'Engine log có dòng "follow: selection nhảy theo"' },
+			{ label: '✓ Approve termbase', when: (st) => st.gates.termbase === 'awaiting-review', act: (st) => PipelineEngine.approveGate(st, 'termbase'), watch: 'pipeline dừng chờ duyệt rồi chạy tiếp' },
+			{ label: '✓ Approve subs', when: (st) => st.gates.subs === 'awaiting-review', act: (st) => PipelineEngine.approveGate(st, 'subs'), watch: 'fan-out: Mux sub + Dub chain chạy SONG SONG' },
+			{ label: 'Pipeline xong — mọi step done', when: (st) => st.running.size === 0 && st.active === false && st.stages.mux_dub.status === 'done', act: () => {} },
+		],
+	},
+	{
+		title: 'Re-run — downstream về pending + xoá artifacts/logs',
+		desc: 'Re-run một step giữa cây khi phần sau đã done: mọi step phía sau phải về pending NGAY LỨC TÍ, artifacts + logs của chúng xoá sạch (event "reset { … }"). Chạy lại là chạy THẬT — không có cache nào bỏ qua (Q2, yêu cầu gốc #2).',
+		steps: [
+			{ label: '▶ Start pipeline', primary: true, act: (st) => PipelineEngine.start(st) },
+			{ label: 'Chờ tới khi Transcribe done', when: (st) => st.stages.transcribe.status === 'done', act: () => {} },
+			{ label: '↺ Re-run Separate', primary: true, when: (st) => st.running.size === 0, act: (st) => { page.selected = 'separate'; page.follow = true; page.lastCardSig = ''; PipelineEngine.rerun(st, 'separate'); }, watch: 'chú ý event reset { transcribe, … }' },
+			{ label: 'Quan sát: downstream = pending, artifacts mất, logs rỗng', when: (st) => st.stages.separate.status === 'running', act: () => {}, watch: 'bảng trạng thái + chips artifact' },
+			{ label: 'Chờ chạy lại xong — tất cả chạy thật lại', when: (st) => st.running.size === 0 && st.stages.transcribe.status === 'done', act: () => {} },
+		],
+	},
+	{
+		title: 'Guard + Stop all',
+		desc: 'Đang có step chạy thì KHÔNG re-run được (nút khoá, gọi thẳng cũng bị guard 409). Nút Stop all trên header dừng MỌI step running → stopped (amber), artifacts nửa vời dọn. Step stopped chỉ có re-run cả step — không pause (yêu cầu gốc #3, #5; Q6).',
+		steps: [
+			{ label: '▶ Start pipeline', primary: true, act: (st) => PipelineEngine.start(st) },
+			{ label: '↺ Thử Re-run Separate khi Demux đang chạy → bị chặn', when: (st) => st.running.size > 0, act: (st) => { const r = PipelineEngine.rerun(st, 'separate'); if (!r.ok) showBanner(`GUARD 409 — đang chạy: ${r.running.join(', ')}`); }, watch: 'Engine log: GUARD 409' },
+			{ label: '■ Stop all (header)', primary: true, when: (st) => st.running.size > 0, act: (st) => PipelineEngine.stopAll(st) },
+			{ label: 'Quan sát: step vừa chạy → stopped (amber)', when: (st) => st.running.size === 0 && Object.values(st.stages).some((c) => c.status === 'stopped'), act: () => {} },
+			{ label: '↺ Re-run Demux (stopped) — chạy lại cả step', when: (st) => st.stages.demux.status === 'stopped', act: (st) => { page.selected = 'demux'; page.follow = true; page.lastCardSig = ''; PipelineEngine.rerun(st, 'demux'); } },
+			{ label: 'Pipeline chạy lại bình thường từ Demux', when: (st) => st.stages.demux.status === 'done', act: () => {} },
+		],
+	},
+	{
+		title: 'Stop 1 nhánh trong fan-out song song',
+		desc: 'Sau fan-out, Mux sub và Dub chain chạy SONG SONG. Stop riêng Mux sub → dub chain vẫn chạy tiếp; Mux dub giữ pending vì dep chưa done. Re-run phải chờ không còn step nào chạy (guard toàn project).',
+		steps: [
+			{ label: '▶ Start pipeline', primary: true, act: (st) => PipelineEngine.start(st) },
+			{ label: '✓ Approve termbase', when: (st) => st.gates.termbase === 'awaiting-review', act: (st) => PipelineEngine.approveGate(st, 'termbase') },
+			{ label: '✓ Approve subs', when: (st) => st.gates.subs === 'awaiting-review', act: (st) => PipelineEngine.approveGate(st, 'subs') },
+			{ label: 'Chờ fan-out: Mux sub + Dub plan cùng running', when: (st) => st.stages.mux_sub.status === 'running' && st.stages.dub_plan.status === 'running', act: () => {}, watch: '2 nhánh chạy song song' },
+			{ label: '■ Stop riêng Mux sub (card của nó)', primary: true, when: (st) => st.stages.mux_sub.status === 'running', act: (st) => { page.selected = 'mux_sub'; page.follow = false; page.lastCardSig = ''; PipelineEngine.stopStage(st, 'mux_sub'); } },
+			{ label: 'Dub chain vẫn chạy; Mux dub pending (dep stopped)', when: (st) => st.stages.mux_sub.status === 'stopped' && st.running.size > 0, act: () => {} },
+			{ label: 'Chờ dub chain xong (guard: chưa re-run được)', when: (st) => st.running.size === 0, act: () => {} },
+			{ label: '↺ Re-run Mux sub — nhánh phụ đề chạy lại', primary: true, when: (st) => st.stages.mux_sub.status === 'stopped' && st.running.size === 0, act: (st) => { page.selected = 'mux_sub'; page.follow = true; page.lastCardSig = ''; PipelineEngine.rerun(st, 'mux_sub'); } },
+			{ label: 'Mux dub chạy khi cả 2 nhánh done', when: (st) => st.stages.mux_dub.status === 'running', act: () => {} },
+		],
+	},
+];
+
+function renderTabs() {
+	const tabs = [
+		['free', 'Sân chơi tự do'],
+		['0', '1 · Follow'],
+		['1', '2 · Re-run reset'],
+		['2', '3 · Guard + Stop all'],
+		['3', '4 · Stop 1 nhánh'],
+	];
+	$('#tabs').innerHTML = tabs.map(([key, label]) =>
+		`<button class="tab ${page.tab === key ? 'on' : ''}" data-tab="${key}">${label}</button>`).join('');
+	$('#tabs').querySelectorAll('button[data-tab]').forEach((b) => {
+		b.onclick = () => { page.tab = b.dataset.tab; page.scenarioIdx = -1; page.stepIdx = 0; page.lastCardSig = ''; scheduleRender(); };
+	});
+}
+
+// ── main loop ────────────────────────────────────────────────────────────────
+setInterval(() => {
+	const st = page.engine;
+	PipelineEngine.tick(st, Date.now());
+	applyFollow(st);
+	scheduleRender(); // render idempotent, gọi đều cho đơn giản
+}, 100);
+
+renderTabs();
+scheduleRender();
+</script>
+</body>
+</html>

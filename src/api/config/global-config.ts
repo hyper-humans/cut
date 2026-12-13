@@ -41,7 +41,7 @@ export interface GlobalConfig {
 	extractTerms: { tokenBudget: number; charsPerToken: number }
 	subtitles: { constraints: Record<string, SubtitleConstraint>; style: SubtitleStyle }
 	dubPlan: { minUnitDur: number; maxMergeGap: number; cpsTTS: Record<string, number> }
-	dubFit: { absorbRatio: number; gapFloor: number; speedTolerance: number; maxSpeed: number }
+	dubFit: { chunkGap: number; speedTolerance: number; acceptSpeed: number; maxSpeed: number }
 	tts: { defaultVoice: string }
 	mux: { volumeVocal: number; backgroundVolume: number }
 }
@@ -73,7 +73,7 @@ export interface ResolvedProjectConfig {
 	extractTerms: { tokenBudget: number; charsPerToken: number }
 	subtitles: { constraints: Record<string, SubtitleConstraint>; style: SubtitleStyle }
 	dubPlan: { minUnitDur: number; maxMergeGap: number; cpsTTS: Record<string, number> }
-	dubFit: { absorbRatio: number; gapFloor: number; speedTolerance: number; maxSpeed: number }
+	dubFit: { chunkGap: number; speedTolerance: number; acceptSpeed: number; maxSpeed: number }
 }
 
 // ── Defaults (canonical — bảng keys spec pipeline-step-spec §3) ─────────────
@@ -115,8 +115,11 @@ export const DEFAULT_GLOBAL_CONFIG: GlobalConfig = {
 			outlineColour: '&H00000000'
 		}
 	},
-	dubPlan: { minUnitDur: 1.0, maxMergeGap: 0.8, cpsTTS: { vi: 13 } },
-	dubFit: { absorbRatio: 0.6, gapFloor: 1.2, speedTolerance: 0.2, maxSpeed: 1.4 },
+		dubPlan: { minUnitDur: 1.0, maxMergeGap: 0.8, cpsTTS: { vi: 13 } },
+		// dub-rhythm 02 — port creator SpeedFactorConfig: accept = mức "chấp nhận
+		// được không cần can thiệp"; chunkGap = creator tolerance (cut_off boundary);
+		// absorbRatio/gapFloor bỏ — absorb 1 chiều thay bằng anchor placement
+		dubFit: { chunkGap: 1.5, speedTolerance: 0.2, acceptSpeed: 1.2, maxSpeed: 1.4 },
 	tts: { defaultVoice: 'hub:doanhdoanh-vietnamese-vi-nmh19xx' },
 	mux: { volumeVocal: 1.0, backgroundVolume: 0.25 }
 }
@@ -340,9 +343,9 @@ export const globalConfigPutSchema = t.Object(
 		),
 		dubFit: t.Optional(
 			t.Object({
-				absorbRatio: t.Optional(t.Number({ minimum: 0, maximum: 1 })),
-				gapFloor: t.Optional(t.Number({ minimum: 0 })),
+				chunkGap: t.Optional(t.Number({ minimum: 0 })),
 				speedTolerance: t.Optional(t.Number({ minimum: 0 })),
+				acceptSpeed: t.Optional(t.Number({ minimum: 1 })),
 				maxSpeed: t.Optional(t.Number({ minimum: 1 }))
 			})
 		),
@@ -350,7 +353,9 @@ export const globalConfigPutSchema = t.Object(
 		mux: t.Optional(
 			t.Object({
 				volumeVocal: t.Optional(t.Number({ minimum: 0 })),
-				backgroundVolume: t.Optional(t.Number({ minimum: 0 }))
+				// ≤ 1 — background là bed; > 1 qua duck expression là boost TRONG vùng
+				// nói (ngược semantics — dub-quality 09). volumeVocal được boost tự do.
+				backgroundVolume: t.Optional(t.Number({ minimum: 0, maximum: 1 }))
 			})
 		)
 	},

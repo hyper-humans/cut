@@ -127,7 +127,9 @@ const STAGE_INPUTS: Record<StageId, string[]> = {
 	dub_plan: ['subtitles.json'],
 	dub_tts: ['dub/plan.json'],
 	dub_fit: ['dub/tts/manifest.json', 'dub/plan.json'],
-	mux_dub: ['<video nguồn>', 'dub/vocal-fitted.wav', 'background.wav', 'vi.srt'] // video nguồn: sub.mp4 khi outputs.subtitles, muted.mp4 khi tắt
+	// dub-quality 09: mux_dub nhận plan + fit-report để duck background theo
+	// vùng speech unit (trong vùng = backgroundVolume, ngoài vùng full 1.0)
+	mux_dub: ['<video nguồn>', 'dub/vocal-fitted.wav', 'background.wav', 'dub/plan.json', 'dub/fit-report.json', 'vi.srt'] // video nguồn: sub.mp4 khi outputs.subtitles, muted.mp4 khi tắt
 }
 
 export function stageOutputs(stage: StageId): string[] {

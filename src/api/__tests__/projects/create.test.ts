@@ -354,7 +354,7 @@ describe('POST /api/projects — config materialize từ global lúc tạo (tick
 				}
 			},
 			dubPlan: { minUnitDur: 1.0, maxMergeGap: 0.8, cpsTTS: { vi: 13 } },
-			dubFit: { absorbRatio: 0.6, gapFloor: 1.2, speedTolerance: 0.2, maxSpeed: 1.4 }
+			dubFit: { chunkGap: 1.5, speedTolerance: 0.2, acceptSpeed: 1.2, maxSpeed: 1.4 }
 		})
 	})
 
@@ -390,7 +390,7 @@ describe('POST /api/projects — config materialize từ global lúc tạo (tick
 		expect(config.separate).toEqual({ model: 'custom-sep-model', device: 'auto' })
 		expect(config.extractTerms).toEqual({ tokenBudget: 5000, charsPerToken: 3.5 })
 		expect(config.dubPlan).toEqual({ minUnitDur: 1.0, maxMergeGap: 0.8, cpsTTS: { vi: 15 } })
-		expect(config.dubFit).toEqual({ absorbRatio: 0.6, gapFloor: 1.2, speedTolerance: 0.2, maxSpeed: 1.9 })
+		expect(config.dubFit).toEqual({ chunkGap: 1.5, speedTolerance: 0.2, acceptSpeed: 1.2, maxSpeed: 1.9 })
 		expect((config.subtitles as { style: { fontSize: number } }).style.fontSize).toBe(30)
 		expect((config.subtitles as { constraints: { vi: { cps: number } } }).constraints.vi.cps).toBe(19)
 

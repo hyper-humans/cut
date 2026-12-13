@@ -65,7 +65,7 @@ export function PipelineBadge(props: { pipeline: PipelineSummary; className?: st
 	const view = BADGE_VIEW[state]
 	return (
 		<span
-			className={`inline-flex items-center gap-1.5 rounded-full border px-1.5 py-0.5 text-[10px] font-medium whitespace-nowrap backdrop-blur-[2px] ${view.pill} ${props.className ?? ''}`}
+			className={`inline-flex items-center gap-1.5 rounded-full border px-1.5 py-0.5 text-[12px] font-medium whitespace-nowrap backdrop-blur-[2px] ${view.pill} ${props.className ?? ''}`}
 		>
 			{view.mark === 'spinner' && (
 				<span
@@ -92,7 +92,7 @@ export function PipelineBadge(props: { pipeline: PipelineSummary; className?: st
 export function ProjectStatusBadge(props: { status: ProjectItem['status'] }) {
 	if (props.status === 'uploading') {
 		return (
-			<span className="inline-flex items-center gap-1.5 rounded-full border border-amber-300 bg-amber-50/95 px-1.5 py-0.5 text-[10px] font-medium whitespace-nowrap text-amber-800 backdrop-blur-[2px]">
+			<span className="inline-flex items-center gap-1.5 rounded-full border border-amber-300 bg-amber-50/95 px-1.5 py-0.5 text-[12px] font-medium whitespace-nowrap text-amber-800 backdrop-blur-[2px]">
 				<span
 					aria-hidden="true"
 					className="h-2 w-2 shrink-0 animate-spin rounded-full border-2 border-amber-600 border-t-transparent"
@@ -102,7 +102,7 @@ export function ProjectStatusBadge(props: { status: ProjectItem['status'] }) {
 		)
 	}
 	return (
-		<span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-300 bg-emerald-50/95 px-1.5 py-0.5 text-[10px] font-medium whitespace-nowrap text-emerald-700 backdrop-blur-[2px]">
+		<span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-300 bg-emerald-50/95 px-1.5 py-0.5 text-[12px] font-medium whitespace-nowrap text-emerald-700 backdrop-blur-[2px]">
 			<span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500" />
 			Sẵn sàng
 		</span>

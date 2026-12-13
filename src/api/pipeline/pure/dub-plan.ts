@@ -1,11 +1,13 @@
-// Pure planner dub_plan (pipeline-step-spec §4.8 — ticket 07): subtitles.json
-// approved + transcript.json (word timestamps) → dub/plan.json. 1 unit per
-// segment, merge forward-only, estDur chỉ để flag — KHÔNG trim/split (v1).
-// Pure compute — không fs/db/Elysia; executor (stages/dub-plan.ts) lo IO.
+// Pure planner dub_plan (pipeline-step-spec §4.8 — ticket 07 + dub-rhythm 01):
+// subtitles.json approved + transcript.json (word timestamps) → dub/plan.json.
+// 1 unit per segment, merge forward-only, estDur chỉ để flag — KHÔNG trim/split
+// (v1). 1 cue = 1 line đọc (dub-rhythm 01 — creator TtsTask.lines): line text =
+// cue.text NFC, window = cue timing (anchor placement của dub_fit). Pure
+// compute — không fs/db/Elysia; executor (stages/dub-plan.ts) lo IO.
 import { cpsTTSFor, type ResolvedProjectConfig } from '../../config/global-config'
 import { FOREIGN_CHARS_PATTERN } from './foreign-chars'
 import { speechWindow } from './cue-timing'
-import type { DubPlan, DubPlanFlag, DubUnit, SubtitleCue, SubtitleSegment, TranscriptSegment } from '../types'
+import type { DubLine, DubPlan, DubPlanFlag, DubUnit, SubtitleCue, SubtitleSegment, TranscriptSegment } from '../types'
 
 export interface PlanUnitConfig {
 	minUnitDur: number
@@ -41,8 +43,9 @@ function unitIdOf(index: number): string {
 	return `u-${String(index + 1).padStart(3, '0')}`
 }
 
-// ── planDubUnits — thuật toán §4.8 ──────────────────────────────────────────
-// 1. 1 unit per segment (text NFC, window speech, cueIds theo segment).
+// ── planDubUnits — thuật toán §4.8 (dub-rhythm 01 thêm lines) ────────────────
+// 1. 1 unit per segment (text NFC, window speech, cueIds + lines theo segment —
+//    1 cue = 1 line: text NFC, window = cue timing).
 // 2. Merge forward-only: unit có windowDur < minUnitDur VÀ gap tới unit kế
 //    ≤ maxMergeGap → nối vào unit kế (text space, ids nối, window min→max);
 //    lặp đến hết; unit ngắn gap lớn / unit cuối giữ nguyên.
@@ -58,12 +61,18 @@ export function planDubUnits(input: PlanUnitsInput): DubPlan {
 	const raw: Array<Omit<DubUnit, 'unitId' | 'estDur' | 'flags'>> = segments.map((seg) => {
 		const transcript = transcriptById.get(seg.id)
 		if (!transcript) throw new Error(`segment ${seg.id} không có trong transcript.json — thiếu input timing`)
-		const cueIds = cues.filter((c) => c.segmentId === seg.id).map((c) => c.id)
+		const segCues = cues.filter((c) => c.segmentId === seg.id)
+		const lines: DubLine[] = segCues.map((c) => ({
+			cueId: c.id,
+			text: normalizeText(c.text),
+			window: { start: c.start, end: c.end }
+		}))
 		return {
 			segmentIds: [seg.id],
 			text: normalizeText(seg.textFinal),
 			window: speechWindow(transcript),
-			cueIds
+			cueIds: segCues.map((c) => c.id),
+			lines
 		}
 	})
 
@@ -84,7 +93,8 @@ export function planDubUnits(input: PlanUnitsInput): DubPlan {
 				segmentIds: [...pending.segmentIds, ...unit.segmentIds],
 				text: `${pending.text} ${unit.text}`,
 				window: mergeWindows(pending.window, unit.window),
-				cueIds: [...pending.cueIds, ...unit.cueIds]
+				cueIds: [...pending.cueIds, ...unit.cueIds],
+				lines: [...pending.lines, ...unit.lines]
 			}
 			continue
 		}

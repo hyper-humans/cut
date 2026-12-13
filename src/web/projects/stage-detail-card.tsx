@@ -178,7 +178,7 @@ export function StageDetailCard(props: {
 						{dir && <span className="text-slate-400">{dir}</span>}
 						<span className="text-slate-400">{base}</span>
 					</span>
-					<span className="shrink-0 text-[10px] text-slate-300">Chưa có</span>
+					<span className="shrink-0 text-[12px] text-slate-300">Chưa có</span>
 				</div>
 			)
 		}
@@ -195,7 +195,7 @@ export function StageDetailCard(props: {
 					{dir && <span className="text-slate-400">{dir}</span>}
 					<span className="font-medium text-slate-800">{base}</span>
 				</span>
-				<span className="shrink-0 text-[10px] text-slate-400">Xem trước</span>
+				<span className="shrink-0 text-[12px] text-slate-400">Xem trước</span>
 				<span aria-hidden="true" className="shrink-0 text-xs text-slate-300">
 					›
 				</span>
@@ -208,8 +208,8 @@ export function StageDetailCard(props: {
 		names.length > 0 && (
 			<div key={label}>
 				<div className="flex items-baseline gap-1.5">
-					<span className="text-[10px] font-semibold tracking-wider text-slate-400 uppercase">{label}</span>
-					<span className="font-mono text-[9.5px] text-slate-300">{names.length}</span>
+					<span className="text-[12px] font-semibold tracking-wider text-slate-400 uppercase">{label}</span>
+					<span className="font-mono text-[12px] text-slate-300">{names.length}</span>
 				</div>
 				<div className="mt-1.5 divide-y divide-slate-100 overflow-hidden rounded-lg border border-slate-200">
 					{names.map((name) => artifactRow(name, kind))}
@@ -222,13 +222,13 @@ export function StageDetailCard(props: {
 			<div className="flex flex-wrap items-center justify-between gap-2">
 				<div className="flex min-w-0 items-center gap-2">
 					<h3 className="text-sm font-semibold text-slate-900">{meta.label}</h3>
-					<span className="font-mono text-[10px] text-slate-400">{meta.id}</span>
-					<span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-medium ${STATUS_CHIP[props.stage.status] ?? STATUS_CHIP.pending}`}>
+					<span className="font-mono text-[12px] text-slate-400">{meta.id}</span>
+					<span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[12px] font-medium ${STATUS_CHIP[props.stage.status] ?? STATUS_CHIP.pending}`}>
 						{STATUS_LABEL[props.stage.status] ?? props.stage.status}
 						{running ? ` · ${progressPercent}%` : ''}
 					</span>
 					{props.stage.phase && (
-						<span className="rounded-full border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[10px] font-medium text-indigo-700">
+						<span className="rounded-full border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[12px] font-medium text-indigo-700">
 							phase: {props.stage.phase}
 						</span>
 					)}
@@ -281,7 +281,7 @@ export function StageDetailCard(props: {
 						<span className="font-mono">{errorFile.phase}</span> · fail lúc{' '}
 						<span className="font-mono">{errorFile.failedAt}</span>
 					</p>
-					<pre className="thin-scroll mt-2 max-h-28 overflow-y-auto rounded-lg border border-red-200 bg-slate-900 p-2.5 font-mono text-[10.5px] whitespace-pre-wrap text-red-300">
+					<pre className="thin-scroll mt-2 max-h-28 overflow-y-auto rounded-lg border border-red-200 bg-slate-900 p-2.5 font-mono text-[12px] whitespace-pre-wrap text-red-300">
 						{JSON.stringify(errorFile.detail, null, 2)}
 					</pre>
 				</div>
@@ -293,7 +293,7 @@ export function StageDetailCard(props: {
 						{tabButton('artifacts', 'Artifacts')}
 					</div>
 					{tab === 'logs' && (
-						<span className="pb-1.5 font-mono text-[9.5px] text-slate-400">SSE · stage {meta.id} · tail 200</span>
+						<span className="pb-1.5 font-mono text-[12px] text-slate-400">SSE · stage {meta.id} · tail 200</span>
 					)}
 				</div>
 				{tab === 'logs' ? (
@@ -301,7 +301,7 @@ export function StageDetailCard(props: {
 						<pre
 							ref={logRef}
 							onScroll={onLogScroll}
-							className="thin-scroll h-56 overflow-y-auto rounded-lg border border-slate-800 bg-slate-900 p-2.5 font-mono text-[10.5px] leading-relaxed whitespace-pre-wrap text-slate-300"
+							className="thin-scroll h-56 overflow-y-auto rounded-lg border border-slate-800 bg-slate-900 p-2.5 font-mono text-[12px] leading-relaxed whitespace-pre-wrap text-slate-300"
 						>
 							{props.logs.length > 0
 								? props.logs.join('\n')
@@ -312,7 +312,7 @@ export function StageDetailCard(props: {
 							onClick={copyLogs}
 							disabled={props.logs.length === 0}
 							title="Copy toàn bộ log"
-							className="absolute top-1.5 right-1.5 z-10 inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-1.5 py-0.5 font-mono text-[9.5px] text-slate-300 transition-colors hover:bg-slate-700 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+							className="absolute top-1.5 right-1.5 z-10 inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-1.5 py-0.5 font-mono text-[12px] text-slate-300 transition-colors hover:bg-slate-700 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
 						>
 							{copied ? '✓ Đã copy' : '⧉ Copy'}
 						</button>
@@ -321,7 +321,7 @@ export function StageDetailCard(props: {
 					<div className="mt-3 space-y-3">
 						{artifactGroup('Đầu vào', meta.inputs, 'in')}
 						{artifactGroup('Đầu ra', meta.outputs, 'out')}
-						<p className="text-[10.5px] text-slate-400">
+						<p className="text-[12px] text-slate-400">
 							Hàng chấm xanh có file trên disk — click để xem trước / tải. Stage{' '}
 							<span className="font-mono">done</span> ⟺ lần chạy gần nhất thành công + đủ artifact out
 							còn trên disk.
@@ -445,10 +445,10 @@ function TextFilePreview(props: { projectId: string; name: string; bust: number 
 	}
 	return (
 		<>
-			<pre className="thin-scroll max-h-[55vh] overflow-y-auto rounded-lg border border-slate-800 bg-slate-900 p-2.5 font-mono text-[10.5px] leading-relaxed whitespace-pre-wrap text-slate-200">
+			<pre className="thin-scroll max-h-[55vh] overflow-y-auto rounded-lg border border-slate-800 bg-slate-900 p-2.5 font-mono text-[12px] leading-relaxed whitespace-pre-wrap text-slate-200">
 				{display}
 			</pre>
-			{note && <p className="mt-1.5 text-[10.5px] text-slate-400">{note}</p>}
+			{note && <p className="mt-1.5 text-[12px] text-slate-400">{note}</p>}
 		</>
 	)
 }

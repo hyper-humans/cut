@@ -113,11 +113,14 @@ describe('dub_plan executor', () => {
 			'cueIds',
 			'estDur',
 			'flags',
+			'lines',
 			'segmentIds',
 			'text',
 			'unitId',
 			'window'
 		])
+		// lines per cue (dub-rhythm 01) — text = cue.text, window = cue timing
+		expect(plan!.units[0].lines).toEqual([{ cueId: 'cue-001', text: 'x', window: { start: 0, end: 3 } }])
 	})
 
 	test('subtitles.json thiếu → throw phase plan (HALT — engine ghi errors/dub_plan.json)', async () => {
