@@ -1,27 +1,59 @@
-// Timing + flags cho cues (ticket 06 — spec pipeline-step-spec §4.6 + Phụ lục A).
-// Write-to-fit — KHÔNG forced alignment trong v1: timing neo hoàn toàn vào
-// window speech gốc (zh word timestamps), LLM viết text vi vừa budget.
+// Timing + flags cho cues (build-subtitles-refactor 05 — spec word-anchored +
+// chống đè toàn cục, chốt trong .scratch/build-subtitles-refactor/issues/
+// 05-timing-word-anchored-spec.md; chọn công thức bằng lab `timing-lab.ts` trên
+// data thật — phương án "A hold" thắng B fillCap vì không linger sub trên scene
+// mới, và thắng v1 proportional vì không đè chéo segment).
 //
-// start cue = mốc proportional TRONG window segment theo số ký tự đã đọc
-// (cumChars/total — mọi start nằm trong [speechStart, speechEnd]);
-// cues trong segment: end = start cue kế − gap (gap = 2 frames, fps từ
-// metadata.json); cue cuối segment: end = max(speechEnd + extensionMin,
-// start + minCueDuration); ceiling mọi cue: end = min(start + maxCueDuration,
-// speechEnd + extensionMax, cue kế bắt đầu − gap, videoDuration).
+// Contract v2: `assignCueTiming(inputs, meta, constraints)` nhận danh sách cue
+// TOÀN CỤC theo thứ tự segments trong translation.json (KHÔNG sort — thứ tự
+// đảo là anomaly, ORDER_REVERSED lộ ra, không sửa im lặng). 1 chunk = 1 cue =
+// 1 input; `window` = word anchor chunker biết trước (zh word timestamps);
+// `chars` = charLen NFC của textFinal. Fallback segment thiếu words[]: chunker
+// sinh window proportional theo ký tự trong segment window (spec 03 điểm 1) →
+// cùng công thức, không nhánh riêng.
 //
-// Vi phạm do clamp KHÔNG flag — clamp là hành vi tự sửa; flags chỉ cho anomaly
-// KHÔNG tự sửa (chồng/đảo/ngoài duration video), enum chốt cứng:
-// CPS_VIOLATION | OVERLAPS_NEXT_CUE | ORDER_REVERSED | OUTSIDE_DURATION.
-// cps per cue informational cho subs gate UI. Guard duration > 0 (JSON-safe —
-// không Infinity). Mọi phép đếm trên text NFC (caller truyền charLen NFC).
+// Công thức per cue i (uniform, thay 2 nhánh mid/last của v1):
+//
+//   start     = window.start                          // word anchor — KHÔNG lead-in
+//   speechEnd = window.end
+//   base      = max(speechEnd + extensionMin, start + minCueDuration)
+//   ceiling   = min(speechEnd + extensionMax, start + maxCueDuration,
+//                   startCueKếToànCục − gap, videoDuration)  // bỏ vế khi hết cue kế
+//   end       = min(base, ceiling)                    // clamp thắng khi xung đột
+//   gap       = 2 / fps                               // metadata.json
+//
+// Ba behavior từ công thức: speech liền sát → end = nextStart − gap (cue out 2
+// frames trước cue kế in — chuẩn Netflix, hết đè BY CONSTRUCTION kể cả khác
+// segment); pause nhỏ (< extensionMin + gap) → fill gần hết pause; pause lớn →
+// hold đúng extensionMin rồi tắt — KHÔNG linger theo extensionMax (BBC: không
+// giữ quá ~1.5s sau speech, không kéo sang scene mới). Vế `start +
+// maxCueDuration` sống thật: chunk dài 6.5–7s + hold 0.5s vượt 7s → clamp.
+//
+// Flags (enum 4 giữ nguyên — shape subtitles.json + gate UI đóng băng), theo
+// thứ tự enum chốt cứng CUE_FLAGS:
+//   CPS_VIOLATION     — per cue trên DURATION HIỂN THỊ THẬT end − start (gồm
+//                       −gap clipping và hold); ngưỡng = cpsFlagThreshold
+//                       (config — tách khỏi budget cps, ticket 06), KHÔNG còn
+//                       budget cps làm ngưỡng flag.
+//   OVERLAPS_NEXT_CUE — defensive assertion: dưới construction không thể fire
+//                       (end ≤ nextStart − gap luôn); giữ cho bug nội bộ /
+//                       nguồn timing tương lai (VD import sub ngoài).
+//   ORDER_REVERSED    — detector word timestamps non-monotonic (ASR garbage
+//                       làm ceiling < start). 0 trên data sạch.
+//   OUTSIDE_DURATION  — thu hẹp: end đã bị ceiling bởi videoDuration nên chỉ
+//                       còn start > videoDuration fire được; giữ cả 2 vế check
+//                       làm defensive.
+// Vi phạm do clamp KHÔNG flag (user chốt): cue dưới minCueDuration sau clamp →
+// nhận. cps per cue informational cho subs gate UI. Guard duration > 0 (JSON-
+// safe — không Infinity). Mọi phép đếm trên text NFC (caller truyền charLen).
 import type { CueFlag, TranscriptSegment } from '../types'
+
+// ── Speech window — nguồn timing dùng chung build_subtitles + dub_plan ──────
 
 export interface SpeechWindow {
 	start: number
 	end: number
 }
-
-// ── Speech window — nguồn timing dùng chung build_subtitles + dub_plan ──────
 
 // Speech window từ word timestamps (nguồn timing duy nhất — nguyên tắc 10):
 // word đầu .start → word cuối .end. Segment không có words[] → fallback
@@ -37,12 +69,22 @@ export interface TimingMeta {
 	videoDuration: number
 }
 
+// TimingConstraints — flag ngưỡng TÁCH KHỎI budget: `cpsFlagThreshold` quyết
+// CPS_VIOLATION (ticket 06); budget `cps` không còn vai trò ở timing (caller
+// truyền SubtitleConstraint trực tiếp — fields thừa bỏ qua, structural typing).
 export interface TimingConstraints {
-	cps: number
+	cpsFlagThreshold: number
 	minCueDuration: number
 	maxCueDuration: number
 	extensionMin: number
 	extensionMax: number
+}
+
+// 1 cue đầu vào toàn cục — window word-anchor của chunk + số ký tự NFC của
+// textFinal (stage tính bằng charLen trước khi gọi)
+export interface CueTimingInput {
+	window: SpeechWindow
+	chars: number
 }
 
 export interface TimedCue {
@@ -54,56 +96,49 @@ export interface TimedCue {
 
 const EPS = 1e-9
 const CPS_DURATION_GUARD = 0.001 // seconds — duration ≤ 0 → cps hữu hạn, không Infinity
+const GAP_FRAMES = 2 // cue out 2 frames trước cue kế in — chuẩn Netflix
 
 export function computeCps(chars: number, start: number, end: number): number {
 	return chars / Math.max(end - start, CPS_DURATION_GUARD)
 }
 
-// ── Timing ──────────────────────────────────────────────────────────────────
+// ── Timing v2 — word-anchored + clamp toàn cục ──────────────────────────────
 
 export function assignCueTiming(
-	cueChars: number[],
-	window: SpeechWindow,
+	inputs: readonly CueTimingInput[],
 	meta: TimingMeta,
 	constraints: TimingConstraints
 ): TimedCue[] {
-	const n = cueChars.length
-	if (n === 0) return []
 	if (!(meta.fps > 0) || !Number.isFinite(meta.fps)) {
 		throw new Error(`fps không hợp lệ trong metadata.json: ${meta.fps} — timing cần gap 2 frames`)
 	}
-	const gap = 2 / meta.fps
-	const windowDur = Math.max(0, window.end - window.start)
-	const total = cueChars.reduce((a, b) => a + b, 0)
-
-	// Starts — mốc proportional trong window theo cumChars/total (total 0 → đều)
-	const starts: number[] = new Array(n)
-	let cum = 0
-	for (let i = 0; i < n; i++) {
-		const share = total > 0 ? cum / total : i / n
-		starts[i] = window.start + windowDur * share
-		cum += cueChars[i]
-	}
-
+	const gap = GAP_FRAMES / meta.fps
 	const cues: TimedCue[] = []
-	for (let i = 0; i < n; i++) {
-		const isLast = i === n - 1
-		// end cơ sở: cue kế − gap / cue cuối theo công thức spec
-		let end = isLast
-			? Math.max(window.end + constraints.extensionMin, starts[i] + constraints.minCueDuration)
-			: starts[i + 1] - gap
-		// Ceiling 4 vế (clamp = tự sửa — không flag)
-		end = Math.min(end, starts[i] + constraints.maxCueDuration, window.end + constraints.extensionMax, meta.videoDuration)
+	for (let i = 0; i < inputs.length; i++) {
+		const { window, chars } = inputs[i]
+		const start = window.start // word anchor — KHÔNG lead-in
+		const speechEnd = window.end
+		const base = Math.max(speechEnd + constraints.extensionMin, start + constraints.minCueDuration)
+		// Clamp toàn cục: startCueKếToànCục tính kể cả khác segment — cue kế là
+		// input kế trong danh sách (thứ tự translation.json, KHÔNG sort)
+		const nextStart = i + 1 < inputs.length ? inputs[i + 1].window.start : Number.POSITIVE_INFINITY
+		const ceiling = Math.min(
+			speechEnd + constraints.extensionMax,
+			start + constraints.maxCueDuration,
+			nextStart - gap,
+			meta.videoDuration
+		)
+		const end = Math.min(base, ceiling)
 
-		const cps = computeCps(cueChars[i], starts[i], end)
+		const cps = computeCps(chars, start, end)
 		// Flags — anomaly còn lại sau construction, theo thứ tự enum chốt cứng
 		const flags: CueFlag[] = []
-		if (cps > constraints.cps + EPS) flags.push('CPS_VIOLATION')
-		if (!isLast && end > starts[i + 1] + EPS) flags.push('OVERLAPS_NEXT_CUE')
-		if (end < starts[i] - EPS) flags.push('ORDER_REVERSED')
-		if (end > meta.videoDuration + EPS || starts[i] > meta.videoDuration + EPS) flags.push('OUTSIDE_DURATION')
+		if (cps > constraints.cpsFlagThreshold + EPS) flags.push('CPS_VIOLATION')
+		if (i + 1 < inputs.length && end > inputs[i + 1].window.start + EPS) flags.push('OVERLAPS_NEXT_CUE')
+		if (end < start - EPS) flags.push('ORDER_REVERSED')
+		if (end > meta.videoDuration + EPS || start > meta.videoDuration + EPS) flags.push('OUTSIDE_DURATION')
 
-		cues.push({ start: starts[i], end, cps, flags })
+		cues.push({ start, end, cps, flags })
 	}
 	return cues
 }
