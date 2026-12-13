@@ -336,7 +336,8 @@ describe('POST /api/projects — config materialize từ global lúc tạo (tick
 					vi: {
 						maxCharsPerLine: 42,
 						cps: 17,
-						minCueDuration: 0.625,
+						cpsFlagThreshold: 20,
+						minCueDuration: 0.833,
 						maxCueDuration: 7,
 						extensionMin: 0.5,
 						extensionMax: 2

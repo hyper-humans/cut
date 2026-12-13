@@ -51,6 +51,8 @@ describe('getGlobalConfig', () => {
 		expect(cfg.extractTerms.charsPerToken).toBe(3.5)
 		expect(cfg.subtitles.constraints.vi.maxCharsPerLine).toBe(42)
 		expect(cfg.subtitles.constraints.vi.cps).toBe(17)
+		expect(cfg.subtitles.constraints.vi.cpsFlagThreshold).toBe(20)
+		expect(cfg.subtitles.constraints.vi.minCueDuration).toBe(0.833)
 		expect(cfg.subtitles.style.fontSize).toBe(24)
 		expect(cfg.dubPlan.minUnitDur).toBe(1.0)
 		expect(cfg.dubPlan.maxMergeGap).toBe(0.8)

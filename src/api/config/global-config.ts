@@ -93,8 +93,9 @@ export const DEFAULT_GLOBAL_CONFIG: GlobalConfig = {
 		constraints: {
 			vi: {
 				maxCharsPerLine: 42,
-				cps: 17,
-				minCueDuration: 0.625,
+				cps: 17, // budget polish + ceiling — Netflix VN TTSG adult + ACM micro-drama ≤ 17
+				cpsFlagThreshold: 20, // ngưỡng flag CPS_VIOLATION — chuẩn SDH (ticket 06)
+				minCueDuration: 0.833, // 5/6 s — Netflix General Requirements hiện hành (5/8 là bản cũ)
 				maxCueDuration: 7,
 				extensionMin: 0.5,
 				extensionMax: 2
@@ -265,6 +266,7 @@ export function resolveProjectConfig(
 const constraintSchema = t.Object({
 	maxCharsPerLine: t.Optional(t.Number({ minimum: 1 })),
 	cps: t.Optional(t.Number({ minimum: 1 })),
+	cpsFlagThreshold: t.Optional(t.Number({ minimum: 0 })),
 	minCueDuration: t.Optional(t.Number({ minimum: 0 })),
 	maxCueDuration: t.Optional(t.Number({ minimum: 0 })),
 	extensionMin: t.Optional(t.Number({ minimum: 0 })),
@@ -504,6 +506,7 @@ export function validateGlobalConfigPatch(raw: unknown): ValidateResult<Record<s
 							const numberKeys = [
 								'maxCharsPerLine',
 								'cps',
+								'cpsFlagThreshold',
 								'minCueDuration',
 								'maxCueDuration',
 								'extensionMin',

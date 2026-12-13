@@ -36,6 +36,12 @@ export type GateState = 'awaiting-review' | 'approved'
 export interface SubtitleConstraint {
 	maxCharsPerLine: number
 	cps: number
+	// Ngưỡng FLAG `CPS_VIOLATION` per cue (cps thực trên duration hiển thị >
+	// cpsFlagThreshold mới flag) — tách khỏi `cps` (budget polish + ceiling):
+	// cps 17 chuẩn Netflix VN adult, flag 20 chuẩn SDH (ticket 06 — region
+	// 17–20 term-dense được chấp nhận, không flag). Row legacy thiếu field tự
+	// resolve default qua deep merge — không migration.
+	cpsFlagThreshold: number
 	minCueDuration: number
 	maxCueDuration: number
 	extensionMin: number

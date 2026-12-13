@@ -37,7 +37,8 @@ function fixture(): SubtitlesFile {
 const CONSTRAINTS: SubtitleConstraint = {
 	maxCharsPerLine: 42,
 	cps: 17,
-	minCueDuration: 0.625,
+	cpsFlagThreshold: 20,
+	minCueDuration: 0.833,
 	maxCueDuration: 7,
 	extensionMin: 0.5,
 	extensionMax: 2
