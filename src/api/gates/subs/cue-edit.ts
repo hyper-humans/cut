@@ -50,9 +50,11 @@ export function applyCueTextEdit(
 	cue.text = normalizeText(text)
 	cue.lines = splitCueLines(cue.text, constraints.maxCharsPerLine)
 	cue.cps = computeCps(charLen(cue.text), cue.start, cue.end)
-	// flags: giữ nguyên (timing không đổi) — CPS_VIOLATION recompute trên cps mới
+	// flags: giữ nguyên (timing không đổi) — CPS_VIOLATION recompute trên ngưỡng
+	// flag riêng cpsFlagThreshold (ticket 06 — tách budget/flag; budget cps 17
+	// không còn là ngưỡng flag, chuẩn SDH 20)
 	const withoutCps: CueFlag[] = cue.flags.filter((f) => f !== 'CPS_VIOLATION')
-	if (cue.cps > constraints.cps + 1e-9) withoutCps.push('CPS_VIOLATION')
+	if (cue.cps > constraints.cpsFlagThreshold + 1e-9) withoutCps.push('CPS_VIOLATION')
 	cue.flags = CUE_FLAGS.filter((f) => withoutCps.includes(f))
 
 	// re-ghép textFinal segment cha — dub TTS và phụ đề cùng một bản text

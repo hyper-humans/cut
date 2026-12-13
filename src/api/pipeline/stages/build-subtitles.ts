@@ -222,11 +222,12 @@ export const buildSubtitlesStage: StageExecutor = {
           `translation.json chứa segmentId lạ: ${seg.segmentId} — không khớp transcript.json (upstream anomaly)`,
         );
       }
+      const window = speechWindow(match);
       builds.push({
         segmentId: seg.segmentId,
         zhText: match.text,
         literal: normalizeText(seg.literal),
-        timeBudget: Math.max(0, speechWindow(match).end - speechWindow(match).start),
+        timeBudget: Math.max(0, window.end - window.start),
         chunks: [],
         textFinals: [],
       });
@@ -315,8 +316,11 @@ export const buildSubtitlesStage: StageExecutor = {
             // (attempt cuối). Re-call CẢ segment mỗi attempt; budget giữ nguyên
             // (bỏ ×0.9 — thông tin số dư là đủ).
             const attemptTexts: string[][] = [];
+            // Một cách đo duy nhất cho cả vòng fit lẫn fallback min overshoot —
+            // charLen trên NFC + collapse (khớp serialize: textFinal canonical).
+            const measuredLen = (text: string): number => charLen(normalizeText(text));
             const fitOf = (texts: readonly string[]): boolean[] =>
-              texts.map((t, i) => charLen(normalizeText(t)) <= polishChunks[i].budgetVi);
+              texts.map((t, i) => measuredLen(t) <= polishChunks[i].budgetVi);
             let current = await callOnce(buildPolishBatchPrompt(input));
             attemptTexts.push(current);
             let fits = fitOf(current);
@@ -338,15 +342,15 @@ export const buildSubtitlesStage: StageExecutor = {
 
             // Fallback per chunk: bản FIT đầu tiên theo thứ tự attempt; không
             // attempt nào fit → bản ÍT VƯỢT NHẤT (min overshoot — "ngắn nhất"
-            // thường là bản xóa nhiều ý nhất; overshoot có timing cps đánh dấu)
+            // thường là bản xóa nhiều ý nhất; overshoot có timing cps đánh dấu).
+            // Số đo qua measuredLen — cùng cách đo với fitOf (whitespace thừa
+            // không làm bản dài hơn thật).
             const best = polishChunks.map((chunk, i) => {
-              const fitting = attemptTexts.find(
-                (texts) => charLen(normalizeText(texts[i])) <= chunk.budgetVi,
-              );
+              const fitting = attemptTexts.find((texts) => measuredLen(texts[i]) <= chunk.budgetVi);
               if (fitting) return fitting[i];
               let bestText = attemptTexts[0][i];
               for (const texts of attemptTexts) {
-                if (charLen(texts[i]) < charLen(bestText)) bestText = texts[i];
+                if (measuredLen(texts[i]) < measuredLen(bestText)) bestText = texts[i];
               }
               return bestText;
             });

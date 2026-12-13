@@ -28,7 +28,7 @@ import {
   REAL_LITERALS,
   REAL_SEGMENTS,
   REAL_TEXT_FINALS,
-} from "../pure/zh-chunk-fixture.test-helper";
+} from "@api/__tests__/pipeline/pure/zh-chunk-fixture.test-helper";
 
 // ── Mock LLM server ─────────────────────────────────────────────────────────
 
@@ -412,6 +412,20 @@ describe("buildSubtitlesStage — iterate-until-fit (tối đa 3 attempt)", () =
     expect(artifact.cues[0].text).toBe("từ".repeat(40)); // min overshoot giữ nguyên tới artifact
     // cps thật trên duration hiển thị: 80/5.3 ≈ 15.1 < 20 → không flag (polish không tự gắn flag)
     expect(artifact.cues[0].flags).toEqual([]);
+  });
+
+  test("fallback min overshoot đo trên NFC + collapse (cùng cách đo fitOf) — whitespace thừa không thắng/thua hộ mặt chữ", async () => {
+    // Budget 73, cả 3 attempt đều vượt. Attempt 1 mang 8 space thừa trên mặt
+    // chữ: raw 88 nhưng collapse còn 81 — ngắn nhất thật; đo RAW thì attempt 3
+    // (82) thắng sai. Đây pin: vòng fallback dùng cùng phép đếm với fitOf.
+    const spaced = `${"từ".repeat(20)}${" ".repeat(8)}${"từ".repeat(20)}`; // raw 88 → collapse 81
+    replies = [chunksOf(spaced), chunksOf("từ".repeat(42)), chunksOf("từ".repeat(41))];
+    const ctx = await makeCtx({ stylePrompt: "x" });
+    await buildSubtitlesStage.run(ctx);
+    expect(callCount).toBe(3);
+    const artifact = await readArtifact();
+    // min overshoot trên mặt chữ: 81 < 82 < 84 → attempt 1 thắng dù raw dài nhất
+    expect(artifact.cues[0].text).toBe(`${"từ".repeat(20)} ${"từ".repeat(20)}`);
   });
 
   test("textFinal > ceiling 84 (2×maxCharsPerLine) → stage error phase polish (không im lặng cue 3 dòng)", async () => {

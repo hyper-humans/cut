@@ -87,6 +87,23 @@ describe('applyCueTextEdit', () => {
 		expect(withoutCps).toEqual([])
 	})
 
+	test('cps vùng 17–20 (19) → KHÔNG flag — ngưỡng flag là cpsFlagThreshold 20, không phải budget cps (ticket 06)', () => {
+		const subtitles = fixture()
+		// cue-003 duration 3s — 'dài'.repeat(19) = 57 codepoints → cps 19: trên
+		// budget 17 nhưng dưới ngưỡng flag 20 → CPS_VIOLATION cũ phải bị gỡ
+		const edited = applyCueTextEdit(subtitles, 'cue-003', 'dài'.repeat(19), CONSTRAINTS)
+		expect(edited?.cue.cps).toBeCloseTo(19, 6)
+		expect(edited?.cue.flags).toEqual(['OUTSIDE_DURATION'])
+	})
+
+	test('cps 21 > cpsFlagThreshold → CPS_VIOLATION — budget cps 17 không còn là ngưỡng flag (ticket 06)', () => {
+		const subtitles = fixture()
+		// 'dài'.repeat(21) = 63 codepoints / 3s → cps 21 > 20 → flag
+		const edited = applyCueTextEdit(subtitles, 'cue-003', 'dài'.repeat(21), CONSTRAINTS)
+		expect(edited?.cue.cps).toBeCloseTo(21, 6)
+		expect(edited?.cue.flags).toEqual(['CPS_VIOLATION', 'OUTSIDE_DURATION'])
+	})
+
 	test('text normalize: NFC + collapse khoảng trắng — mọi phép đếm trên NFC (spec §4.6)', () => {
 		const subtitles = fixture()
 		// input: cùng literal NFD (mỗi dấu tổ hợp 1 codepoint riêng) + double

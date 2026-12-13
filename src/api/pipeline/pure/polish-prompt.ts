@@ -15,9 +15,10 @@
 // chỉ đánh dấu chunk VƯỢT (chunk đã đạt giữ nguyên/chỉnh tối thiểu — re-call
 // cả segment, không re-call chunk lẻ để giữ ngữ cảnh câu). Budget GIỮ NGUYÊN
 // qua các attempt (không ×0.9 như write-to-fit cũ) — thông tin "vượt bao
-// nhiêu" là đủ, không hạ thêm đích. Hết attempt → caller nhận bản NGẮN NHẤT
-// đo được per chunk (không cắt từ bằng code); flag do timing tính cps trên
-// duration hiển thị thật (quyết Q3 — polish KHÔNG tự gắn flag).
+// nhiêu" là đủ, không hạ thêm đích. Hết attempt → caller nhận bản ÍT VƯỢT
+// NHẤT (min overshoot) đo được per chunk — không phải bản ngắn nhất tuyệt đối
+// (không cắt từ bằng code); flag do timing tính cps trên duration hiển thị
+// thật (quyết Q3 — polish KHÔNG tự gắn flag).
 // Tách bạch với shape-retry của callLlmJson (parsePolishChunks throw → retry
 // trong call, 2 mạng — POLISH_MAX_ATTEMPTS ở stage giữ nguyên).
 //
@@ -26,7 +27,7 @@
 //
 // Module PURE — LLM call + vòng fit do stage orchestrate (lab verify:
 // .scratch/build-subtitles-refactor/polish-prompt-lab.ts). Mọi phép đếm NFC
-// (charLen). Chưa wire vào stage — ticket 07 wire (dead code hiện tại).
+// (charLen). Đã wire vào stages/build-subtitles.ts (ticket 07).
 import { charLen } from './line-split'
 import { getFreeTranslationRules } from './free-translation-rules'
 import { getHanVietPolicyPrompt } from './hanviet-policy'

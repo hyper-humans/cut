@@ -243,7 +243,7 @@ src/api/pipeline/
   summary.ts                        # core — pipeline summary per project cho list badge
   events.ts  spawn.ts  sweep.ts  types.ts
   stages/                           # 11 executors + registry.ts
-  pure/                             # 10 pure planners + prompt modules
+  pure/                             # 14 pure planners + prompt modules
   providers/                        # external HTTP adapters
 ```
 

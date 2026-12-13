@@ -26,7 +26,7 @@ import {
 import { charLen } from '@api/pipeline/pure/line-split'
 import type { TranscriptSegment, TranscriptWord } from '@api/pipeline/types'
 
-import { REAL_SEGMENTS } from './zh-chunk-fixture.test-helper'
+import { REAL_SEGMENTS } from '@api/__tests__/pipeline/pure/zh-chunk-fixture.test-helper'
 
 // ── Fixtures ────────────────────────────────────────────────────────────────
 

@@ -18,7 +18,7 @@ import {
 	mechanicalSplitChunk,
 } from '@api/pipeline/pure/zh-chunk'
 
-import { REAL_SEGMENTS, REAL_TEXT_FINALS } from './zh-chunk-fixture.test-helper'
+import { REAL_SEGMENTS, REAL_TEXT_FINALS } from '@api/__tests__/pipeline/pure/zh-chunk-fixture.test-helper'
 
 // Constraints timing — đúng DEFAULT_GLOBAL_CONFIG vi sau ticket 06
 const CONSTRAINTS = {
