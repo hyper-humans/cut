@@ -162,10 +162,10 @@ async function patchProjectConfig(pid: string, patch: ProjectConfigData): Promis
 	await queueEvaluateAndDispatch(pid)
 }
 
-// Approve termbase (mô phỏng route POST /gates/termbase/approve: ghi terms.json
-// version 1 → gate approved → resume ngầm nếu có stage đủ điều kiện)
+// Approve termbase (mô phỏng route POST /gates/termbase/approve: ghi đè
+// terms.json → gate approved → resume ngầm nếu có stage đủ điều kiện)
 async function approveTermbase(pid: string): Promise<void> {
-	await writeTerms(pid, { version: 1, entries: [] })
+	await writeTerms(pid, { entries: [] })
 	await setGateState(pid, 'termbase', 'approved')
 	await queueEvaluateAndDispatch(pid, { resume: true })
 }

@@ -158,7 +158,7 @@ export const translateStage: StageExecutor = {
 		if (!terms) {
 			throw stageError(
 				'load',
-				'terms.json không đọc/parse được — translate cần termbase gate approved (terms.json {version, entries})'
+				'terms.json không đọc/parse được — translate cần terms (output của extract_terms); re-run extract_terms để sinh lại'
 			)
 		}
 		// Theme (§4.5 revise) — thiếu/hỏng shape → HALT ngay ở load: Translate

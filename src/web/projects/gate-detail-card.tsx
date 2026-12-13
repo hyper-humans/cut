@@ -1,17 +1,19 @@
-// Chi tiết GATE đang chọn (ticket pipeline-ui 05): Termbase — bảng candidates
+// Chi tiết GATE đang chọn (ticket pipeline-ui 05): Termbase — bảng terms
 // EDITABLE (sửa word/vi, thêm/xoá dòng; review sống trong step extract_terms —
 // pipeline-ui 07); Subs — cues read-only (cps + flags chỉ flag mềm, không dừng)
 // + nút Duyệt khi awaiting (pipeline-run-controls 08 — quyết định UX tách pure
-// ở subs-gate-actions). Gate awaiting → Approve gửi entries ĐÃ SỬA (approve
-// body nhận sửa thoải mái); đã approved → Lưu thay đổi qua PATCH /terms
-// (version++ → translate re-run).
+// ở subs-gate-actions). Gate awaiting → Duyệt gửi entries ĐÃ SỬA (server ghi đè
+// terms.json); đã approved (user duyệt, hoặc pipeline TỰ duyệt khi flag review
+// tắt) → Lưu thay đổi qua PATCH /terms (ghi đè entries → translate re-run).
+// Card hiện ở CẢ 2 chế độ — flag review chỉ quyết pipeline có DỪNG chờ hay
+// không, còn bảng terms luôn xem/sửa được sau khi stage giữ gate done.
 import { useEffect, useState } from 'react'
 
 import {
 	approveSubs,
 	approveTermbase,
 	getCues,
-	getTermCandidates,
+	getTerms,
 	patchTerms,
 	type CueView,
 	type TermEntry
@@ -36,7 +38,7 @@ export function GateDetailCard(props: {
 }) {
 	const gate = GATES[props.gateId as GateMeta['id']]
 
-	// Data gate theo lượt tới: extract_terms done → candidates có; build_subtitles
+	// Data gate theo lượt tới: extract_terms done → terms có; build_subtitles
 	// done → cues có; chưa tới → 404 → null → empty state "Chưa tới lượt"
 	const [entries, setEntries] = useState<TermEntry[] | null>(null)
 	const [cues, setCues] = useState<CueView[] | null>(null)
@@ -48,7 +50,7 @@ export function GateDetailCard(props: {
 		setCues(null)
 		setApproved(false)
 		if (props.gateId === 'termbase') {
-			getTermCandidates(props.projectId).then((data) => {
+			getTerms(props.projectId).then((data) => {
 				if (!cancelled) setEntries(data?.entries ?? null)
 			})
 		} else {
@@ -61,9 +63,9 @@ export function GateDetailCard(props: {
 		}
 	}, [props.projectId, props.gateId])
 
-	// Chờ duyệt: lưu entries vào terms.json (body nhận bản đã sửa). Đã duyệt:
-	// PATCH /terms — version++ → translate + downstream reset về pending rồi tự
-	// chạy lại (resetSubtreeAndRun — invalidation tường minh, story 17).
+	// Chờ duyệt: Duyệt — server ghi đè terms.json với entries đã sửa. Đã duyệt:
+	// PATCH /terms — ghi đè entries → translate + downstream reset về pending
+	// rồi tự chạy lại (resetSubtreeAndRun — invalidation tường minh).
 	const handleSave = async () => {
 		if (entries === null) return
 		setBusy(true)
@@ -209,7 +211,9 @@ function TermbaseTable(props: {
 	// quanh, không phải ở viền của ô. Nên: giữ box của ô, xoá sạch phần bao
 	// ngoài (không khung bảng, không divider — khoảng cách tạo lưới, header
 	// chỉ là text mờ). Card là viền duy nhất bao ngoài.
-	const ROWS_GRID = 'grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_2rem] items-center gap-x-2'
+	// Cột # (STT) chỉ display — đánh số theo index render, không nằm trong data
+	// (xoá/thêm dòng tự renumber; approve/patch vẫn gửi đúng shape {word, vi})
+	const ROWS_GRID = 'grid grid-cols-[1.5rem_minmax(0,1fr)_minmax(0,1fr)_2rem] items-center gap-x-2'
 	const inputClass = (invalid: boolean) =>
 		`w-full rounded-lg border bg-white px-2.5 py-1.5 text-xs transition-colors placeholder:text-slate-300 focus:outline-none focus:ring-2 ${
 			invalid
@@ -219,6 +223,7 @@ function TermbaseTable(props: {
 	return (
 		<>
 			<div className={`${ROWS_GRID} pb-1.5`}>
+				<span className="text-center text-[10px] font-semibold tracking-wider text-slate-400 uppercase">#</span>
 				<span className="text-[10px] font-semibold tracking-wider text-slate-400 uppercase">Thuật ngữ (nguồn)</span>
 				<span className="text-[10px] font-semibold tracking-wider text-slate-400 uppercase">Bản dịch (vi)</span>
 				<span />
@@ -226,6 +231,9 @@ function TermbaseTable(props: {
 			<div className="space-y-1.5">
 				{props.entries.map((entry, index) => (
 					<div key={index} className={ROWS_GRID}>
+						<span aria-hidden="true" className="text-center font-mono text-[10px] text-slate-300 select-none">
+							{index + 1}
+						</span>
 						<input
 							type="text"
 							value={entry.word}

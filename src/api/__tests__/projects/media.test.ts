@@ -52,12 +52,12 @@ describe('GET /media/projects/:id/*', () => {
 
 	test('If-None-Match khớp ETag → 304 (revalidate rẻ — bytes cache client vẫn dùng được)', async () => {
 		const id = randomUUID()
-		await seedProjectFile(id, 'terms-candidates.json')
-		const first = await media.handle(new Request(`http://localhost/media/projects/${id}/terms-candidates.json`))
+		await seedProjectFile(id, 'terms.json')
+		const first = await media.handle(new Request(`http://localhost/media/projects/${id}/terms.json`))
 		const etag = first.headers.get('ETag')!
 
 		const cached = await media.handle(
-			new Request(`http://localhost/media/projects/${id}/terms-candidates.json`, {
+			new Request(`http://localhost/media/projects/${id}/terms.json`, {
 				headers: { 'if-none-match': etag }
 			})
 		)
@@ -67,10 +67,10 @@ describe('GET /media/projects/:id/*', () => {
 
 	test('re-run ghi đè file → ETag đổi → If-None-Match cũ nhận 200 bản mới (không stale)', async () => {
 		const id = randomUUID()
-		const abs = path.join(projectDirPath(id), 'terms-candidates.json')
+		const abs = path.join(projectDirPath(id), 'terms.json')
 		await mkdir(path.dirname(abs), { recursive: true })
 		await writeFile(abs, '{"entries": []}')
-		const first = await media.handle(new Request(`http://localhost/media/projects/${id}/terms-candidates.json`))
+		const first = await media.handle(new Request(`http://localhost/media/projects/${id}/terms.json`))
 		const oldEtag = first.headers.get('ETag')!
 		expect(JSON.parse(await first.text()).entries).toEqual([])
 
@@ -78,7 +78,7 @@ describe('GET /media/projects/:id/*', () => {
 		// re-run ghi đè content khác
 		await writeFile(abs, '{"entries": [{"word": "乌鸦", "vi": "Ô Nha"}]}')
 		const second = await media.handle(
-			new Request(`http://localhost/media/projects/${id}/terms-candidates.json`, {
+			new Request(`http://localhost/media/projects/${id}/terms.json`, {
 				headers: { 'if-none-match': oldEtag }
 			})
 		)

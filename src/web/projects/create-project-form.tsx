@@ -28,6 +28,11 @@ export function CreateProjectModal(props: { onClose: () => void; onCreated: () =
 	const [phase, setPhase] = useState<Phase>('idle')
 	const [progress, setProgress] = useState<UploadProgress>({ loaded: 0, total: 0 })
 	const [error, setError] = useState<string | null>(null)
+	// Review gate flags — chốt lúc tạo (mặc định bật: pipeline dừng chờ duyệt ở
+	// Extract terms / Build subtitles). Tắt = pipeline tự duyệt và chạy tiếp;
+	// terms/cue vẫn xem + sửa được sau trên step card (sửa → các step sau re-run)
+	const [reviewTerms, setReviewTerms] = useState(true)
+	const [reviewSubs, setReviewSubs] = useState(true)
 
 	const busy = phase !== 'idle'
 
@@ -95,7 +100,12 @@ export function CreateProjectModal(props: { onClose: () => void; onCreated: () =
 
 		// Bước 1 — XHR POST /api/projects, progress % + MB loaded/total
 		const trimmed = name.trim()
-		const result = await createProjectUpload(videoFile, trimmed || null, setProgress)
+		const result = await createProjectUpload(
+			videoFile,
+			trimmed || null,
+			{ extractTerms: reviewTerms, buildSubtitles: reviewSubs },
+			setProgress
+		)
 		if (!result.ok) {
 			setError(result.message)
 			setPhase('idle') // giữ panel mở để sửa file/tên và thử lại
@@ -254,6 +264,34 @@ export function CreateProjectModal(props: { onClose: () => void; onCreated: () =
 						Bỏ ảnh — quay về khung hình từ video
 					</button>
 				)}
+			</div>
+
+			{/* Review gates — chốt lúc tạo, mặc định bật (dừng chờ duyệt). Tắt =
+				pipeline tự duyệt gate tương ứng; sau vẫn xem/sửa được trên step card */}
+			<div className="mt-4">
+				<span className="mb-1 block text-sm font-medium text-slate-700">Duyệt trước khi chạy tiếp</span>
+				<div className="space-y-1.5">
+					<label className="flex cursor-pointer items-center gap-2 text-sm text-slate-700">
+						<input
+							type="checkbox"
+							className="h-4 w-4 shrink-0 accent-indigo-600"
+							checked={reviewTerms}
+							disabled={busy}
+							onChange={(event) => setReviewTerms(event.target.checked)}
+						/>
+						Duyệt thuật ngữ sau Extract terms
+					</label>
+					<label className="flex cursor-pointer items-center gap-2 text-sm text-slate-700">
+						<input
+							type="checkbox"
+							className="h-4 w-4 shrink-0 accent-indigo-600"
+							checked={reviewSubs}
+							disabled={busy}
+							onChange={(event) => setReviewSubs(event.target.checked)}
+						/>
+						Duyệt phụ đề sau Build subtitles
+					</label>
+				</div>
 			</div>
 
 			{/* Progress upload: % + MB loaded/total (spec) — thanh indigo trên track xám */}

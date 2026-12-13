@@ -123,7 +123,7 @@ async function makeCtx(opts: { transcript?: Transcript | 'missing'; extractTerms
 	}
 }
 
-const artifactPath = () => path.join(tempDir, '11111111-1111-4111-8111-111111111111', 'terms-candidates.json')
+const artifactPath = () => path.join(tempDir, '11111111-1111-4111-8111-111111111111', 'terms.json')
 const themeArtifactPath = () => path.join(tempDir, '11111111-1111-4111-8111-111111111111', 'theme.json')
 
 const readArtifact = async (): Promise<{ entries: Array<{ word: string; vi: string }> }> =>

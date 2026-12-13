@@ -214,7 +214,7 @@ export const buildSubtitlesStage: StageExecutor = {
     if (!terms) {
       throw stageError(
         "prepare",
-        "terms.json không đọc/parse được — build_subtitles cần termbase gate approved (terms.json {version, entries})",
+        "terms.json không đọc/parse được — build_subtitles cần terms (output của extract_terms); re-run extract_terms để sinh lại",
       );
     }
     // Theme (translate-quality 05) — inject MỌI polish call; thiếu/hỏng → HALT

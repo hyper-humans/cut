@@ -324,6 +324,7 @@ describe('POST /api/projects — config materialize từ global lúc tạo (tick
 			voice: 'hub:doanhdoanh-vietnamese-vi-nmh19xx',
 			stylePrompt: null,
 			outputs: { subtitles: true, dub: true },
+			review: { extractTerms: true, buildSubtitles: true },
 			volumeVocal: 1.0,
 			backgroundVolume: 0.25,
 			demux: { maxDuration: 14400 },

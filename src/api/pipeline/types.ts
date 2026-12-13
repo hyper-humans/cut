@@ -36,29 +36,25 @@ export interface MetadataFile {
 	audio: MetadataAudio
 }
 
-// ── terms (spec §4.4 — extract_terms + termbase gate §5.1) ──────────────────
+// ── terms — output extract_terms, input translate (+ termbase review) ───────
 
-// 1 entry đề xuất (candidates) hoặc approved (terms.json) — cùng shape
+// 1 entry thuật ngữ — user sửa thêm/xoá thoải mái sau khi extract_terms chạy
+// (lưu xong translate + downstream tự re-run với danh sách mới)
 export interface TermEntry {
 	word: string // từ nguyên bản (đặc danh/thuật ngữ) — so khớp exact substring khi translate
-	vi: string // cách dịch tiếng Việt đề xuất/approved
+	vi: string // cách dịch tiếng Việt bắt buộc dùng khi word xuất hiện
 }
 
-// terms-candidates.json — output extract_terms; entries: [] là done hợp lệ
-// (ngoại lệ duy nhất của rule non-empty — spec §2.3)
-export interface TermsCandidates {
-	entries: TermEntry[]
-}
-
-// terms.json — termbase đóng băng sau gate: approve lần đầu → version 1; mọi
-// edit sau approval → version++ một bước (spec §5.1)
+// terms.json — MỘT file duy nhất: extract_terms ghi (output LLM); duyệt gate
+// hay sửa sau đó chỉ GHI ĐÈ entries (không version, không draft/approved trong
+// file — việc có dừng chờ duyệt hay không là flag review trong project config).
+// entries: [] là done hợp lệ (ngoại lệ duy nhất của rule non-empty — spec §2.3)
 export interface TermsFile {
-	version: number
 	entries: TermEntry[]
 }
 
 // theme.json — Theme (GLOSSARY): tóm tắt 2 câu nội dung/thể loại video, output
-// extract_terms song song với candidates (spec §4.4 revise). Shape cố tình
+// extract_terms song song với terms (spec §4.4 revise). Shape cố tình
 // minimal — translate/build_subtitles inject nguyên text vào prompt (v2 không
 // còn cache key hash file). text rỗng vi phạm rule non-empty output (§2.3).
 export interface ThemeFile {

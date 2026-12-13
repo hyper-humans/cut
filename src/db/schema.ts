@@ -66,6 +66,10 @@ export interface ProjectConfigData {
 	voice?: string | null
 	stylePrompt?: string | null
 	outputs?: { subtitles?: boolean | null; dub?: boolean | null }
+	// Review gate flags — chốt LÚC TẠO (không PATCH được sau): false = pipeline
+	// TỰ duyệt gate tương ứng (stage giữ gate done → gate approved luôn, không
+	// dừng awaiting-review); thiếu/null → true (phải duyệt như thường)
+	review?: { extractTerms?: boolean | null; buildSubtitles?: boolean | null }
 	volumeVocal?: number | null
 	backgroundVolume?: number | null
 	// ── Sections pipeline materialized từ global lúc tạo (ticket 05) ──

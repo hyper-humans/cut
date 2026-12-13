@@ -585,15 +585,27 @@ async function finalizeStage(
 	await evaluateAndDispatch(projectId)
 }
 
-// Gate plumbing (spec §5, giữ nguyên trong v2): extract_terms done →
-// termbaseGate awaiting-review; build_subtitles done → subsGate awaiting-review.
-// Re-run subtree chứa stage giữ gate → gate null trước (resetGateState); stage
-// giữ gate done lần nữa → awaiting-review lại. Fan-out phía sau đứng pending
-// (không dispatchable) tới khi approve — "Chờ duyệt" chỉ hiện khi stage giữ
-// gate đang done.
+// Gate plumbing: extract_terms done → termbaseGate awaiting-review;
+// build_subtitles done → subsGate awaiting-review — TRỪ KHI flag review của
+// project TẮT (review.extractTerms / review.buildSubtitles, chốt lúc tạo):
+// gate approved LUÔN — pipeline tự duyệt, lượt evaluateAndDispatch ngay dưới
+// thấy gate approved mà dispatch bước sau (không dừng). Subs auto-approve
+// không cần regen vi.srt — chưa từng có cửa sổ sửa cue, vi.srt build ghi ra
+// đã sync. Re-run subtree chứa stage giữ gate → gate null trước
+// (resetGateState); stage giữ gate done lần nữa → chờ/tự duyệt lại theo flag.
+// "Chờ duyệt" chỉ hiện khi stage giữ gate done + flag bật.
 async function onStageCompleted(projectId: string, stageId: StageId): Promise<void> {
-	if (stageId === 'extract_terms') await setGateState(projectId, 'termbase', 'awaiting-review')
-	else if (stageId === 'build_subtitles') await setGateState(projectId, 'subs', 'awaiting-review')
+	if (stageId !== 'extract_terms' && stageId !== 'build_subtitles') return
+	const [row] = await db
+		.select({ config: projects.config })
+		.from(projects)
+		.where(eq(projects.id, projectId))
+	// null config/flag = phải duyệt (default an toàn — chỉ `false` tường minh mới tự duyệt)
+	if (stageId === 'extract_terms') {
+		await setGateState(projectId, 'termbase', row?.config?.review?.extractTerms === false ? 'approved' : 'awaiting-review')
+	} else {
+		await setGateState(projectId, 'subs', row?.config?.review?.buildSubtitles === false ? 'approved' : 'awaiting-review')
+	}
 }
 
 async function failStage(

@@ -173,10 +173,10 @@ async function makeCtx(opts: CtxOpts = {}): Promise<StageContext> {
   if (opts.terms !== undefined) {
     await writeFile(
       path.join(dir, "terms.json"),
-      JSON.stringify({ version: 1, entries: opts.terms }),
+      JSON.stringify({ entries: opts.terms }),
     );
   } else {
-    await writeFile(path.join(dir, "terms.json"), JSON.stringify({ version: 1, entries: [] }));
+    await writeFile(path.join(dir, "terms.json"), JSON.stringify({ entries: [] }));
   }
   // theme.json — Theme inject mọi polish call (translate-quality 05); thiếu →
   // stage fail phase prepare (HALT)

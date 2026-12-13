@@ -104,8 +104,9 @@ async function put(pid: string, relPath: string, content: string): Promise<void>
 // chân lý — không còn cache key/fingerprint)
 async function fakeDone(pid: string, stageId: StageId): Promise<void> {
 	for (const rel of stageOutputs(stageId)) {
-		// theme.json ghi JSON hợp lệ — executor translate/build_subtitles đọc shape
+		// theme.json / terms.json ghi JSON hợp lệ — executor translate/build_subtitles đọc shape
 		if (rel === 'theme.json') await put(pid, rel, themeJsonContent())
+		else if (rel === 'terms.json') await put(pid, rel, JSON.stringify({ entries: [] }))
 		else await put(pid, rel, `content-${rel}`)
 	}
 	await db
@@ -140,7 +141,7 @@ async function writeSubtitlesFixture(pid: string): Promise<void> {
 			}
 		]
 	}))
-	await put(pid, 'terms.json', JSON.stringify({ version: 1, entries: [{ word: '小美', vi: 'Tiểu Mỹ' }] }))
+	await put(pid, 'terms.json', JSON.stringify({ entries: [{ word: '小美', vi: 'Tiểu Mỹ' }] }))
 	await put(pid, 'theme.json', JSON.stringify({ text: 'Phim cổ trang võ hiệp — Tiểu Mỹ gặp Đoạn Dự.' }))
 	await put(pid, 'translation.json', JSON.stringify({
 		segments: [

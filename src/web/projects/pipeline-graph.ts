@@ -39,22 +39,22 @@ export const STAGES: StageMeta[] = [
 	{
 		id: 'extract_terms',
 		label: 'Extract terms',
-		desc: 'Đề xuất candidate thuật ngữ + Theme (tóm tắt 2 câu) từ transcript',
+		desc: 'Trích xuất thuật ngữ + Theme (tóm tắt 2 câu) từ transcript',
 		inputs: ['transcript.json'],
-		outputs: ['terms-candidates.json', 'theme.json']
+		outputs: ['terms.json', 'theme.json']
 	},
 	{
 		id: 'translate',
 		label: 'Translate',
 		desc: 'Dịch segment → tiếng Việt theo Termbase approved',
-		inputs: ['transcript.json', 'terms.json'],
+		inputs: ['transcript.json', 'terms.json', 'theme.json'], // Theme inject mọi call
 		outputs: ['translation.json']
 	},
 	{
 		id: 'build_subtitles',
 		label: 'Build subtitles',
 		desc: 'Viết Cue (write-to-fit) → subtitles.json + vi.srt',
-		inputs: ['translation.json'],
+		inputs: ['translation.json', 'theme.json'], // Theme inject mọi polish call
 		outputs: ['subtitles.json', 'vi.srt']
 	},
 	{
@@ -142,7 +142,7 @@ export interface GateMeta {
 }
 
 export const GATES: Record<GateMeta['id'], GateMeta> = {
-	termbase: { id: 'termbase', label: 'Termbase gate', desc: 'Duyệt candidate thuật ngữ trước Translate' },
+	termbase: { id: 'termbase', label: 'Termbase gate', desc: 'Duyệt thuật ngữ trước Translate' },
 	subs: { id: 'subs', label: 'Subs gate', desc: 'Duyệt Cue trước fan-out (sub + dub)' }
 }
 

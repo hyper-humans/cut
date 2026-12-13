@@ -103,7 +103,7 @@ const STAGE_OUTPUTS: Record<StageId, string[]> = {
 	demux: ['metadata.json', 'original.wav', 'muted.mp4'],
 	separate: ['vocal.wav', 'background.wav'],
 	transcribe: ['transcript.json'],
-	extract_terms: ['terms-candidates.json', 'theme.json'], // done ⟺ đủ 2 artifact (§4.4 revise — project cũ thiếu theme.json tự rơi khỏi done)
+	extract_terms: ['terms.json', 'theme.json'], // done ⟺ đủ 2 artifact — project cũ chỉ có terms-candidates.json tự rơi khỏi done (re-run để sinh lại)
 	translate: ['translation.json'],
 	build_subtitles: ['subtitles.json', 'vi.srt'],
 	mux_sub: ['sub.mp4'],

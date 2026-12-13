@@ -91,9 +91,9 @@ describe('edges + gates + skip (spec §1)', () => {
 		expect(stageOutputs('demux')).toEqual(['metadata.json', 'original.wav', 'muted.mp4'])
 		expect(stageOutputs('separate')).toEqual(['vocal.wav', 'background.wav'])
 		expect(stageOutputs('transcribe')).toEqual(['transcript.json'])
-		// extract_terms done ⟺ đủ terms-candidates.json + theme.json (spec §4.4
-		// revise — project cũ thiếu theme.json tự rơi khỏi done)
-		expect(stageOutputs('extract_terms')).toEqual(['terms-candidates.json', 'theme.json'])
+		// extract_terms done ⟺ đủ terms.json + theme.json (một file terms duy nhất;
+		// project cũ chỉ có terms-candidates.json tự rơi khỏi done)
+		expect(stageOutputs('extract_terms')).toEqual(['terms.json', 'theme.json'])
 		expect(stageOutputs('translate')).toEqual(['translation.json'])
 		expect(stageOutputs('build_subtitles')).toEqual(['subtitles.json', 'vi.srt'])
 		expect(stageOutputs('mux_sub')).toEqual(['sub.mp4'])

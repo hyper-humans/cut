@@ -146,7 +146,7 @@ async function gateStatesOf(pid: string): Promise<{ termbase: GateState | null; 
 }
 
 async function approveTermbase(pid: string): Promise<void> {
-	await writeTerms(pid, { version: 1, entries: [] })
+	await writeTerms(pid, { entries: [] })
 	await setGateState(pid, 'termbase', 'approved')
 	await queueEvaluateAndDispatch(pid, { resume: true })
 }
@@ -192,8 +192,8 @@ describe('resetSubtreeAndRun — invalidation dùng chung routine re-run (idle)'
 		const before = { calls: { ...state.calls } }
 		const translationBefore = await readFile(path.join(dirOf(pid), 'translation.json'), 'utf8')
 
-		// "PATCH terms" phần engine: terms.json version++ (route ghi) + reset subtree
-		await writeTerms(pid, { version: 2, entries: [{ word: '小美', vi: 'Tiểu Mỹ (v2)' }] })
+		// "PATCH terms" phần engine: terms.json ghi đè entries (route PATCH ghi) + reset subtree
+		await writeTerms(pid, { entries: [{ word: '小美', vi: 'Tiểu Mỹ (v2)' }] })
 		const events: BusEvent[] = []
 		const unsubscribe = subscribe(pid, undefined, (e) => events.push(e))
 		const result = await resetSubtreeAndRun(pid, 'translate')
@@ -325,10 +325,9 @@ describe('resetSubtreeAndRun giữa chừng — attempt đang chạy bị invali
 				translateAttempts++
 				const attempt = translateAttempts
 				const terms = JSON.parse(await readFile(path.join(ctx.projectDir, 'terms.json'), 'utf8')) as {
-					version: number
 					entries: Array<{ vi: string }>
 				}
-				const captured = { version: terms.version, vi: terms.entries[0]?.vi ?? null }
+				const captured = { vi: terms.entries[0]?.vi ?? null }
 				for (const rel of stageOutputs('translate')) {
 					const abs = path.join(ctx.projectDir, rel)
 					await mkdir(path.dirname(abs), { recursive: true })
@@ -349,8 +348,8 @@ describe('resetSubtreeAndRun giữa chừng — attempt đang chạy bị invali
 			const events: BusEvent[] = []
 			const unsubscribe = subscribe(pid, undefined, (e) => events.push(e))
 
-			// PATCH terms GIỮA CHỪNG attempt 1 — route analog: version++ + reset subtree
-			await writeTerms(pid, { version: 2, entries: [{ word: '小美', vi: 'Tiểu Mỹ (v2)' }] })
+			// PATCH terms GIỮA CHỪNG attempt 1 — route analog: ghi đè entries + reset subtree
+			await writeTerms(pid, { entries: [{ word: '小美', vi: 'Tiểu Mỹ (v2)' }] })
 			expect((await resetSubtreeAndRun(pid, 'translate')).ok).toBe(true)
 
 			// giữa chừng: translate về pending (reset EAGER) + outputs attempt cũ XOÁ
@@ -368,11 +367,11 @@ describe('resetSubtreeAndRun giữa chừng — attempt đang chạy bị invali
 			// → translate chạy LẠI (attempt 2) ĐỌC terms mới
 			expect(translateAttempts).toBe(2)
 			const final = JSON.parse(await readFile(path.join(dirOf(pid), 'translation.json'), 'utf8')) as {
-				captured: { version: number; vi: string }
+				captured: { vi: string }
 				attempt: number
 			}
 			expect(final.attempt).toBe(2)
-			expect(final.captured).toEqual({ version: 2, vi: 'Tiểu Mỹ (v2)' })
+			expect(final.captured).toEqual({ vi: 'Tiểu Mỹ (v2)' })
 			const states = await readStates(pid)
 			expect(states.translate?.status).toBe('done')
 			expect(states.build_subtitles?.status).toBe('done')

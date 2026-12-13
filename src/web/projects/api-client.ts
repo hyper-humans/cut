@@ -116,24 +116,27 @@ export async function stopAllStages(id: string): Promise<'ok' | 'error'> {
 	return status === 200 ? 'ok' : 'error'
 }
 
-// GET /api/projects/:id/terms/candidates — 404 khi extract_terms chưa xong → null.
-export async function getTermCandidates(id: string) {
-	const { data } = await client.api.projects({ id }).terms.candidates.get()
+// GET /api/projects/:id/terms — terms + state gate (404 khi extract_terms chưa
+// xong → null). Một file terms.json duy nhất: extract_terms ghi, duyệt/sửa chỉ
+// ghi đè entries.
+export async function getTerms(id: string) {
+	const { data } = await client.api.projects({ id }).terms.get()
 	return data ?? null
 }
-export type TermCandidates = NonNullable<Awaited<ReturnType<typeof getTermCandidates>>>
-export type TermEntry = TermCandidates['entries'][number]
+export type TermsResponse = NonNullable<Awaited<ReturnType<typeof getTerms>>>
+export type TermEntry = TermsResponse['entries'][number]
 
 // POST /api/projects/:id/gates/termbase/approve — entries ĐÃ SỬA của user
-// (sửa vi/thêm/bớt ngay trong bảng trước khi duyệt); 409 gate chưa tới lượt/đã duyệt.
+// (sửa vi/thêm/bớt ngay trong bảng trước khi duyệt) → server ghi đè terms.json;
+// 409 gate chưa tới lượt/đã duyệt.
 export async function approveTermbase(id: string, entries: TermEntry[]): Promise<'ok' | 'conflict' | 'error'> {
 	const { status } = await client.api.projects({ id }).gates.termbase.approve.post({ entries })
 	return status === 200 ? 'ok' : status === 409 ? 'conflict' : 'error'
 }
 
-// PATCH /api/projects/:id/terms — sửa termbase SAU approval (version++ một bước,
-// translate + downstream reset về pending rồi tự chạy lại — story 17); 409 gate
-// chưa approved.
+// PATCH /api/projects/:id/terms — sửa terms SAU approval (ghi đè entries,
+// translate + downstream reset về pending rồi tự chạy lại); 409 gate chưa
+// approved. Trước approval sửa trong bảng review rồi bấm Duyệt.
 export async function patchTerms(id: string, entries: TermEntry[]): Promise<'ok' | 'conflict' | 'error'> {
 	const { status } = await client.api.projects({ id }).terms.patch({ entries })
 	return status === 200 ? 'ok' : status === 409 ? 'conflict' : 'error'
@@ -178,17 +181,21 @@ export type UploadProgress = { loaded: number; total: number }
 
 export type CreateProjectResult = { ok: true; id: string } | { ok: false; message: string }
 
+export type ReviewFlags = { extractTerms: boolean; buildSubtitles: boolean }
+
 // POST create qua XHR với `upload.onprogress` (fetch không có upload progress).
 // Headers theo spec: X-File-Name URI-encoded (required), X-Project-Name khi
 // điền — CŨNG URI-encoded vì header là ByteString: code unit ≥ 256 (tiếng Việt
 // có dấu) không đi qua wire được, WebIDL biến thành '?' hỏng tên im lặng;
 // server decode ngược. Trim; whitespace-only coi như không điền (server cũng
 // trim). Content-Type = file.type (Content-Length XHR tự set cho File body).
-// resolve thay reject: mọi path lỗi đều là state UI hiển thị được, không cần
-// try/catch ở caller.
+// X-Review-* flags luôn gửi ('1'/'0') — server không nhận được header thì lấy
+// default true (phải duyệt). resolve thay reject: mọi path lỗi đều là state UI
+// hiển thị được, không cần try/catch ở caller.
 export function createProjectUpload(
 	file: File,
 	name: string | null,
+	review: ReviewFlags,
 	onProgress: (progress: UploadProgress) => void
 ): Promise<CreateProjectResult> {
 	return new Promise((resolve) => {
@@ -196,6 +203,8 @@ export function createProjectUpload(
 		xhr.open('POST', '/api/projects')
 		xhr.setRequestHeader('X-File-Name', encodeURIComponent(file.name))
 		if (name) xhr.setRequestHeader('X-Project-Name', encodeURIComponent(name.trim()))
+		xhr.setRequestHeader('X-Review-Extract-Terms', review.extractTerms ? '1' : '0')
+		xhr.setRequestHeader('X-Review-Build-Subtitles', review.buildSubtitles ? '1' : '0')
 		xhr.setRequestHeader('Content-Type', file.type)
 		xhr.upload.onprogress = (event) => {
 			if (event.lengthComputable) onProgress({ loaded: event.loaded, total: event.total })

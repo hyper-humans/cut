@@ -1,7 +1,7 @@
-// Tests gate plumbing termbase (ticket 04 — spec effort §5 + pipeline-step-spec
-// §5.1, adapted v2 — pipeline-run-controls 02): extract_terms done → gate
-// awaiting-review + event; approve → gate approved + translate dispatchable;
-// stage giữ gate re-run → gate null rồi awaiting-review lại khi done lần nữa.
+// Tests gate plumbing (spec effort §5, adapted v2 — pipeline-run-controls 02):
+// extract_terms done → gate awaiting-review + event (flag review OFF → TỰ
+// approved); approve → gate approved + translate dispatchable; stage giữ gate
+// re-run → gate null rồi chờ/tự duyệt lại khi done lần nữa.
 // app_config save & restore quanh test — DB dev dùng chung (không TRUNCATE).
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import * as path from 'node:path'
@@ -235,8 +235,8 @@ describe('termbase gate plumbing', () => {
 		expect(await gateOf(pid)).toBe('awaiting-review')
 		const gateEvent = received.find((e) => e.type === 'gate' && e.payload.gateId === 'termbase')
 		expect(gateEvent).toBeDefined()
-		const candidates = JSON.parse(await readFile(path.join(dirOf(pid), 'terms-candidates.json'), 'utf8'))
-		expect(candidates.entries).toEqual([{ word: '小美', vi: 'Tiểu Mỹ' }])
+		const terms = JSON.parse(await readFile(path.join(dirOf(pid), 'terms.json'), 'utf8'))
+		expect(terms.entries).toEqual([{ word: '小美', vi: 'Tiểu Mỹ' }])
 		// gate chưa approve → translate đứng pending (không dispatchable)
 		expect(states.translate?.status).toBe('pending')
 	})
@@ -305,13 +305,12 @@ describe('termbase gate plumbing', () => {
 		expect(activeRunExists(pid)).toBe(false)
 	})
 
-	// translate-quality 03 — STAGE_OUTPUTS extract_terms += theme.json: done ⟺ đủ
-	// 2 artifact (spec §4.4 revise). Project cũ chỉ có terms-candidates.json tự
-	// rơi khỏi done (integrity v2) → re-run sinh đủ.
-	test('project cũ thiếu theme.json → rơi khỏi done (pending); re-run sinh đủ 2 artifact → done', async () => {
+	// Integrity v2 — layout cũ → layout mới: project cũ chỉ có terms-candidates.json
+	// (trước khi hợp nhất) tự rơi khỏi done → re-run sinh đủ terms.json + theme.json.
+	test('project cũ chỉ có terms-candidates.json → rơi khỏi done (pending); re-run sinh terms.json + theme.json → done', async () => {
 		const pid = await projectReadyForExtract()
 		// mô phỏng project cũ: status done NHƯNG trên disk chỉ có
-		// terms-candidates.json (chưa có theme.json) — integrity sẽ vén
+		// terms-candidates.json (chưa có terms.json) — integrity sẽ vén
 		await put(pid, 'terms-candidates.json', 'candidates')
 		await db
 			.update(stageStates)
@@ -328,11 +327,11 @@ describe('termbase gate plumbing', () => {
 		const after = await readStates(pid)
 		expect(after.extract_terms?.status).toBe('done')
 		await readFile(path.join(dirOf(pid), 'theme.json'), 'utf8') // theme.json có mặt
-		await expect(readFile(path.join(dirOf(pid), 'terms-candidates.json'), 'utf8')).resolves.toContain('小美')
+		await expect(readFile(path.join(dirOf(pid), 'terms.json'), 'utf8')).resolves.toContain('小美')
 		expect(await gateOf(pid)).toBe('awaiting-review') // gate plumbing không đổi
 	})
 
-	test('re-run extract_terms sau approved → gate null rồi awaiting-review lại; terms.json cũ giữ nguyên (input artifact); translate pending', async () => {
+	test('re-run extract_terms sau approved → gate null rồi awaiting-review lại; terms.json bị XOÁ + ghi lại bằng draft mới (nay là output stage); translate pending', async () => {
 		const pid = await projectReadyForExtract()
 		reply = chatWithTheme('[{"word":"小美","vi":"Tiểu Mỹ"}]')
 		// lần chạy đầu: extract_terms done → gate awaiting-review
@@ -350,15 +349,16 @@ describe('termbase gate plumbing', () => {
 		// build_subtitles stub — resume sau approve dispatch nó theo cascade
 		STAGE_EXECUTORS.build_subtitles = notImplementedExecutor('build_subtitles')
 		try {
-			// approve lần 1 → terms.json version 1 (mô phỏng artifact của route approve)
+			// approve lần 1 → terms.json duyệt (mô phỏng artifact của route approve)
 			await setGateState(pid, 'termbase', 'approved')
-			await put(pid, 'terms.json', JSON.stringify({ version: 1, entries: [{ word: '小美', vi: 'Tiểu Mỹ' }] }))
+			await put(pid, 'terms.json', JSON.stringify({ entries: [{ word: '小美', vi: 'Tiểu Mỹ' }] }))
 			await queueEvaluateAndDispatch(pid, { resume: true })
 			await waitForIdle(pid)
 			expect((await readStates(pid)).translate?.status).toBe('done') // resume đã chạy
 
-			// re-run extract_terms — v2 reset subtree: translation.json xoá, translate
-			// pending; gate null lúc reset rồi awaiting-review lại khi done lần nữa
+			// re-run extract_terms — v2 reset subtree: xoá outputs extract_terms
+			// (terms.json + theme.json) + translation.json; translate pending; gate
+			// null lúc reset rồi awaiting-review lại khi done lần nữa
 			reply = chatWithTheme('[{"word":"江湖","vi":"giang hồ"}]')
 			const result = await runStage(pid, 'extract_terms')
 			expect(result.ok).toBe(true)
@@ -369,12 +369,10 @@ describe('termbase gate plumbing', () => {
 		}
 
 		expect(await gateOf(pid)).toBe('awaiting-review')
-		const candidates = JSON.parse(await readFile(path.join(dirOf(pid), 'terms-candidates.json'), 'utf8'))
-		expect(candidates.entries).toEqual([{ word: '江湖', vi: 'giang hồ' }]) // candidates mới
 		const terms = JSON.parse(await readFile(path.join(dirOf(pid), 'terms.json'), 'utf8'))
-		expect(terms).toEqual({ version: 1, entries: [{ word: '小美', vi: 'Tiểu Mỹ' }] }) // terms.json cũ giữ nguyên (không phải output)
+		expect(terms).toEqual({ entries: [{ word: '江湖', vi: 'giang hồ' }] }) // draft MỚI đè content đã duyệt
 		const states = await readStates(pid)
-		expect(states.translate?.status).toBe('pending') // outputs bị reset xoá — tới khi approve lại
+		expect(states.translate?.status).toBe('pending') // outputs bị reset xoá — tới khi duyệt lại
 		expect(await Bun.file(path.join(dirOf(pid), 'translation.json')).exists()).toBe(false) // reset EAGER xoá
 	})
 
@@ -421,7 +419,7 @@ describe('termbase gate plumbing', () => {
 		await waitForIdle(pid)
 		// mô phỏng đã approved → translate đủ điều kiện (không resume)
 		await setGateState(pid, 'termbase', 'approved')
-		await put(pid, 'terms.json', JSON.stringify({ version: 1, entries: [{ word: '小美', vi: 'Tiểu Mỹ' }] }))
+		await put(pid, 'terms.json', JSON.stringify({ entries: [{ word: '小美', vi: 'Tiểu Mỹ' }] }))
 		await evaluate(pid)
 		expect((await readStates(pid)).translate?.status).toBe('pending')
 

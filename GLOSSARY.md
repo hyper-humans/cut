@@ -34,15 +34,15 @@ Mảnh hiển thị subtitle, tách từ **Segment** chỉ để thỏa constrai
 _Avoid_: dòng subtitle (1 cue có thể 2 dòng)
 
 **Termbase**:
-Danh sách thuật ngữ approved mà Translate bắt buộc dùng: 1 entry = 1 khái niệm `{word, vi}` — word là nguyên văn trong nguồn, vi là bản dịch bắt buộc dùng khi word xuất hiện. Trước gate chỉ là candidate list (proposed) — approved mới là Termbase.
-_Avoid_: glossary, dictionary
+Danh sách thuật ngữ mà Translate bắt buộc dùng, sống trong một file terms.json duy nhất: 1 entry = 1 khái niệm `{word, vi}` — word là nguyên văn trong nguồn, vi là bản dịch bắt buộc dùng khi word xuất hiện. Extract terms sinh danh sách ban đầu; người dùng sửa bất cứ lúc nào (thêm/bớt/sửa dịch) — lưu xong các bước sau tự chạy lại với danh sách mới. File không phân biệt draft/approved; việc có dừng chờ duyệt là việc của **Review gate**.
+_Avoid_: glossary, dictionary, candidate list (đã hợp nhất vào terms.json), terms-candidates
 
 **Theme**:
 Tóm tắt hai câu về nội dung video, do extract_terms rút trích từ transcript; được inject vào prompt Translate và Polish để mọi **Segment** được dịch trong cùng bối cảnh thể loại — register (xưng hô, giọng văn) thống nhất toàn video. Là **Artifact** sống trong project dir, input của Translate và Build subtitles.
 _Avoid_: summary, content summary (khi nói artifact pipeline — dùng Theme)
 
 **Review gate**:
-Điểm dừng chờ user duyệt giữa hai **Stage** — approve thì stage sau mới đủ điều kiện chạy. v1 có 2 gate: termbase gate (trước Translate) và subs gate (trước fan-out).
+Điểm dừng chờ user duyệt giữa hai **Stage** — approve thì stage sau mới đủ điều kiện chạy. v1 có 2 gate: termbase gate (trước Translate) và subs gate (trước fan-out). Mỗi gate có flag review trong **Project config** chốt lúc tạo project: bật (mặc định) pipeline dừng chờ duyệt; tắt pipeline tự duyệt (gate approved ngay khi stage giữ gate xong) — nội dung vẫn xem/sửa được sau, sửa xong các bước sau tự chạy lại.
 _Avoid_: checkpoint (khi nói điểm dừng duyệt)
 
 **Quality gate**:

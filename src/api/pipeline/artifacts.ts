@@ -14,7 +14,6 @@ import type {
 	DubTtsManifest,
 	MetadataFile,
 	SubtitlesFile,
-	TermsCandidates,
 	TermsFile,
 	ThemeFile,
 	Transcript,
@@ -30,7 +29,6 @@ const ARTIFACT_NAMES = {
 	vocalWav: 'vocal.wav',
 	backgroundWav: 'background.wav',
 	transcript: 'transcript.json',
-	termsCandidates: 'terms-candidates.json',
 	terms: 'terms.json',
 	theme: 'theme.json',
 	translation: 'translation.json',
@@ -61,9 +59,6 @@ export function backgroundWavPath(id: string): string {
 }
 export function transcriptPath(id: string): string {
 	return artifactPath(id, ARTIFACT_NAMES.transcript)
-}
-export function termsCandidatesPath(id: string): string {
-	return artifactPath(id, ARTIFACT_NAMES.termsCandidates)
 }
 export function termsPath(id: string): string {
 	return artifactPath(id, ARTIFACT_NAMES.terms)
@@ -106,19 +101,12 @@ async function writeJsonArtifact(absPath: string, value: unknown): Promise<void>
 	await Bun.write(absPath, JSON.stringify(value, null, 2))
 }
 
-// ── Terms — extract_terms + termbase gate (ticket 04) ───────────────────────
+// ── Terms — output extract_terms + termbase review (duyệt/sửa chỉ ghi đè) ───
 
-// terms-candidates.json — output extract_terms; parse hỏng/thiếu entries → null
-export async function readTermsCandidates(id: string): Promise<TermsCandidates | null> {
-	return readJsonArtifact<TermsCandidates>(termsCandidatesPath(id), (parsed) => Array.isArray(parsed.entries))
-}
-
-// terms.json — termbase đóng băng sau gate; parse hỏng/thiếu version/entries → null
+// terms.json — parse hỏng/thiếu entries → null. Một file duy nhất: extract_terms
+// ghi lúc chạy, approve/patch GHI ĐÈ entries (không version — xem types.ts)
 export async function readTerms(id: string): Promise<TermsFile | null> {
-	return readJsonArtifact<TermsFile>(
-		termsPath(id),
-		(parsed) => typeof parsed.version === 'number' && Array.isArray(parsed.entries)
-	)
+	return readJsonArtifact<TermsFile>(termsPath(id), (parsed) => Array.isArray(parsed.entries))
 }
 
 export async function writeTerms(id: string, terms: TermsFile): Promise<void> {

@@ -1,11 +1,10 @@
-// Stage extract_terms (spec pipeline-step-spec §4.4 — revise 2026-12-12,
-// translate-quality 03): transcript vượt token budget → cắt theo segment-group
-// (biên câu, không cắt giữa câu) → 1 call/phần + KÈM 1 Theme call chạy song
-// song (cùng provider entry + concurrency pool) → code gom kết quả: dedup
-// `word` trùng y hệt (giữ lần đầu) — KHÔNG LLM consolidate call; biến thể khác
-// chuỗi giữ 2 dòng riêng (gộp là việc người ở termbase gate). Rule extraction
-// siết nguồn + cap 30 entries/chunk (lệnh trong prompt) + Hán Việt Policy
-// (zh→vi) cho nhất quán render. Artifacts: terms-candidates.json =
+// Stage extract_terms (translate-quality 03): transcript vượt token budget →
+// cắt theo segment-group (biên câu, không cắt giữa câu) → 1 call/phần + KÈM 1
+// Theme call chạy song song (cùng provider entry + concurrency pool) → code
+// gom kết quả: dedup `word` trùng y hệt (giữ lần đầu) — KHÔNG LLM consolidate
+// call; biến thể khác chuỗi giữ 2 dòng riêng (gộp là việc người ở bước review
+// terms). Rule extraction siết nguồn + cap 30 entries/chunk (lệnh trong prompt)
+// + Hán Việt Policy (zh→vi) cho nhất quán render. Artifacts: terms.json =
 // {entries: [{word, vi}]} (entries: [] là done hợp lệ) + theme.json =
 // {text: "<tóm tắt 2 câu>"} — done ⟺ đủ 2 artifact, chỉ ghi khi MỌI call
 // thành công. Transcript rỗng (không chữ) → 0 LLM call, theme.json
@@ -13,12 +12,12 @@
 // 3 attempt trong run
 // (transient + JSON hỏng, cùng counts cho call extract lẫn Theme) nằm trong
 // adapter LLM; vẫn hỏng → throw phase → engine ghi error file + HALT.
-import { readTranscriptRequired, termsCandidatesPath, themePath } from '../artifacts'
+import { readTranscriptRequired, termsPath, themePath } from '../artifacts'
 import type { StageContext, StageExecutor } from '../engine'
 import { getHanVietPolicyPrompt } from '../pure/hanviet-policy'
 import { callLlmJson, createConcurrencyLimiter, LLM_MAX_ATTEMPTS } from '../providers/llm'
 import { stageError } from '../spawn'
-import { type TermEntry, type ThemeFile, type TranscriptSegment } from '../types'
+import { type TermEntry, type TermsFile, type ThemeFile, type TranscriptSegment } from '../types'
 import { isPlainObject } from '../../shared/json'
 
 // ── Chunking — segment-group tại biên câu, không vượt tokenBudget ───────────
@@ -257,9 +256,9 @@ export const extractTermsStage: StageExecutor = {
 
 		const entries = dedupKeepFirst(perChunk.flatMap((r) => r.value))
 		// Ghi CẢ 2 artifact chỉ khi MỌI call thành công (không nửa vời — §2.1).
-		// Ghi đè in-place (re-entry — re-run sinh lại cả Theme cùng lượt; terms.json
-		// cũ do gate quản, stage không đụng)
-		await Bun.write(termsCandidatesPath(ctx.projectId), JSON.stringify({ entries }, null, 2))
+		// Ghi đè in-place (re-entry — re-run sinh lại cả Theme cùng lượt;
+		// terms.json là output CỦA stage này — duyệt/sửa sau đó chỉ ghi đè file)
+		await Bun.write(termsPath(ctx.projectId), JSON.stringify({ entries } satisfies TermsFile, null, 2))
 		await Bun.write(themePath(ctx.projectId), JSON.stringify({ text: theme } satisfies ThemeFile, null, 2))
 	}
 }

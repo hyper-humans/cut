@@ -1,5 +1,5 @@
-// Tests gate API termbase (ticket 04 — spec pipeline-step-spec §4.4 gate + §5.1):
-// GET /api/projects/:id/terms/candidates, POST /api/projects/:id/gates/termbase/approve,
+// Tests termbase (một file terms.json duy nhất — extract_terms ghi, duyệt/sửa
+// ghi đè): GET /api/projects/:id/terms, POST /api/projects/:id/gates/termbase/approve,
 // PATCH /api/projects/:id/terms. Eden-typed qua `api` thật (api.handle) — không
 // cần server đang nghe. DB dev dùng chung — cleanup theo id + app_config save &
 // restore (ticket 02 đang chạy song song cùng DB).
@@ -155,7 +155,7 @@ async function writeTranscript(pid: string, text: string): Promise<void> {
 }
 
 // Project sẵn sàng + extract_terms đã chạy thật (mock LLM) → gate awaiting-review
-async function projectWithCandidates(): Promise<string> {
+async function projectWithTerms(): Promise<string> {
 	const pid = await createProject()
 	await evaluate(pid)
 	for (const s of ['demux', 'separate', 'transcribe'] as StageId[]) await fakeDone(pid, s)
@@ -169,7 +169,7 @@ async function projectWithCandidates(): Promise<string> {
 
 // ── HTTP helpers ────────────────────────────────────────────────────────────
 
-const getCandidates = (pid: string) => api.handle(new Request(`http://localhost/api/projects/${pid}/terms/candidates`))
+const getTerms = (pid: string) => api.handle(new Request(`http://localhost/api/projects/${pid}/terms`))
 const approve = (pid: string, body: unknown) =>
 	api.handle(
 		new Request(`http://localhost/api/projects/${pid}/gates/termbase/approve`, {
@@ -187,22 +187,22 @@ const patchTerms = (pid: string, body: unknown) =>
 		})
 	)
 
-// ── GET /terms/candidates ───────────────────────────────────────────────────
+// ── GET /terms ──────────────────────────────────────────────────────────────
 
-describe('GET /api/projects/:id/terms/candidates', () => {
+describe('GET /api/projects/:id/terms', () => {
 	test('project không tồn tại → 404', async () => {
-		expect((await getCandidates('99999999-9999-4999-8999-999999999999')).status).toBe(404)
+		expect((await getTerms('99999999-9999-4999-8999-999999999999')).status).toBe(404)
 	})
 
 	test('extract_terms chưa chạy (chưa có artifact) → 404', async () => {
 		const pid = await createProject()
-		const res = await getCandidates(pid)
+		const res = await getTerms(pid)
 		expect(res.status).toBe(404)
 	})
 
-	test('đọc candidates + state gate', async () => {
-		const pid = await projectWithCandidates()
-		const res = await getCandidates(pid)
+	test('đọc terms + state gate', async () => {
+		const pid = await projectWithTerms()
+		const res = await getTerms(pid)
 		expect(res.status).toBe(200)
 		const body = (await res.json()) as { gate: string | null; entries: Array<{ word: string; vi: string }> }
 		expect(body.gate).toBe('awaiting-review')
@@ -221,7 +221,7 @@ describe('POST /api/projects/:id/gates/termbase/approve', () => {
 	})
 
 	test('body sai shape → 400', async () => {
-		const pid = await projectWithCandidates()
+		const pid = await projectWithTerms()
 		expect((await approve(pid, {})).status).toBe(400)
 		expect((await approve(pid, { entries: 'không phải array' })).status).toBe(400)
 		expect((await approve(pid, { entries: [{ word: 'x' }] })).status).toBe(400) // thiếu vi
@@ -234,12 +234,12 @@ describe('POST /api/projects/:id/gates/termbase/approve', () => {
 		expect(res.status).toBe(409)
 	})
 
-	test('approve → 200; terms.json {version: 1, entries đã sửa}; gate approved + event; resume tự chạy translate', async () => {
-		const pid = await projectWithCandidates()
+	test('approve → 200; ghi đè terms.json {entries đã sửa}; gate approved + event; resume tự chạy translate', async () => {
+		const pid = await projectWithTerms()
 		const received: BusEvent[] = []
 		const unsubscribe = subscribe(pid, undefined, (e) => received.push(e))
 
-		// approve resume → translate TỰ chạy (§5.2) — stub ghi đủ outputs → done
+		// approve resume → translate TỰ chạy (Approve = resume) — stub ghi đủ outputs → done
 		const translateOriginal = STAGE_EXECUTORS.translate
 		STAGE_EXECUTORS.translate = {
 			run: async (ctx) => {
@@ -254,14 +254,12 @@ describe('POST /api/projects/:id/gates/termbase/approve', () => {
 				]
 			})
 			expect(res.status).toBe(200)
-			const body = (await res.json()) as { version: number; gate: string; entries: unknown[] }
-			expect(body.version).toBe(1)
+			const body = (await res.json()) as { gate: string; entries: unknown[] }
 			expect(body.gate).toBe('approved')
 			expect(body.entries).toHaveLength(2)
 
 			const terms = JSON.parse(await readFile(path.join(dirOf(pid), 'terms.json'), 'utf8'))
 			expect(terms).toEqual({
-				version: 1,
 				entries: [
 					{ word: '小美', vi: 'Tiểu Mỹ (đã sửa)' },
 					{ word: '小美/美姐', vi: 'Tiểu Mỹ' }
@@ -286,8 +284,8 @@ describe('POST /api/projects/:id/gates/termbase/approve', () => {
 	})
 
 	test('termbase trống (entries: []) hợp lệ', async () => {
-		const pid = await projectWithCandidates()
-		// resume tự dispatch translate (§5.2) — stub ghi outputs, không để executor
+		const pid = await projectWithTerms()
+		// resume tự dispatch translate (Approve = resume) — stub ghi outputs, không để executor
 		// thật chạy (sẽ chạm provider)
 		const translateOriginal = STAGE_EXECUTORS.translate
 		STAGE_EXECUTORS.translate = {
@@ -299,7 +297,7 @@ describe('POST /api/projects/:id/gates/termbase/approve', () => {
 			const res = await approve(pid, { entries: [] })
 			expect(res.status).toBe(200)
 			const terms = JSON.parse(await readFile(path.join(dirOf(pid), 'terms.json'), 'utf8'))
-			expect(terms).toEqual({ version: 1, entries: [] })
+			expect(terms).toEqual({ entries: [] })
 			await waitForIdle(pid)
 			const states = await db.select().from(stageStates).where(eq(stageStates.projectId, pid))
 			expect(states.find((s) => s.stageId === 'translate')?.status).toBe('done')
@@ -309,7 +307,7 @@ describe('POST /api/projects/:id/gates/termbase/approve', () => {
 	})
 
 	test('gate đã approved → 409 (edit qua PATCH /terms, không re-approve)', async () => {
-		const pid = await projectWithCandidates()
+		const pid = await projectWithTerms()
 		// approve đầu mở resume run — stub translate (executor thật sẽ chạm
 		// provider) + waitForIdle cho sạch trước approve thứ hai
 		const translateOriginal = STAGE_EXECUTORS.translate
@@ -329,7 +327,7 @@ describe('POST /api/projects/:id/gates/termbase/approve', () => {
 	})
 })
 
-// ── PATCH /terms — edit sau approval, version++ một bước ────────────────────
+// ── PATCH /terms — sửa terms sau approval (ghi đè entries, không version) ───
 
 describe('PATCH /api/projects/:id/terms', () => {
 	test('project không tồn tại → 404', async () => {
@@ -337,17 +335,22 @@ describe('PATCH /api/projects/:id/terms', () => {
 	})
 
 	test('body sai shape → 400', async () => {
-		const pid = await projectWithCandidates()
+		const pid = await projectWithTerms()
 		expect((await patchTerms(pid, { entries: [{ word: 'x' }] })).status).toBe(400)
 	})
 
-	test('chưa approve lần nào (terms.json chưa có) → 409', async () => {
-		const pid = await projectWithCandidates()
+	test('chưa có terms.json (extract_terms chưa chạy) → 409', async () => {
+		const pid = await createProject()
+		expect((await patchTerms(pid, { entries: [] })).status).toBe(409)
+	})
+
+	test('gate đang awaiting (chưa duyệt) → 409 — sửa trong bảng review rồi bấm Duyệt', async () => {
+		const pid = await projectWithTerms()
 		expect((await patchTerms(pid, { entries: [] })).status).toBe(409)
 	})
 
 	test('gate quay lại awaiting (re-run extract_terms) → 409', async () => {
-		const pid = await projectWithCandidates()
+		const pid = await projectWithTerms()
 		// approve resume → translate tự chạy (§5.2) — stub để run kết thúc nhanh
 		const translateOriginal = STAGE_EXECUTORS.translate
 		STAGE_EXECUTORS.translate = {
@@ -369,8 +372,8 @@ describe('PATCH /api/projects/:id/terms', () => {
 		expect((await patchTerms(pid, { entries: [] })).status).toBe(409)
 	})
 
-	test('sau approval: version++ một bước → invalidation tường minh — translate chạy lại VỚI terms mới, downstream regenerated (story 17, ticket 06)', async () => {
-		const pid = await projectWithCandidates()
+	test('sau approval: PATCH → invalidation tường minh — translate chạy lại VỚI terms mới, downstream regenerated', async () => {
+		const pid = await projectWithTerms()
 		// Stub toàn downstream — đếm attempt per-stage; translate ĐỌC terms.json
 		// nhúng vào translation.json để chứng minh "chạy lại với thuật ngữ MỚI".
 		const calls: Record<string, number> = {}
@@ -382,12 +385,11 @@ describe('PATCH /api/projects/:id/terms', () => {
 					await mkdir(path.dirname(abs), { recursive: true })
 					if (stage === 'translate' && rel === 'translation.json') {
 						const terms = JSON.parse(await readFile(path.join(ctx.projectDir, 'terms.json'), 'utf8')) as {
-							version: number
 							entries: Array<{ vi: string }>
 						}
 						await writeFile(
 							abs,
-							JSON.stringify({ segments: [], termsVersion: terms.version, firstTerm: terms.entries[0]?.vi ?? null })
+							JSON.stringify({ segments: [], firstTerm: terms.entries[0]?.vi ?? null })
 						)
 						continue
 					}
@@ -422,48 +424,46 @@ describe('PATCH /api/projects/:id/terms', () => {
 			STAGE_EXECUTORS[stage] = stub(stage)
 		}
 		try {
-			// approve lần đầu (version 1) — resume tự dispatch translate → done
+			// approve lần đầu — resume tự dispatch translate → done
 			expect((await approve(pid, { entries: [{ word: '小美', vi: 'Tiểu Mỹ' }] })).status).toBe(200)
 			await waitForIdle(pid)
 			expect(calls.translate).toBe(1)
 			const first = JSON.parse(await readFile(path.join(dirOf(pid), 'translation.json'), 'utf8')) as {
 				segments: unknown[]
-				termsVersion: number
 				firstTerm: string
 			}
-			expect(first).toEqual({ segments: [], termsVersion: 1, firstTerm: 'Tiểu Mỹ' })
+			expect(first).toEqual({ segments: [], firstTerm: 'Tiểu Mỹ' })
 
-			// PATCH terms sau approval — version++ một bước, không duyệt lại gate
+			// PATCH terms sau approval — ghi đè entries, không duyệt lại gate
 			const events: BusEvent[] = []
 			const unsubscribe = subscribe(pid, undefined, (e) => events.push(e))
 			const res = await patchTerms(pid, { entries: [{ word: '小美', vi: 'Tiểu Mỹ (v2)' }] })
 			expect(res.status).toBe(200)
-			const body = (await res.json()) as { version: number; gate: string }
-			expect(body.version).toBe(2)
+			const body = (await res.json()) as { gate: string; entries: unknown[] }
 			expect(body.gate).toBe('approved') // không duyệt lại gate
+			expect(body.entries).toEqual([{ word: '小美', vi: 'Tiểu Mỹ (v2)' }])
 
 			const terms = JSON.parse(await readFile(path.join(dirOf(pid), 'terms.json'), 'utf8'))
-			expect(terms).toEqual({ version: 2, entries: [{ word: '小美', vi: 'Tiểu Mỹ (v2)' }] })
+			expect(terms).toEqual({ entries: [{ word: '小美', vi: 'Tiểu Mỹ (v2)' }] })
 
 			await waitForIdle(pid)
 			unsubscribe()
 
-			// invalidation tường minh (ticket 06 — dùng chung routine re-run): ĐÚNG 1
+			// invalidation tường minh (dùng chung routine re-run): ĐÚNG 1
 			// event reset đúng subtree translate (KHÔNG extract_terms)
 			const resets = events.filter((e) => e.type === 'reset')
 			expect(resets).toHaveLength(1)
 			expect(resets[0].payload).toEqual({
 				stageIds: ['translate', 'build_subtitles', 'mux_sub', 'dub_plan', 'dub_tts', 'dub_fit', 'mux_dub']
 			})
-			// translate + build_subtitles chạy lại thật — với THUẬT NGỮ MỚI (v2)
+			// translate + build_subtitles chạy lại thật — với THUẬT NGỮ MỚI
 			expect(calls.translate).toBe(2)
 			expect(calls.build_subtitles).toBe(2)
 			const second = JSON.parse(await readFile(path.join(dirOf(pid), 'translation.json'), 'utf8')) as {
 				segments: unknown[]
-				termsVersion: number
 				firstTerm: string
 			}
-			expect(second).toEqual({ segments: [], termsVersion: 2, firstTerm: 'Tiểu Mỹ (v2)' })
+			expect(second).toEqual({ segments: [], firstTerm: 'Tiểu Mỹ (v2)' })
 			// upstream không đụng — extract_terms vẫn 1 attempt
 			expect(calls.extract_terms).toBeUndefined()
 			// fan-out re-run sau approve subs lại (gate re-await khi build_subtitles
@@ -491,8 +491,8 @@ describe('PATCH /api/projects/:id/terms', () => {
 		}
 	})
 
-	test('PATCH terms khi translate đang chạy → vẫn 200 NGAY (không 409 — busy guard là của re-run thôi); translate chạy lại với terms mới trong cùng run (ticket 06)', async () => {
-		const pid = await projectWithCandidates()
+	test('PATCH terms khi translate đang chạy → vẫn 200 NGAY (không 409 — busy guard là của re-run thôi); translate chạy lại với terms mới trong cùng run', async () => {
+		const pid = await projectWithTerms()
 		// translate executor đọc terms LÚC START → ghi outputs → giữ running
 		const translateOriginal = STAGE_EXECUTORS.translate
 		let release: () => void = () => {}
@@ -503,10 +503,9 @@ describe('PATCH /api/projects/:id/terms', () => {
 				translateAttempts++
 				const attempt = translateAttempts
 				const terms = JSON.parse(await readFile(path.join(ctx.projectDir, 'terms.json'), 'utf8')) as {
-					version: number
 					entries: Array<{ vi: string }>
 				}
-				const captured = { version: terms.version, vi: terms.entries[0]?.vi ?? null }
+				const captured = { vi: terms.entries[0]?.vi ?? null }
 				const abs = path.join(ctx.projectDir, 'translation.json')
 				await writeFile(abs, JSON.stringify({ segments: [], captured, attempt }))
 				await held
@@ -529,24 +528,82 @@ describe('PATCH /api/projects/:id/terms', () => {
 			// attempt cũ rồi re-dispatch với inputs mới)
 			const res = await patchTerms(pid, { entries: [{ word: '小美', vi: 'Tiểu Mỹ (v2)' }] })
 			expect(res.status).toBe(200)
-			const body = (await res.json()) as { version: number; gate: string }
-			expect(body.version).toBe(2)
+			const body = (await res.json()) as { gate: string }
 			expect(body.gate).toBe('approved')
 
 			release()
 			await waitForIdle(pid)
-			// attempt 1 bị invalidated → attempt 2 đọc terms v2
+			// attempt 1 bị invalidated → attempt 2 đọc terms mới
 			expect(translateAttempts).toBe(2)
 			const final = JSON.parse(await readFile(path.join(dirOf(pid), 'translation.json'), 'utf8')) as {
-				captured: { version: number; vi: string }
+				captured: { vi: string }
 				attempt: number
 			}
 			expect(final.attempt).toBe(2)
-			expect(final.captured).toEqual({ version: 2, vi: 'Tiểu Mỹ (v2)' })
+			expect(final.captured).toEqual({ vi: 'Tiểu Mỹ (v2)' })
 			const states = await db.select().from(stageStates).where(eq(stageStates.projectId, pid))
 			expect(states.find((s) => s.stageId === 'translate')?.status).toBe('done')
 		} finally {
 			release() // phòng test fail giữa chừng — không treo run của test kế
+			STAGE_EXECUTORS.translate = translateOriginal
+		}
+	})
+})
+
+// ── Flag review OFF — pipeline TỰ duyệt (project config, chốt lúc tạo) ──────
+
+describe('review flag OFF — pipeline tự duyệt', () => {
+	test('review.extractTerms false → extract_terms done tự approved, translate dispatch NGAY', async () => {
+		const pid = await createProject()
+		await db.update(projects).set({ config: { review: { extractTerms: false } } }).where(eq(projects.id, pid))
+		await evaluate(pid)
+		for (const s of ['demux', 'separate', 'transcribe'] as StageId[]) await fakeDone(pid, s)
+		await writeTranscript(pid, '小美去了江湖')
+		await seedProvider()
+		const translateOriginal = STAGE_EXECUTORS.translate
+		STAGE_EXECUTORS.translate = {
+			run: async (ctx) => {
+				for (const rel of stageOutputs('translate')) await put(ctx.projectId, rel, '{"segments":[]}')
+			}
+		}
+		try {
+			reply = chatWithTheme('[{"word":"小美","vi":"Tiểu Mỹ"}]')
+			expect((await runStage(pid, 'extract_terms')).ok).toBe(true)
+			await waitForIdle(pid)
+			const [row] = await db.select().from(projects).where(eq(projects.id, pid))
+			expect(row.termbaseGate).toBe('approved') // TỰ duyệt — không awaiting-review
+			const terms = JSON.parse(await readFile(path.join(dirOf(pid), 'terms.json'), 'utf8'))
+			expect(terms).toEqual({ entries: [{ word: '小美', vi: 'Tiểu Mỹ' }] }) // entries LLM nguyên văn
+			const states = await db.select().from(stageStates).where(eq(stageStates.projectId, pid))
+			expect(states.find((s) => s.stageId === 'translate')?.status).toBe('done') // dispatch ngay trong cùng run
+		} finally {
+			STAGE_EXECUTORS.translate = translateOriginal
+		}
+	})
+
+	test('sửa terms sau khi tự duyệt → PATCH hoạt động như thường (gate approved)', async () => {
+		const pid = await createProject()
+		await db.update(projects).set({ config: { review: { extractTerms: false } } }).where(eq(projects.id, pid))
+		await evaluate(pid)
+		for (const s of ['demux', 'separate', 'transcribe'] as StageId[]) await fakeDone(pid, s)
+		await writeTranscript(pid, '小美去了江湖')
+		await seedProvider()
+		const translateOriginal = STAGE_EXECUTORS.translate
+		STAGE_EXECUTORS.translate = {
+			run: async (ctx) => {
+				for (const rel of stageOutputs('translate')) await put(ctx.projectId, rel, '{"segments":[]}')
+			}
+		}
+		try {
+			reply = chatWithTheme('[]')
+			expect((await runStage(pid, 'extract_terms')).ok).toBe(true)
+			await waitForIdle(pid)
+			// Sửa terms sau hậu kỳ — gate đã tự approved nên PATCH mở
+			expect((await patchTerms(pid, { entries: [{ word: '小美', vi: 'Tiểu Mỹ (sửa)' }] })).status).toBe(200)
+			await waitForIdle(pid)
+			const terms = JSON.parse(await readFile(path.join(dirOf(pid), 'terms.json'), 'utf8'))
+			expect(terms).toEqual({ entries: [{ word: '小美', vi: 'Tiểu Mỹ (sửa)' }] })
+		} finally {
 			STAGE_EXECUTORS.translate = translateOriginal
 		}
 	})

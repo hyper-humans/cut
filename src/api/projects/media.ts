@@ -50,7 +50,7 @@ export const media = new Elysia({ name: 'media' }).get(
 		// File/dir không tồn tại → 404 (exists() là stat rẻ, không đọc file)
 		if (!(await file.exists())) return uuidNotFound()
 
-		// Artifact CÓ THỂ bị re-run ghi đè (terms-candidates.json, sub.mp4…) —
+		// Artifact CÓ THỂ bị re-run ghi đè (terms.json, sub.mp4…) —
 		// KHÔNG gửi immutable/max-age dài: browser giữ bản đầu tiên vĩnh viễn,
 		// preview/<video> hiện nội dung stale dù disk đã đổi. no-cache + ETag
 		// (mtime+size): file chưa đổi → 304 (bytes cache vẫn dùng được), re-run

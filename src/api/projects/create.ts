@@ -93,9 +93,19 @@ export const projectsCreate = new Elysia({ name: 'projects-create' }).post(
 			// từ đó về sau; đổi global sau này không đụng project đã tồn tại.
 			// (apiKey/llmProviders không materialize — credentials stay global-only.)
 			const global = await getGlobalConfig()
+			// Review flags từ header ('0' = tắt; thiếu/giá trị khác = bật) — chốt lúc
+			// tạo, materialize xuống project config; PATCH /config cố tình không nhận
+			const reviewFlag = (name: string): boolean => request.headers.get(name) !== '0'
 			const [inserted] = await db
 				.insert(projects)
-				.values({ name, status: 'uploading', config: materializeProjectConfig(global) })
+				.values({
+					name,
+					status: 'uploading',
+					config: materializeProjectConfig(global, {
+						extractTerms: reviewFlag('x-review-extract-terms'),
+						buildSubtitles: reviewFlag('x-review-build-subtitles')
+					})
+				})
 				.returning()
 			rowId = inserted.id
 

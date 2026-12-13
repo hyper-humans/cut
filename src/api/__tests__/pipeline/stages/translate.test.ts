@@ -133,7 +133,7 @@ async function makeCtx(
 		const entries = opts.terms === undefined || opts.terms === 'corrupt' ? [] : opts.terms
 		await writeFile(
 			path.join(dir, 'terms.json'),
-			opts.terms === 'corrupt' ? '{"entries":[]}' : JSON.stringify({ version: 1, entries })
+			opts.terms === 'corrupt' ? '{}' : JSON.stringify({ entries })
 		)
 	}
 	// Theme mặc định có mặt (executor đọc theme.json ở phase load — thiếu → HALT);
@@ -482,7 +482,7 @@ describe('translateStage — fail', () => {
 		expect(phaseOf(error)).toBe('load')
 	})
 
-	test('terms.json hỏng shape (thiếu version) → throw phase load', async () => {
+	test('terms.json hỏng shape (thiếu entries) → throw phase load', async () => {
 		const ctx = await makeCtx({ terms: 'corrupt' })
 		const error = await translateStage.run(ctx).catch((e: unknown) => e)
 		expect(phaseOf(error)).toBe('load')
@@ -571,7 +571,6 @@ describe('translate qua engine — done + HALT', () => {
 		await writeFile(
 			path.join(dir, 'terms.json'),
 			JSON.stringify({
-				version: 1,
 				entries: [
 					{ word: '小美', vi: 'Tiểu Mỹ' },
 					{ word: '段誉', vi: 'Đoạn Dự' }
@@ -595,12 +594,10 @@ describe('translate qua engine — done + HALT', () => {
 		// theme.json ghi ĐÚNG SHAPE — executor đọc Theme ở phase load (thiếu/hỏng → fail).
 		await evaluate(pid)
 		for (const rel of stageOutputs('extract_terms')) {
+			if (rel === 'terms.json') continue // đã seed đúng shape ở trên — không clobber
 			const abs = path.join(tempDir, pid, rel)
 			await mkdir(path.dirname(abs), { recursive: true })
-			await writeFile(
-				abs,
-				rel === 'theme.json' ? JSON.stringify({ text: 'Thế giới võ hiệp giang hồ' }) : 'candidates'
-			)
+			await writeFile(abs, JSON.stringify({ text: 'Thế giới võ hiệp giang hồ' }))
 		}
 		await db
 			.update(stageStates)

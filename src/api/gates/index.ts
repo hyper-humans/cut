@@ -5,7 +5,7 @@
 // behavior).
 import { Elysia } from 'elysia'
 
-import { termsCandidates } from './termbase/candidates'
+import { termsGet } from './termbase/terms'
 import { termbaseApprove } from './termbase/approve'
 import { termsPatch } from './termbase/patch'
 import { cuesGet } from './subs/cues'
@@ -13,7 +13,7 @@ import { cuePatch } from './subs/cue'
 import { subsGateApprove } from './subs/approve'
 
 export const gates = new Elysia({ name: 'gates' })
-	.use(termsCandidates)
+	.use(termsGet)
 	.use(termbaseApprove)
 	.use(termsPatch)
 	.use(cuesGet)

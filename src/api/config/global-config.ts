@@ -59,6 +59,10 @@ export interface ResolvedProjectConfig {
 	voice: string
 	stylePrompt: string | null
 	outputs: { subtitles: boolean; dub: boolean }
+	// Review gate flags (chốt lúc tạo — materializeProjectConfig): false = gate
+	// TỰ approved khi stage giữ gate done, pipeline không dừng chờ duyệt.
+	// Mặc định true — phải duyệt ở extract_terms / build_subtitles.
+	review: { extractTerms: boolean; buildSubtitles: boolean }
 	volumeVocal: number
 	backgroundVolume: number
 	// ── Sections pipeline materialized lúc tạo (resolve CHỈ từ project row) ──
@@ -232,6 +236,10 @@ export function resolveProjectConfig(
 		outputs: {
 			subtitles: cfg.outputs?.subtitles ?? true,
 			dub: cfg.outputs?.dub ?? true
+		},
+		review: {
+			extractTerms: cfg.review?.extractTerms ?? true,
+			buildSubtitles: cfg.review?.buildSubtitles ?? true
 		},
 		volumeVocal: cfg.volumeVocal ?? DEFAULT_GLOBAL_CONFIG.mux.volumeVocal,
 		backgroundVolume: cfg.backgroundVolume ?? DEFAULT_GLOBAL_CONFIG.mux.backgroundVolume,

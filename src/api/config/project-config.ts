@@ -90,7 +90,17 @@ export function mergeProjectConfig(
 // giờ lên project (key resolution vẫn đọc global lúc chạy); `providerName`
 // materialize = defaultName của global lúc tạo (lựa chọn chốt lúc tạo — null
 // khi global chưa có default).
-export function materializeProjectConfig(global: GlobalConfig): ProjectConfigData {
+// Review flags do form tạo project gửi lên (header) — không nằm global config
+// (mỗi project một lựa chọn, chốt lúc tạo; PATCH /config cố tình không nhận).
+export interface MaterializeReviewOverrides {
+	extractTerms?: boolean
+	buildSubtitles?: boolean
+}
+
+export function materializeProjectConfig(
+	global: GlobalConfig,
+	review?: MaterializeReviewOverrides
+): ProjectConfigData {
 	return {
 		sourceLanguage: DEFAULT_SOURCE_LANGUAGE,
 		targetLanguage: DEFAULT_TARGET_LANGUAGE,
@@ -98,6 +108,11 @@ export function materializeProjectConfig(global: GlobalConfig): ProjectConfigDat
 		voice: global.tts.defaultVoice,
 		stylePrompt: null,
 		outputs: { subtitles: true, dub: true },
+		// Thiếu override → true (phải duyệt) — mặc định an toàn của pipeline
+		review: {
+			extractTerms: review?.extractTerms ?? true,
+			buildSubtitles: review?.buildSubtitles ?? true
+		},
 		volumeVocal: global.mux.volumeVocal,
 		backgroundVolume: global.mux.backgroundVolume,
 		demux: structuredClone(global.demux),

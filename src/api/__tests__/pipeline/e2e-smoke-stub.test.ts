@@ -216,7 +216,7 @@ describe('e2e smoke stubbed — engine + routes chạy trọn đồ thị không
 			})
 		)
 		expect(approveRes.status).toBe(200)
-		expect(((await approveRes.json()) as { version: number }).version).toBe(1)
+		expect(((await approveRes.json()) as { gate: string }).gate).toBe('approved')
 
 		// ── đợt 2: approve resume → translate + build_subtitles tự chạy tới subs gate
 		await waitForIdle(pid)
