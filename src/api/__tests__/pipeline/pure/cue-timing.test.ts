@@ -176,13 +176,13 @@ describe('golden timing — 11 segments thật + textFinal lab (08a61737)', () =
 	// cùng lab ticket 04 → textFinals khớp chunks theo thứ tự)
 	const inputs: Array<{ window: { start: number; end: number }; chars: number; segmentId: string; text: string }> = []
 	for (const seg of REAL_SEGMENTS) {
-		let chunks = mergeShortChunks(chunkZhSegment(seg, { maxCueDuration: 7, minCueDuration: 0.833, cps: 17 }), {
+		let chunks = mergeShortChunks(chunkZhSegment(seg, { maxCueDuration: 7, minCueDuration: 0.833, cps: 20 }), {
 			maxCueDuration: 7,
 			minCueDuration: 0.833,
-			cps: 17,
+			cps: 20,
 		})
 		chunks = chunks.flatMap((c) =>
-			c.overCapNoPunct ? mechanicalSplitChunk(c, seg.words ?? [], { maxCueDuration: 7, minCueDuration: 0.833, cps: 17 }) : [c]
+			c.overCapNoPunct ? mechanicalSplitChunk(c, seg.words ?? [], { maxCueDuration: 7, minCueDuration: 0.833, cps: 20 }) : [c]
 		)
 		const texts = REAL_TEXT_FINALS[seg.id]
 		expect(texts).toHaveLength(chunks.length) // lab textFinals khớp chunk layout

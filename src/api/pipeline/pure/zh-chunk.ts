@@ -55,10 +55,12 @@ import type { TranscriptSegment, TranscriptWord } from '../types'
 // test ticket 08 chứng minh 18 chặn mất 1 cắt comma có nghĩa (seg-006: comma
 // tại cumulative 19 chars, expected vi 19×4.38 = 83 ≤ 84 vẫn an toàn) → tune
 // lên 19. Cap này chỉ là driver granularity/rhythm; display ceiling 84 được
-// polish budget (cps×dur×0.9, dur ≤ 5.49s ⟹ budget ≤ 84) re-enforce.
+// polish budget (cps×dur×1.0, dur ≤ 4.2s ⟹ budget ≤ 84) re-enforce.
 export const MAX_ZH_CHARS_PER_CUE = 19
-// charBudgetVi = floor(cps × chunkDur × 0.9) — cùng factor budget polish
-export const CHAR_BUDGET_FACTOR = 0.9
+// charBudgetVi = floor(cps × chunkDur × 1.0) — factor 1.0 (07b pivot
+// quality-first: bỏ đệm 0.9 ép fit — prompt cấm đốt ý để vừa chữ, budget khớp
+// cps 20 = ngưỡng flag ⟹ fit ⟺ đọc kịp SDH; charting update post-ship 2026-12-13)
+export const CHAR_BUDGET_FACTOR = 1.0
 
 const EPS = 1e-9
 

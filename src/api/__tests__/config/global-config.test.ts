@@ -50,7 +50,7 @@ describe('getGlobalConfig', () => {
 		expect(cfg.extractTerms.tokenBudget).toBe(8000)
 		expect(cfg.extractTerms.charsPerToken).toBe(3.5)
 		expect(cfg.subtitles.constraints.vi.maxCharsPerLine).toBe(42)
-		expect(cfg.subtitles.constraints.vi.cps).toBe(17)
+		expect(cfg.subtitles.constraints.vi.cps).toBe(20) // pivot quality-first 07b — budget = ngưỡng flag
 		expect(cfg.subtitles.constraints.vi.cpsFlagThreshold).toBe(20)
 		expect(cfg.subtitles.constraints.vi.minCueDuration).toBe(0.833)
 		expect(cfg.subtitles.style.fontSize).toBe(24)
@@ -71,7 +71,7 @@ describe('getGlobalConfig', () => {
 		const cfg = await getGlobalConfig()
 		expect(cfg.demux.maxDuration).toBe(60) // override thắng
 		expect(cfg.separate.model).toBe('htdemucs') // thiếu → default
-		expect(cfg.subtitles.constraints.vi.cps).toBe(17)
+		expect(cfg.subtitles.constraints.vi.cps).toBe(20)
 	})
 
 	test('getGlobalConfig không cache in-memory: save xong đọc lại thấy ngay', async () => {
@@ -132,12 +132,12 @@ describe('lookup theo ngôn ngữ (fallback vi)', () => {
 				...DEFAULT_GLOBAL_CONFIG.subtitles,
 				constraints: {
 					...DEFAULT_GLOBAL_CONFIG.subtitles.constraints,
-					en: { ...DEFAULT_GLOBAL_CONFIG.subtitles.constraints.vi, cps: 20 }
+					en: { ...DEFAULT_GLOBAL_CONFIG.subtitles.constraints.vi, cps: 22 }
 				}
 			}
 		}
-		expect(subtitleConstraintsFor(cfg, 'en').cps).toBe(20)
-		expect(subtitleConstraintsFor(cfg, 'ja').cps).toBe(17) // fallback vi
+		expect(subtitleConstraintsFor(cfg, 'en').cps).toBe(22)
+		expect(subtitleConstraintsFor(cfg, 'ja').cps).toBe(20) // fallback vi (không phải của en)
 	})
 
 	test('cpsTTSFor: lang thiếu → fallback vi', () => {

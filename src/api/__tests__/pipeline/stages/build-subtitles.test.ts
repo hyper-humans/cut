@@ -294,7 +294,7 @@ const phaseOf = (error: unknown): string => (error as Error & { phase?: string }
 describe("buildSubtitlesStage — 4 phases mới + polish luôn chạy", () => {
   test("Segment khít charBudget vẫn qua LLM polish; artifact + vi.srt đúng shape đóng băng", async () => {
     replies = [chunksOf("Tiểu Mỹ một mình bước vào giang hồ")];
-    const ctx = await makeCtx({}); // literal 20 ký tự ≤ charBudget 73, stylePrompt null
+    const ctx = await makeCtx({}); // literal 20 ký tự ≤ charBudget 96, stylePrompt null
     await buildSubtitlesStage.run(ctx);
     expect(callCount).toBe(1); // spy: polish chạy cả khi khít budget
     expect(phases).toEqual(["chunk", "polish", "timing", "serialize"]);
@@ -360,7 +360,7 @@ describe("buildSubtitlesStage — prompt polish batch 1 segment = 1 call", () =>
     expect(calls[0].system).toContain("expressiveness");
     expect(calls[0].user).toContain("MANDATE REORDER"); // literal có thể sai thứ tự từ
     expect(calls[0].user).toContain("Nguyên văn tiếng Chinese đã cắt thành 1 chunk");
-    expect(calls[0].user).toContain("[1] (≤ 73 ký tự) 小美去了江湖"); // budget floor(17×4.8×0.9)
+    expect(calls[0].user).toContain("[1] (≤ 96 ký tự) 小美去了江湖"); // budget floor(20×4.8×1.0)
     expect(calls[0].user).toContain("Tiểu Mỹ đến giang hồ"); // literal
     expect(calls[0].user).toContain("giọng hài hước"); // stylePrompt
     expect(calls[0].user).toContain("- 小美 = Tiểu Mỹ"); // termbase hits
@@ -376,14 +376,23 @@ describe("buildSubtitlesStage — prompt polish batch 1 segment = 1 call", () =>
 // ── Vòng iterate-until-fit (spec 04) ────────────────────────────────────────
 
 describe("buildSubtitlesStage — iterate-until-fit (tối đa 3 attempt)", () => {
+  // Window ngắn 3.5s → budget 70 (< ceiling 84): mọi text > budget mà ≤ 84
+  // hợp lệ — vượt budget KHÔNG đụng guard ceiling, fallback min overshoot
+  // reachable (default fixture 4.8s có budget 96 > 84 — mọi over-budget text
+  // đều văng guard trước khi tới fallback).
+  const shortTranscript = () =>
+    transcriptOf([{ id: "seg-001", text: "小美去了江湖", start: 0.12, end: 3.62 }]); // dur 3.5s
+  const shortCtx = (opts: CtxOpts = {}): Promise<StageContext> =>
+    makeCtx({ ...opts, transcript: shortTranscript() });
+
   test("attempt 1 vượt → retry feedback số đo (attempt 2 khớp) → 2 calls, không flag", async () => {
-    const over = "từ".repeat(40); // 80 > 73
+    const over = "từ".repeat(36); // 72 > 70
     replies = [chunksOf(over), chunksOf("vừa bụng")];
-    const ctx = await makeCtx({ stylePrompt: "x" });
+    const ctx = await shortCtx({ stylePrompt: "x" });
     await buildSubtitlesStage.run(ctx);
     expect(callCount).toBe(2);
     expect(calls[1].user).toContain("KẾT QUẢ LẦN TRƯỚC (attempt 1)");
-    expect(calls[1].user).toContain("✗ VƯỢT: 80/73 ký tự — phải cắt bớt ít nhất 7 ký tự");
+    expect(calls[1].user).toContain("✗ VƯỢT: 72/70 ký tự — rút nhẹ ~2 ký tự CHỈ từ từ đệm/intensifier");
     expect(calls[1].user).not.toContain("×0.9"); // budget giữ nguyên qua attempt
     const artifact = await readArtifact();
     expect(artifact.segments[0].textFinal).toBe("vừa bụng");
@@ -391,40 +400,41 @@ describe("buildSubtitlesStage — iterate-until-fit (tối đa 3 attempt)", () =
   });
 
   test("2 attempt vẫn vượt → attempt cuối trim-style → fit → 3 calls", async () => {
-    const over = "từ".repeat(40);
+    const over = "từ".repeat(36);
     replies = [chunksOf(over), chunksOf(over), chunksOf("đủ khít")];
-    const ctx = await makeCtx({ stylePrompt: "x" });
+    const ctx = await shortCtx({ stylePrompt: "x" });
     await buildSubtitlesStage.run(ctx);
     expect(callCount).toBe(3);
-    expect(calls[2].user).toContain("RÚT GỌN CUỐI CÙNG");
-    expect(calls[2].user).toContain("[1] (80 ký tự — rút xuống ≤ 73)");
+    expect(calls[2].user).toContain("RÚT GỌN");
+    expect(calls[2].user).toContain("[1] (72 ký tự — nhắm ≤ 70");
     const artifact = await readArtifact();
     expect(artifact.segments[0].textFinal).toBe("đủ khít");
   });
 
   test("cả 3 attempt đều vượt → fallback ít vượt nhất (min overshoot) — KHÔNG flag từ polish", async () => {
-    // attempts 80 / 85 / 90 chars — best = 80 (ít vượt nhất; "ngắn nhất" = xóa nhiều ý)
-    replies = [chunksOf("từ".repeat(40)), chunksOf("từ".repeat(85)), chunksOf("từ".repeat(90))];
-    const ctx = await makeCtx({ stylePrompt: "x" });
+    // attempts 72 / 76 / 80 chars — best = 72 (ít vượt nhất; "ngắn nhất" = xóa nhiều ý)
+    replies = [chunksOf("từ".repeat(36)), chunksOf("từ".repeat(38)), chunksOf("từ".repeat(40))];
+    const ctx = await shortCtx({ stylePrompt: "x" });
     await buildSubtitlesStage.run(ctx);
     expect(callCount).toBe(3);
     const artifact = await readArtifact();
-    expect(artifact.cues[0].text).toBe("từ".repeat(40)); // min overshoot giữ nguyên tới artifact
-    // cps thật trên duration hiển thị: 80/5.3 ≈ 15.1 < 20 → không flag (polish không tự gắn flag)
+    expect(artifact.cues[0].text).toBe("từ".repeat(36)); // min overshoot giữ nguyên tới artifact
+    // cps thật trên duration hiển thị: 72/4.0 = 18 < 20 → không flag (polish không tự gắn flag)
     expect(artifact.cues[0].flags).toEqual([]);
   });
 
   test("fallback min overshoot đo trên NFC + collapse (cùng cách đo fitOf) — whitespace thừa không thắng/thua hộ mặt chữ", async () => {
-    // Budget 73, cả 3 attempt đều vượt. Attempt 1 mang 8 space thừa trên mặt
-    // chữ: raw 88 nhưng collapse còn 81 — ngắn nhất thật; đo RAW thì attempt 3
-    // (82) thắng sai. Đây pin: vòng fallback dùng cùng phép đếm với fitOf.
+    // Budget 70, cả 3 attempt đều vượt (mọi mặt chữ trong (70, 84]). Attempt 1
+    // mang 8 space thừa trên mặt chữ: raw 88 nhưng collapse còn 81 — ngắn nhất
+    // thật; đo RAW thì attempt 3 (83) thắng sai. Đây pin: vòng fallback dùng
+    // cùng phép đếm với fitOf.
     const spaced = `${"từ".repeat(20)}${" ".repeat(8)}${"từ".repeat(20)}`; // raw 88 → collapse 81
-    replies = [chunksOf(spaced), chunksOf("từ".repeat(42)), chunksOf("từ".repeat(41))];
-    const ctx = await makeCtx({ stylePrompt: "x" });
+    replies = [chunksOf(spaced), chunksOf("từ".repeat(41)), chunksOf(`${"từ".repeat(41)}x`)]; // 82 / 83
+    const ctx = await shortCtx({ stylePrompt: "x" });
     await buildSubtitlesStage.run(ctx);
     expect(callCount).toBe(3);
     const artifact = await readArtifact();
-    // min overshoot trên mặt chữ: 81 < 82 < 84 → attempt 1 thắng dù raw dài nhất
+    // min overshoot trên mặt chữ: 81 < 82 < 83 → attempt 1 thắng dù raw dài nhất
     expect(artifact.cues[0].text).toBe(`${"từ".repeat(20)} ${"từ".repeat(20)}`);
   });
 
@@ -454,14 +464,16 @@ describe("buildSubtitlesStage — iterate-until-fit (tối đa 3 attempt)", () =
       { id: "seg-001", text: "一", start: 0, end: 4 },
       { id: "seg-002", text: "二", start: 4, end: 8 },
     ]);
+    // Literal unique (token lạ) — match literal thật trong prompt, không dính
+    // generic word tiếng Việt trong boilerplate mandate
     replyFn = (_call, user) =>
-      user.includes("một") ? chunksOf("MỘT") : chunksOf("HAI");
+      user.includes("UNO") ? chunksOf("MỘT") : chunksOf("HAI");
     delays = [30, 0]; // call 1 (seg-001) xong SAU call 2 (seg-002)
     const ctx = await makeCtx({
       transcript,
       translation: [
-        { segmentId: "seg-001", literal: "một" },
-        { segmentId: "seg-002", literal: "hai" },
+        { segmentId: "seg-001", literal: "UNO" },
+        { segmentId: "seg-002", literal: "DOS" },
       ],
       stylePrompt: "x",
     });
@@ -534,7 +546,7 @@ describe("buildSubtitlesStage — chunk split-first (chunker + LLM split)", () =
     const expectPieces = mechanicalSplitChunk(
       { text, wordRange: [0, words.length - 1], window: { start: 0, end: 2 }, charBudgetVi: 0, overCapNoPunct: true },
       words,
-      { maxCueDuration: 7, minCueDuration: 0.833, cps: 17 },
+      { maxCueDuration: 7, minCueDuration: 0.833, cps: 20 },
     );
     expect(artifact.cues.map((c) => c.segmentId)).toEqual(["seg-001", "seg-001"]);
     expect(expectPieces).toHaveLength(2); // khớp layout mechanical (10|10)
@@ -543,7 +555,7 @@ describe("buildSubtitlesStage — chunk split-first (chunker + LLM split)", () =
   test("segment thiếu words[] → synthesizeWords (cắt punct trên text, timing proportional)", async () => {
     const text = "一二三四五六七八九十一二三四五六七八，好啊。"; // 22 chars, punct ×2
     const transcript = transcriptOf([{ id: "seg-001", text, start: 1, end: 3, words: [] }]);
-    // chunk2 là cue tiny (dur 0.27s → budget 4) — text 4 ký tự khít budget → fit ngay
+    // chunk2 là cue tiny (dur 0.27s → budget 5) — text 4 ký tự ≤ budget → fit ngay
     replyFn = (_call, user) =>
       user.includes("[br]")
         ? splitOf("lệch", "lệch nữa")
@@ -647,7 +659,7 @@ describe("stage golden — 11 segments thật + textFinal lab (08a61737)", () =>
 
   // Chunk layout như stage (mechanical cho overCapNoPunct) — text chunk đầu
   // unique per segment là marker matching của mock
-  const CHUNK_CONS = { maxCueDuration: 7, minCueDuration: 0.833, cps: 17 };
+  const CHUNK_CONS = { maxCueDuration: 7, minCueDuration: 0.833, cps: 20 };
   const chunksOfSegment = (segId: string) => {
     const seg = REAL_SEGMENTS.find((s) => s.id === segId)!;
     const merged = mergeShortChunks(chunkZhSegment(seg, CHUNK_CONS), CHUNK_CONS);

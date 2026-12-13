@@ -13,7 +13,7 @@ import {
 } from '@api/pipeline/pure/zh-split-prompt'
 import type { TranscriptSegment, TranscriptWord } from '@api/pipeline/types'
 
-const CONS = { maxCueDuration: 7, minCueDuration: 0.833, cps: 17 }
+const CONS = { maxCueDuration: 7, minCueDuration: 0.833, cps: 20 }
 
 // 19 words (20 chars incl '。' bám word cuối), words[i] = [i×0.1, (i+1)×0.1]
 const makeWords = (): TranscriptWord[] => {

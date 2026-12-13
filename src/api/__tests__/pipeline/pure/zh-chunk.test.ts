@@ -12,10 +12,13 @@
 // không đổi vì các mảnh đều ≥ 0.833s); khác biệt duy nhất: `霎时间，` (0.72s,
 // seg-006) giờ là tiny UNMERGEABLE (forward merge 4+19=23 chars > cap 19) —
 // cue giữ nguyên, timing extension (clamp toàn cục ticket 05) cứu.
+// Re-tune 07b (pivot quality-first): cps fixture 17 → 20 + CHAR_BUDGET_FACTOR
+// 1.0 (bỏ đệm 0.9) — chỉ đổi charBudgetVi, layout chunk không phụ thuộc cps.
 import { describe, expect, test } from 'bun:test'
 
 import type { ChunkConstraints, ZhChunk } from '@api/pipeline/pure/zh-chunk'
 import {
+	CHAR_BUDGET_FACTOR,
 	MAX_ZH_CHARS_PER_CUE,
 	applyLlmSplit,
 	chunkZhSegment,
@@ -30,7 +33,7 @@ import { REAL_SEGMENTS } from '@api/__tests__/pipeline/pure/zh-chunk-fixture.tes
 
 // ── Fixtures ────────────────────────────────────────────────────────────────
 
-const CONS: ChunkConstraints = { maxCueDuration: 7, minCueDuration: 0.833, cps: 17 }
+const CONS: ChunkConstraints = { maxCueDuration: 7, minCueDuration: 0.833, cps: 20 }
 
 interface WordSpec {
 	t: string
@@ -87,7 +90,7 @@ function expectInvariants(chunks: ZhChunk[], words: TranscriptWord[], cons = CON
 		if (chars > MAX_ZH_CHARS_PER_CUE) expect(c.overCapNoPunct).toBe(true)
 		expect(c.window.start).toBe(words[c.wordRange[0]].start)
 		expect(c.window.end).toBe(words[c.wordRange[1]].end)
-		const expectedBudget = Math.floor(cons.cps * dur * 0.9)
+		const expectedBudget = Math.floor(cons.cps * dur * CHAR_BUDGET_FACTOR)
 		expect(c.charBudgetVi).toBe(expectedBudget)
 	}
 	expect(prev).toBe(words.length - 1)

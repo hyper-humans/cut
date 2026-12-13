@@ -93,7 +93,11 @@ export const DEFAULT_GLOBAL_CONFIG: GlobalConfig = {
 		constraints: {
 			vi: {
 				maxCharsPerLine: 42,
-				cps: 17, // budget polish + ceiling — Netflix VN TTSG adult + ACM micro-drama ≤ 17
+				// budget polish + ceiling — pivot quality-first 07b (post-ship feedback:
+				// user chốt chất lượng > fit, chấp nhận giọng đọc nhanh hơn). 20 = ngưỡng
+				// flag cpsFlagThreshold ⟹ fit budget ⟺ đọc kịp SDH. Ghi đè chuẩn Netflix
+				// VN TTSG adult 17 (ticket 06) bằng product call của user — cố ý.
+				cps: 20,
 				cpsFlagThreshold: 20, // ngưỡng flag CPS_VIOLATION — chuẩn SDH (ticket 06)
 				minCueDuration: 0.833, // 5/6 s — Netflix General Requirements hiện hành (5/8 là bản cũ)
 				maxCueDuration: 7,
