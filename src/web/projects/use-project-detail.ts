@@ -37,14 +37,27 @@ export function defaultSelectionOf(snapshot: PipelineDetail | null): NodeSelecti
 	return { kind: 'stage', stageId: snapshot.stages[0].stageId }
 }
 
-export function useProjectDetail(projectId: string) {
+export function useProjectDetail(
+	projectId: string,
+	opts?: {
+		// ?step= từ URL — seed selection tường minh lúc mount (deep-link/refresh
+		// mở đúng node; route wrapper đã validate id qua mirror STAGES)
+		initialStep?: string
+		// Mirror selection lên URL (?step=) — wrapper navigate replace
+		onSelectStep?: (stageId: PipelineStage['stageId'] | null) => void
+	}
+) {
 	const [snapshot, setSnapshot] = useState<PipelineDetail | null>(null)
 	const [loadError, setLoadError] = useState<string | null>(null)
 	const [metadata, setMetadata] = useState<ProjectMetadata | null>(null)
 	const [logs, setLogs] = useState<Record<string, string[]>>({})
 	// progress per stage — chỉ đến qua SSE event `stage`, không có trong REST snapshot
 	const [progress, setProgress] = useState<Record<string, number>>({})
-	const [explicitSelection, setExplicitSelection] = useState<NodeSelection | null>(null)
+	// Selection tường minh: seed từ ?step= lúc mount (coi như user click —
+	// follow v2 không bám nữa), null = selection default (defaultSelectionOf)
+	const [explicitSelection, setExplicitSelection] = useState<NodeSelection | null>(() =>
+		opts?.initialStep ? { kind: 'stage', stageId: opts.initialStep as PipelineStage['stageId'] } : null
+	)
 	const [reloadTick, setReloadTick] = useState(0)
 	// SSE badge header: EventSource tự reconnect, hook báo status qua onStatus
 	const [sseStatus, setSseStatus] = useState<SseStatus>('connecting')
@@ -247,6 +260,15 @@ export function useProjectDetail(projectId: string) {
 		followingRunRef.current = false
 		setExplicitSelection(sel)
 	}, [])
+
+	// Mirror selection tường minh lên URL ?step= — đặt ở effect thay vì trong
+	// select để cover CẢ follow jump (URL luôn khớp node đang mở khi
+	// refresh/share). Chạy lần đầu khi seed từ URL — navigate replace cùng giá
+	// trị, vô hại. Selection default (null) không đụng URL: đổi project qua
+	// Link đã tự rơi param.
+	useEffect(() => {
+		if (explicitSelection) opts?.onSelectStep?.(explicitSelection.stageId)
+	}, [explicitSelection, opts?.onSelectStep])
 
 	const selection = explicitSelection ?? defaultSelectionOf(snapshot)
 

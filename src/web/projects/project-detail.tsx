@@ -1,7 +1,7 @@
 // Detail page 3 cột (tickets pipeline-ui 04–06): ProjectRail trái · center
 // (header + mini DAG + chi tiết node đang chọn) · RightPanel phải. State từ
 // useProjectDetail (REST snapshot + SSE); action Re-run/Stop/Delete ở page,
-// Approve ở gate card (cần data candidates/cues nó đã load). Run tự start lúc
+// Approve ở gate card (cần data terms/cues nó đã load). Run tự start lúc
 // tạo project + re-run theo stage — không có nút Start toàn cục. Banner notify
 // thay toast (chưa có toast primitive — ui/ chỉ có button/input/modal).
 import { useNavigate } from '@tanstack/react-router'
@@ -30,9 +30,18 @@ import { StageDetailCard } from './stage-detail-card'
 import { useProjectDetail } from './use-project-detail'
 import { useProjectsData } from './use-projects-data'
 
-export function ProjectDetailPage(props: { projectId: string }) {
+export function ProjectDetailPage(props: {
+	projectId: string
+	// ?step= từ URL (route wrapper truyền xuống, đã validate id) + callback
+	// update ngược khi selection đổi — page giữ router-free
+	initialStep?: string
+	onSelectStep?: (stageId: string | null) => void
+}) {
 	const { projects, loading, error, reload } = useProjectsData()
-	const detail = useProjectDetail(props.projectId)
+	const detail = useProjectDetail(props.projectId, {
+		initialStep: props.initialStep,
+		onSelectStep: props.onSelectStep
+	})
 	const [config, setConfig] = useState<ProjectConfig | null>(null)
 	const [banner, setBanner] = useState<{ message: string; seq: number } | null>(null)
 	// Modal tạo project mở từ nút "Dự án mới" ở đáy rail — overlay sống ở page
