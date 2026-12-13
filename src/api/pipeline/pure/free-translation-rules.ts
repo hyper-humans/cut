@@ -21,8 +21,22 @@ const FREE_TRANSLATION_RULES = `### Rules for the Free Translation
 // Trả rules với rule 3 đúng ngôn ngữ đích — target = vi trả nguyên hằng
 // verbatim (không replace — byte-identical benchmark C2), target khác replace
 // "Vietnamese" → display name (pattern creator prompts.py:304-312).
-export function getFreeTranslationRules(targetLanguage: string): string {
+//
+// opts.dropCompressionBias (ticket build-subtitles-refactor 04): bỏ rule 3 —
+// bias "prefer longer over compression" đánh thẳng vào char budget của vòng
+// iterate-until-fit (lab run 1: chunk 44 ký tự KHÔNG đổi qua 2 attempt feedback
+// vì rule này; cùng cơ chế gây "write-to-fit thường xuyên vượt" của pipeline
+// cũ). Rule 1–2 (line isolation, không bịa nội dung) giữ nguyên — chống drift
+// đúng nhiệm vụ gốc. Polish pass fit-constrained truyền true; consumer khác
+// (không có hôm nay) mặc định giữ nguyên 3 rules verbatim.
+export function getFreeTranslationRules(
+	targetLanguage: string,
+	opts: { dropCompressionBias?: boolean } = {},
+): string {
 	const tgt = languageDisplayName(targetLanguage)
-	if (tgt === 'Vietnamese') return FREE_TRANSLATION_RULES
-	return FREE_TRANSLATION_RULES.replaceAll('Vietnamese', tgt)
+	const rules = opts.dropCompressionBias
+		? FREE_TRANSLATION_RULES.replace(/\n3\. Prefer natural[^\n]*\n?/, '\n')
+		: FREE_TRANSLATION_RULES
+	if (tgt === 'Vietnamese') return rules
+	return rules.replaceAll('Vietnamese', tgt)
 }

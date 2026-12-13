@@ -1,0 +1,362 @@
+// Tests pure chunker split-first (ticket build-subtitles-refactor 08 — spec
+// ticket 03): greedy punct tiers + caps kép (duration ≤ maxCueDuration,
+// chars ≤ MAX_ZH_CHARS_PER_CUE 19 — tuned từ 18 bằng golden test này: 18
+// chặn mất cắt comma 19 chars của seg-006), merge chunk ngắn (tiny forward,
+// chunk cuối backward, punct-only backward), LLM split bằng word indices,
+// mechanical fallback proportional word-boundary, pullback punct khi
+// duration-bound giữa segment. Golden test chạy trên data THẬT project
+// 08a61737 (zh-chunk-fixture.test-helper — 11 segments, 173 words).
+import { describe, expect, test } from 'bun:test'
+
+import type { ChunkConstraints, ZhChunk } from '@api/pipeline/pure/zh-chunk'
+import {
+	MAX_ZH_CHARS_PER_CUE,
+	applyLlmSplit,
+	chunkZhSegment,
+	mergeShortChunks,
+	mechanicalSplitChunk,
+} from '@api/pipeline/pure/zh-chunk'
+import type { TranscriptSegment, TranscriptWord } from '@api/pipeline/types'
+
+import { REAL_SEGMENTS } from './zh-chunk-fixture.test-helper'
+
+// ── Fixtures ────────────────────────────────────────────────────────────────
+
+const CONS: ChunkConstraints = { maxCueDuration: 7, minCueDuration: 0.625, cps: 17 }
+
+interface WordSpec {
+	t: string
+	s: number // start
+	e: number // end
+	p?: string // punctuation bám sau word
+}
+
+const zhWords = (specs: WordSpec[]): TranscriptWord[] =>
+	specs.map(({ t, s, e, p }) => ({ text: t, start: s, end: e, punctuation: p ?? '', confidence: 1 }))
+
+// Words đơn ký tự đều nhau — nhanh (0.05s/word) cho case chars-cap, chậm cho
+// case duration-cap. text ghép lại == segment.text (canonical invariant).
+const unitWords = (text: string, { step = 0.05 } = {}): { words: TranscriptWord[]; text: string } => {
+	const chars = [...text]
+	const words: TranscriptWord[] = []
+	let i = 0
+	for (const ch of chars) {
+		if ('。！？…，；、：'.includes(ch)) {
+			words[words.length - 1]!.punctuation = ch
+			continue
+		}
+		words.push({ text: ch, start: i * step, end: (i + 1) * step, punctuation: '', confidence: 1 })
+		i++
+	}
+	return { words, text: chars.join('') }
+}
+
+const segOf = (id: string, words: TranscriptWord[], text: string): TranscriptSegment => ({
+	id,
+	start: words[0]?.start ?? 0,
+	end: words[words.length - 1]?.end ?? 0,
+	text,
+	speakerId: null,
+	words,
+})
+
+const chunk = (words: TranscriptWord[], text: string, cons = CONS) =>
+	mergeShortChunks(chunkZhSegment(segOf('seg-t', words, text), cons), cons)
+
+// ── Invariants chung — mọi layout đều phải giữ ──────────────────────────────
+
+function expectInvariants(chunks: ZhChunk[], words: TranscriptWord[], cons = CONS): void {
+	expect(chunks.length).toBeGreaterThan(0)
+	const canonical = words.map((w) => w.text + (w.punctuation ?? '')).join('')
+	expect(chunks.map((c) => c.text).join('')).toBe(canonical)
+	let prev = -1
+	for (const c of chunks) {
+		expect(c.wordRange[0]).toBe(prev + 1) // liên tiếp, phủ kín
+		prev = c.wordRange[1]
+		const dur = c.window.end - c.window.start
+		expect(dur).toBeLessThanOrEqual(cons.maxCueDuration + 1e-9)
+		const chars = [...c.text].length
+		if (chars > MAX_ZH_CHARS_PER_CUE) expect(c.overCapNoPunct).toBe(true)
+		expect(c.window.start).toBe(words[c.wordRange[0]].start)
+		expect(c.window.end).toBe(words[c.wordRange[1]].end)
+		const expectedBudget = Math.floor(cons.cps * dur * 0.9)
+		expect(c.charBudgetVi).toBe(expectedBudget)
+	}
+	expect(prev).toBe(words.length - 1)
+}
+
+// ── Chunker cơ bản ──────────────────────────────────────────────────────────
+
+describe('chunkZhSegment — caps + greedy', () => {
+	test('segment vừa caps → 1 chunk, không flag', () => {
+		const { words, text } = unitWords('杀意归一。') // 5 chars
+		const chunks = chunk(words, text)
+		expect(chunks.length).toBe(1)
+		expect(chunks[0]!.overCapNoPunct).toBe(false)
+		expect(chunks[0]!.text).toBe('杀意归一。')
+		expectInvariants(chunks, words)
+	})
+
+	test('over-cap chars → đóng tại punct gần nhất mà chunk đầu ≤ cap', () => {
+		// 10 chars + ，+ 10 chars + 。= 22 chars (punct tính) → cut sau comma (11 chars)
+		const { words, text } = unitWords('一二三四五六七八九十，一二三四五六七八九十。')
+		const chunks = chunk(words, text)
+		expect(chunks.length).toBe(2)
+		expect(chunks[0]!.text).toBe('一二三四五六七八九十，')
+		expect(chunks[0]!.text.endsWith('，')).toBe(true)
+		expectInvariants(chunks, words)
+	})
+
+	test('punct đầu nằm ngoài cap boundary → lùi về punct trước đó dùng được', () => {
+		// comma sau tại cumulative 23 (> 19 skip), comma đầu tại cumulative 10 (≤ 19)
+		const { words, text } = unitWords('一二三四五六七八九，一二三四五六七八九十十一十二，')
+		const chunks = chunk(words, text)
+		expect(chunks[0]!.text).toBe('一二三四五六七八九，')
+		expectInvariants(chunks, words)
+	})
+
+	test('comma tại đúng cap 19 vẫn dùng được (regression seg-006 — cap tuned 18→19)', () => {
+		// 18 chars + ，= 19 chars ≤ cap → cut tại comma, KHÔNG flag
+		const { words, text } = unitWords('一二三四五六七八九十一二三四五六七八，好啊。')
+		const chunks = chunk(words, text)
+		expect(chunks[0]!.text).toBe('一二三四五六七八九十一二三四五六七八，')
+		expect(chunks[0]!.overCapNoPunct).toBe(false)
+		expect(chunks[0]!.text.length).toBe(19)
+		expectInvariants(chunks, words)
+	})
+
+	test('duration cap — speech chậm, kéo cut về punct khi cả 2 mảnh ≥ minCueDuration', () => {
+		// 0.5s/word: comma sau word thứ 8 (ends 4.0s) → cut tại comma (cả 2 mảnh
+		// ≥ 0.625s) thay vì cắt giữa clause ở ranh giới 7s
+		const chars1 = '八'.repeat(8)
+		const chars2 = '七'.repeat(7)
+		const words = [
+			...chars1.split('').map((ch, i) => ({ text: ch, start: i * 0.5, end: (i + 1) * 0.5, punctuation: i === 7 ? '，' : '', confidence: 1 })),
+			...chars2.split('').map((ch, i) => ({ text: ch, start: 4 + i * 0.5, end: 4 + (i + 1) * 0.5, punctuation: i === 6 ? '。' : '', confidence: 1 })),
+		]
+		const chunks = chunk(words, `${chars1}，${chars2}。`)
+		expect(chunks.length).toBe(2)
+		expect(chunks[0]!.text.endsWith('，')).toBe(true)
+		expect(chunks[0]!.window.end - chunks[0]!.window.start).toBeCloseTo(4.0, 5)
+		expectInvariants(chunks, words)
+	})
+
+	test('duration cap — không punct trong tầm (hoặc mảnh quá ngắn) → cắt tại 7s', () => {
+		// 20 words × 0.5s = 10s không punct → chunk 1 = 7s (14 words), chunk 2 = 3s
+		const chars = '十'.repeat(20)
+		const words = chars.split('').map((ch, i) => ({
+			text: ch,
+			start: i * 0.5,
+			end: (i + 1) * 0.5,
+			punctuation: i === 19 ? '。' : '',
+			confidence: 1,
+		}))
+		const chunks = chunk(words, `${chars}。`)
+		expect(chunks.length).toBe(2)
+		expect(chunks[0]!.window.end - chunks[0]!.window.start).toBeCloseTo(7, 5)
+		expectInvariants(chunks, words)
+	})
+
+	test('segment hết trước khi duration chạm cap → giữ nguyên, không pullback fragment', () => {
+		// 4.12s, 13 chars có comma giữa — KHÔNG cắt (fragment segment ngắn có punct)
+		const { words, text } = unitWords('一剑断三臂，此子好狠的手段。', { step: 0.3 })
+		const chunks = chunk(words, text)
+		expect(chunks.length).toBe(1)
+		expectInvariants(chunks, words)
+	})
+})
+
+// ── Flag + mechanical fallback ──────────────────────────────────────────────
+
+describe('overCapNoPunct — flag + mechanicalSplitChunk', () => {
+	test('over-cap không punct dùng được → flag nguyên chunk', () => {
+		const { words, text } = unitWords('原本雄浑至极的气息此刻已然变得紊乱不堪。') // 20 chars, chỉ 。cuối
+		const raw = chunkZhSegment(segOf('seg-t', words, text), CONS)
+		expect(raw.length).toBe(1)
+		expect(raw[0]!.overCapNoPunct).toBe(true)
+		// merge không xoá flag, text giữ nguyên
+		const merged = mergeShortChunks(raw, CONS)
+		expect(merged[0]!.overCapNoPunct).toBe(true)
+	})
+
+	test('mechanicalSplitChunk — chia đều ≤ cap, contiguous, không flag khi ≤ cap', () => {
+		const { words, text } = unitWords('一'.repeat(30))
+		const raw = chunkZhSegment(segOf('seg-t', words, text), CONS)
+		expect(raw[0]!.overCapNoPunct).toBe(true)
+		const pieces = mechanicalSplitChunk(raw[0]!, words, CONS)
+		expect(pieces.length).toBe(2)
+		for (const p of pieces) {
+			expect([...p.text].length).toBeLessThanOrEqual(MAX_ZH_CHARS_PER_CUE)
+			expect(p.overCapNoPunct).toBe(false)
+		}
+		expect(pieces.map((p) => p.text).join('')).toBe(text)
+		let prev = -1
+		for (const p of pieces) {
+			expect(p.wordRange[0]).toBe(prev + 1)
+			prev = p.wordRange[1]
+		}
+	})
+
+	test('mechanicalSplitChunk — word đơn unbreakable giữ nguyên flag', () => {
+		const words: TranscriptWord[] = [{ text: '一'.repeat(25), start: 0, end: 1, punctuation: '', confidence: 1 }]
+		const raw = chunkZhSegment(segOf('seg-t', words, '一'.repeat(25)), CONS)
+		expect(raw[0]!.overCapNoPunct).toBe(true)
+		expect(mechanicalSplitChunk(raw[0]!, words, CONS)).toEqual(raw)
+	})
+
+	test('chunk không flag → mechanical no-op trả nguyên', () => {
+		const { words, text } = unitWords('杀意归一。')
+		const [only] = chunk(words, text)
+		expect(mechanicalSplitChunk(only!, words, CONS)).toEqual([only])
+	})
+})
+
+// ── LLM split — word indices ────────────────────────────────────────────────
+
+describe('applyLlmSplit — validate + apply', () => {
+	const makeFlagged = () => {
+		const { words, text } = unitWords('一'.repeat(25))
+		const [flagged] = chunkZhSegment(segOf('seg-t', words, text), CONS)
+		return { flagged: flagged!, words, text }
+	}
+
+	test('cuts hợp lệ → pieces ≤ cap, phủ kín, không flag', () => {
+		const { flagged, words, text } = makeFlagged()
+		const pieces = applyLlmSplit(flagged, words, [10, 18], CONS)!
+		expect(pieces.length).toBe(3)
+		for (const p of pieces) expect([...p.text].length).toBeLessThanOrEqual(MAX_ZH_CHARS_PER_CUE)
+		expect(pieces.map((p) => p.text).join('')).toBe(text)
+		expect(pieces.some((p) => p.overCapNoPunct)).toBe(false)
+	})
+
+	test('cut ngoài range / không đơn điệu / piece vượt cap → null', () => {
+		const { flagged, words } = makeFlagged()
+		expect(applyLlmSplit(flagged, words, [0], CONS)).toBeNull() // ≤ wordRange[0]
+		expect(applyLlmSplit(flagged, words, [25], CONS)).toBeNull() // > wordRange[1]
+		expect(applyLlmSplit(flagged, words, [10, 10], CONS)).toBeNull() // không tăng
+		expect(applyLlmSplit(flagged, words, [12, 5], CONS)).toBeNull() // giảm
+		expect(applyLlmSplit(flagged, words, [], CONS)).toBeNull() // rỗng — không cắt thì không gọi
+		// piece vượt cap: word nào đó dài khiến piece > cap — word đơn đã unbreakable
+		// nên override: dùng words đa dạng, cut tạo piece 20 chars
+		const { words: w2, text: t2 } = unitWords('一'.repeat(20))
+		const [flagged2] = chunkZhSegment(segOf('seg-t', w2, t2), CONS)
+		expect(applyLlmSplit(flagged2!, w2, [], CONS)).toBeNull()
+	})
+
+	test('chunk không flag → null (stage chỉ gọi cho flagged)', () => {
+		const { words, text } = unitWords('杀意归一。')
+		const [only] = chunk(words, text)
+		expect(applyLlmSplit(only!, words, [2], CONS)).toBeNull()
+	})
+})
+
+// ── Merge chunk ngắn ────────────────────────────────────────────────────────
+
+describe('mergeShortChunks', () => {
+	test('tiny giữa segment merge sang KẾ khi merged thỏa caps', () => {
+		// '霎时间，' 0.7s (4 chars) + 12 chars 2.4s → merged 16 chars ≤ 19
+		const words = [
+			...unitWords('霎时间，', { step: 0.175 }).words,
+			...unitWords('十个字十个字十个', { step: 0.2 }).words.map((w) => ({
+				...w,
+				start: w.start + 0.7,
+				end: w.end + 0.7,
+			})),
+		]
+		const chunks = chunk(words, '霎时间，十个字十个字十个')
+		expect(chunks.length).toBe(1)
+		expect(chunks[0]!.text).toBe('霎时间，十个字十个字十个')
+		expectInvariants(chunks, words)
+	})
+
+	test('tiny CUỐI merge lùi về TRƯỚC; merged vượt cap → giữ nguyên tiny', () => {
+		// 15 chars + tiny 5 chars (…… = 2 codepoints) = 20 > 19 → unmergeable
+		const words: TranscriptWord[] = [
+			{ text: '大片漆黑组织虽然还在不断蠕动', start: 0, end: 2.25, punctuation: '，', confidence: 1 },
+			{ text: '却始终', start: 2.25, end: 2.7, punctuation: '……', confidence: 1 },
+		]
+		const chunks = chunk(words, '大片漆黑组织虽然还在不断蠕动，却始终……')
+		const last = chunks[chunks.length - 1]!
+		expect(last.text).toBe('却始终……')
+		expect(last.window.end - last.window.start).toBeLessThan(CONS.minCueDuration)
+		expectInvariants(chunks, words)
+	})
+
+	test('punctuation-only chunk merge về TRƯỚC (rule VL)', () => {
+		const words: TranscriptWord[] = [
+			{ text: '杀意归一', start: 0, end: 0.8, punctuation: '。', confidence: 1 },
+			{ text: '……', start: 0.8, end: 0.9, punctuation: '', confidence: 1 },
+		]
+		const chunks = chunk(words, '杀意归一。……')
+		expect(chunks.length).toBe(1)
+		expect(chunks[0]!.text).toBe('杀意归一。……')
+	})
+})
+
+// ── Golden — data thật project 08a61737 ─────────────────────────────────────
+
+describe('golden — 11 segments thật (08a61737)', () => {
+	const CONS17 = CONS
+	const counts: Record<string, number> = {}
+
+	const all = REAL_SEGMENTS.map((seg) => {
+		const chunks = mergeShortChunks(chunkZhSegment(seg, CONS17), CONS17)
+		counts[seg.id] = chunks.length
+		return { seg, chunks }
+	})
+
+	test('data truth: canonical rebuild khớp 100% segment.text', () => {
+		for (const { seg } of all) {
+			const canonical = seg.words.map((w) => w.text + (w.punctuation ?? '')).join('')
+			expect(canonical).toBe(seg.text)
+		}
+	})
+
+	test('số cue per segment khớp golden (tổng 24)', () => {
+		expect(counts).toEqual({
+			'seg-001': 3,
+			'seg-002': 2,
+			'seg-003': 2,
+			'seg-004': 1,
+			'seg-005': 1,
+			'seg-006': 3,
+			'seg-007': 3,
+			'seg-008': 1,
+			'seg-009': 2,
+			'seg-010': 2,
+			'seg-011': 4,
+		})
+	})
+
+	test('invariants giữ trọn trên toàn bộ segments thật', () => {
+		for (const { seg, chunks } of all) expectInvariants(chunks, seg.words, CONS17)
+	})
+
+	test('đúng 1 chunk flagged — seg-010 (20 chars, không punct trong tầm)', () => {
+		const flagged = all.flatMap(({ seg, chunks }) => chunks.filter((c) => c.overCapNoPunct).map((c) => ({ seg, c })))
+		expect(flagged.length).toBe(1)
+		expect(flagged[0]!.seg.id).toBe('seg-010')
+		expect(flagged[0]!.c.text).toBe('原本雄浑至极的气息此刻已然变得紊乱不堪。')
+	})
+
+	test('seg-006 cắt tại comma 19 chars (regression cap 18→19)', () => {
+		const { chunks } = all.find(({ seg }) => seg.id === 'seg-001')!
+		expect(chunks[0]!.text).toBe('星源古墟之内，')
+		const seg6 = all.find(({ seg }) => seg.id === 'seg-006')!
+		expect(seg6.chunks.map((c) => c.text)).toEqual([
+			'霎时间，',
+			'所有战王的目光纷纷落向那三道断臂身影，',
+			'脸上写满了难以置信。',
+		])
+	})
+
+	test('expected vi (ratio 4.38 đo được) ≤ 84 cho mọi chunk không flag — không residual', () => {
+		for (const { chunks } of all) {
+			for (const c of chunks) {
+				if (c.overCapNoPunct) continue
+				const zh = [...c.text.replace(/[，。！？、；：…]/g, '')].length
+				expect(Math.round(zh * 4.38)).toBeLessThanOrEqual(84)
+			}
+		}
+	})
+})

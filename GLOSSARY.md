@@ -29,8 +29,15 @@ File kết quả bất biến giữa các **Stage**, sống trong project dir. O
 Câu trọn vẹn cắt từ transcript — đơn vị cho Translate và cho TTS đọc (**Dub unit**). 1 Segment → 1..n **Cue**.
 _Avoid_: sentence (khi nói đơn vị đã chuẩn hóa), câu ASR thô (provider sentences chưa chuẩn hóa)
 
+**Chunk**:
+Đoạn tiếng nguồn cắt từ **Segment** theo punctuation + caps (duration, số ký tự) trong **Split-first** — tiền đề của **Cue**: 1 chunk = 1 cue, được trau chuốt thành text hiển thị của cue đó. Chunk sống trên timeline tiếng nguồn, có sẵn word timestamps nên timing biết trước trước cả khi có text đích.
+_Avoid_: cue tiếng nguồn (chunk chưa phải cue — chưa có text đích), mảnh
+
+**Split-first**:
+Paradigm của **Build subtitles** (theo VideoLingo/OpenCreator): cắt timeline tiếng nguồn thành **Chunk** cue-sized TRƯỚC khi trau chuốt — ranh giới cue sinh từ punctuation + word timestamps tiếng nguồn, bản dịch chỉ đổ vào khung có sẵn. Không bao giờ cắt bản dịch bằng thuật toán — ranh giới cue sai là sai từ chunk, sửa ở chunk.
+
 **Cue**:
-Mảnh hiển thị subtitle, tách từ **Segment** chỉ để thỏa constraint đọc (CPS, số ký tự/dòng). Mang segmentId về Segment cha; timing khớp audio nguồn đang phát. Cue không bao giờ là input của TTS.
+Mảnh hiển thị subtitle: một **Chunk** đã được trau chuốt thành text hiển thị — 1 chunk = 1 cue, mang segmentId về **Segment** cha. Timing neo word timestamps của chunk, khớp audio nguồn đang phát, không bao giờ đè cue kế kể cả khác segment. Cue không bao giờ là input của TTS.
 _Avoid_: dòng subtitle (1 cue có thể 2 dòng)
 
 **Termbase**:
@@ -77,14 +84,18 @@ _Avoid_: dub segment
 Tốc độ đọc phụ đề đo theo ký tự trên mỗi giây hiển thị; Netflix vi quy định tối đa 17 CPS (adult), 13 CPS (children). Là constraint trung tâm của **Time budget** — vi phạm còn lại sau polish được flag trong **Cue**, không dừng pipeline.
 
 **Time budget**:
-Window thời gian tối đa một **Segment** được dùng để hiển thị/đọc, tính từ timing (word timestamps) của speech gốc — **textFinal** được viết để vừa window này thay vì align text vào audio.
+Window thời gian hiển thị/đọc của một **Cue**, neo word timestamps của **Chunk** nguồn (start word đầu, end word cuối cộng extension trong giới hạn config) — **textFinal** được viết để vừa window này thay vì align text vào audio.
 
 **literal / textFinal**:
 Hai lớp text của một **Segment**: literal là bản dịch trung thực (output Translate — checkpoint/re-run; xem để đánh giá trong review panel của step Translate nhưng không bao giờ lên phụ đề/lồng tiếng); textFinal là bản trau chuốt theo style + condensation (output Build subtitles) — thứ được hiển thị và đọc.
 
 **Write-to-fit**:
-Cách sinh **textFinal**: timing neo vào window speech gốc, LLM được cho char budget (CPS × **Time budget**) và viết text vừa budget. Không align text dịch vào audio trong v1.
-_Avoid_: forced alignment (khi nói timing cue v1)
+Cách sinh **textFinal**: timing neo word timestamps của **Chunk** (word-anchored — không suy timing theo tỷ lệ ký tự khi có words), LLM được cho char budget (CPS × **Time budget** của chunk) và viết text vừa budget. Không align text dịch vào audio.
+_Avoid_: forced alignment (khi nói timing cue)
+
+**Iterate-until-fit**:
+Vòng lặp trau chuốt của stage Build subtitles trong **Split-first**: LLM viết theo char budget của từng **Chunk**; dòng vượt budget được gọi lại với feedback số đo (bản trước + số dư), tối đa một số attempt nhỏ; vẫn không vừa thì nhận bản sát budget nhất — phần dư còn lại do **CPS** thật trên timing đánh dấu trong **Cue**, không phải lỗi riêng của pass trau chuốt.
+_Avoid_: write-to-fit một lần (khi nói vòng trau chuốt mới), retry cắt từ bằng code
 
 **Global config**:
 Cấu hình system-wide của pipeline: thresholds/ngưỡng thuật toán, model/tool defaults, secrets (API keys), styling burn-in, danh sách ngôn ngữ nguồn/đích + giọng đọc khả dụng. Ticket 05 (pipeline-run-controls): global config chỉ là **default template** — lúc tạo **Project**, config được materialize đầy đủ từ global defaults lên project row; đổi global sau đó KHÔNG ảnh hưởng project nào đã tồn tại (chỉ project mới nhận defaults mới). Riêng secrets (API keys) là credentials toàn cục — không materialize, resolve lúc **Stage** chạy. Env chỉ chứa infra deploy — params pipeline không nằm env.
