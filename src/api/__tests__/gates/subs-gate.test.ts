@@ -534,10 +534,15 @@ describe('build_subtitles qua engine — done → gate awaiting (plumbing §5)',
 			.values({ id: 1, data, updatedAt: new Date() })
 			.onConflictDoUpdate({ target: appConfig.id, set: { data, updatedAt: new Date() } })
 		const pid = await projectWithSubs(null as unknown as 'awaiting-review')
+		// build-subtitles-refactor 07: polish 1 segment = 1 call batch chunks
+		// ({"chunks": [...]}) — 1 chunk/segment ở fixture này
+		// match bằng chunk text (prompt liệt kê từng chunk — nguyên văn full câu
+		// không còn nguyên vẹn vì chunker cắt theo caps)
 		reply = (user) =>
-			user.includes('小美来到江湖遇见段誉')
-				? { status: 200, body: chat(JSON.stringify({ textFinal: 'Tiểu Mỹ đến giang hồ gặp Đoạn Dự' })) }
-				: { status: 200, body: chat(JSON.stringify({ textFinal: 'Bóng đêm bao trùm' })) }
+			user.includes('遇见段誉')
+				// seg-001 window 7.38s > maxCueDuration 7 → chunker cắt 2 chunks
+				? { status: 200, body: chat(JSON.stringify({ chunks: ['Tiểu Mỹ đến giang hồ', 'gặp Đoạn Dự'] })) }
+				: { status: 200, body: chat(JSON.stringify({ chunks: ['Bóng đêm bao trùm'] })) }
 		// xoá artifact build_subtitles để stage chạy thật (project mới: gate null —
 		// upstream done + artifacts đầy đủ, build_subtitles chưa; runStage v2 cũng
 		// tự xoá outputs subtree khi reset)

@@ -119,7 +119,10 @@ const STAGE_INPUTS: Record<StageId, string[]> = {
 	transcribe: ['vocal.wav'],
 	extract_terms: ['transcript.json'],
 	translate: ['transcript.json', 'terms.json', 'theme.json'], // Theme inject mọi call (§4.5 revise — translate-quality 04)
-	build_subtitles: ['translation.json', 'theme.json'], // Theme inject mọi polish call (translate-quality 05)
+	// build-subtitles-refactor 07: đủ bộ input đóng băng (5 file) — transcript
+	// (words + text cho chunker/timing), terms (hits polish prompt), theme
+	// (inject mọi polish/split call), metadata (fps + videoDuration cho timing)
+	build_subtitles: ['translation.json', 'transcript.json', 'terms.json', 'theme.json', 'metadata.json'],
 	mux_sub: ['muted.mp4', 'vi.srt'],
 	dub_plan: ['subtitles.json'],
 	dub_tts: ['dub/plan.json'],

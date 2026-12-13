@@ -88,12 +88,6 @@ export function endsWithClausePunct(word: string): boolean {
 	return w.length > 0 && CLAUSE_PUNCT.has(w[w.length - 1])
 }
 
-export function endsWithSoftPunct(word: string): boolean {
-	let w = word
-	while (w.length > 0 && TRAILING_NOISE.has(w[w.length - 1])) w = w.slice(0, -1)
-	return w.length > 0 && SOFT_PUNCT.has(w[w.length - 1])
-}
-
 export function isConnector(word: string): boolean {
 	return VI_CONNECTORS.has(bareWord(word))
 }
@@ -101,16 +95,6 @@ export function isConnector(word: string): boolean {
 // Gap giữa `left` và `right` có vi phạm no-break list không
 export function isNoBreakViolation(left: string, right: string): boolean {
 	return VI_NO_BREAK_AFTER.has(bareWord(left)) || VI_NO_BREAK_BEFORE.has(bareWord(right))
-}
-
-// ── breakCost cho cue-split DP (ticket: clause −50 / connector·phẩy −20 /
-// thường 0 / vi phạm no-break +10⁶ — Phụ lục A). Ưu tiên: clause punct trên
-// từ trái thắng mọi thứ (mệnh đề đã đóng — 'rồi.' không phải orphan 'rồi').
-export function breakCostOf(left: string, right: string): number {
-	if (endsWithClausePunct(left)) return -50
-	if (isNoBreakViolation(left, right)) return 1_000_000
-	if (endsWithSoftPunct(left) || isConnector(right)) return -20
-	return 0
 }
 
 // ── Tầng của 1 gap (line split 4 tầng — thứ tự ưu tiên trong 1 gap) ─────────

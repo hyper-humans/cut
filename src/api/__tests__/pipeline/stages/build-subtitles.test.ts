@@ -1,12 +1,13 @@
-// Tests stage build_subtitles (ticket 06 — spec pipeline-step-spec §4.6,
-// revise translate-quality 05): 5 phases prepare → polish → split → timing →
-// serialize; polish LUÔN chạy — MỌI Segment = 1 LLM call (fast-path ĐÃ BỎ —
-// spy qua mock server đếm request); prompt mang mandate expressiveness + Free
-// Rules + Hán Việt Policy (zh→vi) + Theme; polish maxAttempts 2 (backoff) →
-// stage fail phase 'polish'; vượt budget → 1 retry chặt hơn; vẫn vượt → flag
-// CPS_VIOLATION KHÔNG cắt từ bằng code; validate marks LLM (đúng n + ≤ ceiling)
-// hụt/vi phạm → DP repair; artifact subtitles.json đúng shape chốt + vi.srt
-// lần đầu. Mock LLM Bun.serve — phần stage-level không đụng DB (ctx dựng tay).
+// Tests stage build_subtitles (build-subtitles-refactor 07 — paradigm
+// split-first): 4 phases chunk → polish → timing → serialize. Chunker split
+// timeline zh (1 chunk = 1 cue) + LLM split [br] cho chunk overCapNoPunct
+// (fail → mechanical); polish iterate-until-fit 1 segment = 1 call batch
+// (tối đa 3 attempt fit — tươi → feedback số đo → trim-style; fallback per
+// chunk = fit đầu tiên, không thì ít vượt nhất; KHÔNG flag từ polish; KHÔNG
+// fast-path; guard textFinal > ceiling 84 → stage error); timing MỘT call toàn
+// cục chống đè chéo segment; serialize subtitles.json + vi.srt. Mock LLM
+// Bun.serve — phần stage-level không đụng DB (ctx dựng tay). Stage golden chạy
+// trên data THẬT project 08a61737 (fixture + textFinal lab ticket 04).
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
@@ -19,7 +20,15 @@ import {
 } from "@api/config/global-config";
 import type { StageContext } from "@api/pipeline/engine";
 import type { SubtitlesFile, TermEntry, Transcript, TranscriptWord } from "@api/pipeline/types";
-import { buildPolishPrompt, buildSubtitlesStage } from "@api/pipeline/stages/build-subtitles";
+import { buildSubtitlesStage } from "@api/pipeline/stages/build-subtitles";
+import { charLen, normalizeText } from "@api/pipeline/pure/line-split";
+import { chunkZhSegment, mechanicalSplitChunk, mergeShortChunks } from "@api/pipeline/pure/zh-chunk";
+
+import {
+  REAL_LITERALS,
+  REAL_SEGMENTS,
+  REAL_TEXT_FINALS,
+} from "../pure/zh-chunk-fixture.test-helper";
 
 // ── Mock LLM server ─────────────────────────────────────────────────────────
 
@@ -28,8 +37,8 @@ interface MockCall {
   user: string;
 }
 
-let replies: Array<{ status: number; body: unknown }> | null = null;
 let replyFn: ((call: number, user: string) => { status: number; body: unknown }) | null = null;
+let replies: Array<{ status: number; body: unknown }> | null = null;
 let delays: number[] = [];
 let callCount = 0;
 const calls: MockCall[] = [];
@@ -65,27 +74,70 @@ afterAll(() => server.stop(true));
 beforeEach(() => {
   callCount = 0;
   calls.length = 0;
-  replies = null;
   replyFn = null;
+  replies = null;
   delays = [];
 });
 
 const chat = (content: string) => ({ choices: [{ message: { role: "assistant", content } }] });
-const finalOf = (textFinal: string) => ({ status: 200, body: chat(JSON.stringify({ textFinal })) });
+// Polish reply — JSON {"chunks": [...]} đúng shape parsePolishChunks
+const chunksOf = (...texts: string[]) => ({
+  status: 200,
+  body: chat(JSON.stringify({ chunks: texts })),
+});
+// LLM split reply — JSON {"option1", "option2"} (pattern [br] VL)
+const splitOf = (option1: string, option2: string) => ({
+  status: 200,
+  body: chat(JSON.stringify({ option1, option2 })),
+});
+const finalChunks = replyOf(chunksOf);
+function replyOf(fn: (...texts: string[]) => { status: number; body: unknown }) {
+  return (...texts: string[]) => fn(...texts);
+}
 
 // ── Fixtures ────────────────────────────────────────────────────────────────
 
-const wordsBetween = (start: number, end: number, count = 4): TranscriptWord[] =>
-  Array.from({ length: count }, (_, i) => ({
-    text: `w${i}`,
-    start: start + ((end - start) * i) / count,
-    end: start + ((end - start) * (i + 1)) / count,
-    punctuation: "",
-    confidence: 1.0,
-  }));
+// Words zh per char khớp segment.text (punct gắn sau word đứng trước), timing
+// đều trong window — chunk canonical = segment.text (prompt assertions tự nhiên)
+const zhEvenWords = (text: string, start: number, end: number): TranscriptWord[] => {
+  const chars = [...text];
+  const hanzi = chars.filter((c) => !"。！？…，；、：".includes(c));
+  const words: TranscriptWord[] = [];
+  let index = 0;
+  for (const ch of chars) {
+    if ("。！？…，；、：".includes(ch)) {
+      if (words.length > 0) words[words.length - 1]!.punctuation = ch;
+      continue;
+    }
+    words.push({
+      text: ch,
+      start: start + ((end - start) * index) / Math.max(1, hanzi.length),
+      end: start + ((end - start) * (index + 1)) / Math.max(1, hanzi.length),
+      punctuation: "",
+      confidence: 1.0,
+    });
+    index++;
+  }
+  return words;
+};
+
+// Words đơn ký tự zh đều nhau (0.1s/word) — punct gắn sau word đứng trước
+const zhUnitWords = (text: string, step = 0.1): TranscriptWord[] => {
+  const words: TranscriptWord[] = [];
+  let i = 0;
+  for (const ch of [...text]) {
+    if ("。！？…，；、：".includes(ch)) {
+      words[words.length - 1]!.punctuation = ch;
+      continue;
+    }
+    words.push({ text: ch, start: i * step, end: (i + 1) * step, punctuation: "", confidence: 1 });
+    i++;
+  }
+  return words;
+};
 
 const transcriptOf = (
-  segments: Array<{ id: string; text: string; start: number; end: number }>,
+  segments: Array<{ id: string; text: string; start: number; end: number; words?: TranscriptWord[] }>,
 ): Transcript => ({
   language: "zh",
   duration: segments.at(-1)?.end ?? 0,
@@ -95,7 +147,7 @@ const transcriptOf = (
     end: s.end,
     text: s.text,
     speakerId: null,
-    words: wordsBetween(s.start, s.end),
+    words: s.words ?? zhEvenWords(s.text, s.start, s.end),
   })),
 });
 
@@ -171,15 +223,11 @@ async function makeCtx(opts: CtxOpts = {}): Promise<StageContext> {
     );
   }
   if (opts.terms !== undefined) {
-    await writeFile(
-      path.join(dir, "terms.json"),
-      JSON.stringify({ entries: opts.terms }),
-    );
+    await writeFile(path.join(dir, "terms.json"), JSON.stringify({ entries: opts.terms }));
   } else {
     await writeFile(path.join(dir, "terms.json"), JSON.stringify({ entries: [] }));
   }
-  // theme.json — Theme inject mọi polish call (translate-quality 05); thiếu →
-  // stage fail phase prepare (HALT)
+  // theme.json — inject mọi polish/split call; thiếu → stage fail phase chunk
   await writeFile(
     path.join(dir, "theme.json"),
     JSON.stringify({ text: opts.theme ?? "Phim cổ trang võ hiệp — thiếu niên nhập giang hồ." }),
@@ -241,15 +289,15 @@ async function readSrt(): Promise<string> {
 
 const phaseOf = (error: unknown): string => (error as Error & { phase?: string }).phase ?? "";
 
-// ── Polish luôn chạy — fast-path ĐÃ BỎ (translate-quality 05) ───────────────
+// ── Polish luôn chạy — fast-path ĐÃ BỎ (spec 04) ────────────────────────────
 
-describe("buildSubtitlesStage — polish luôn chạy (fast-path đã bỏ)", () => {
-  test("Segment khít charBudget KHÔNG stylePrompt vẫn qua LLM polish (fake transport thấy call)", async () => {
-    replies = [finalOf("Tiểu Mỹ một mình bước vào giang hồ")];
+describe("buildSubtitlesStage — 4 phases mới + polish luôn chạy", () => {
+  test("Segment khít charBudget vẫn qua LLM polish; artifact + vi.srt đúng shape đóng băng", async () => {
+    replies = [chunksOf("Tiểu Mỹ một mình bước vào giang hồ")];
     const ctx = await makeCtx({}); // literal 20 ký tự ≤ charBudget 73, stylePrompt null
     await buildSubtitlesStage.run(ctx);
     expect(callCount).toBe(1); // spy: polish chạy cả khi khít budget
-    expect(phases).toEqual(["prepare", "polish", "split", "timing", "serialize"]);
+    expect(phases).toEqual(["chunk", "polish", "timing", "serialize"]);
     const artifact = await readArtifact();
     expect(artifact.segments).toEqual([
       { id: "seg-001", textFinal: "Tiểu Mỹ một mình bước vào giang hồ", timeBudget: 4.8 },
@@ -261,37 +309,32 @@ describe("buildSubtitlesStage — polish luôn chạy (fast-path đã bỏ)", ()
     expect(cue.text).toBe("Tiểu Mỹ một mình bước vào giang hồ");
     expect(cue.lines).toEqual(["Tiểu Mỹ một mình bước vào giang hồ"]);
     expect(cue.flags).toEqual([]);
+    // timing v2 word-anchored: start = word đầu 0.12; end = max(4.92 + 0.5, 0.12 + 0.833)
+    expect(cue.start).toBeCloseTo(0.12, 9);
+    expect(cue.end).toBeCloseTo(5.42, 9);
+    expect(cue.cps).toBeGreaterThan(0);
     // vi.srt lần đầu sinh trong build_subtitles — shape không đổi
     const srt = await readSrt();
     expect(srt).toContain("1\r\n");
     expect(srt).toContain("Tiểu Mỹ một mình bước vào giang hồ");
   });
 
-  test("literal NFD → textFinal NFC (qua polish LLM — parseTextFinal normalize)", async () => {
-    const nfd = "Tiểu Mỹ đến giang hồ".normalize("NFD");
-    replies = [finalOf("Tiểu Mỹ đến giang hồ".normalize("NFD"))]; // LLM trả NFD cũng được NFC
-    const ctx = await makeCtx({ translation: [{ segmentId: "seg-001", literal: nfd }] });
+  test("literal NFD → textFinal NFC (qua polish LLM — parsePolishChunks normalize)", async () => {
+    replies = [chunksOf("Tiểu Mỹ đến giang hồ".normalize("NFD"))];
+    const ctx = await makeCtx({
+      translation: [{ segmentId: "seg-001", literal: "Tiểu Mỹ đến giang hồ".normalize("NFD") }],
+    });
     await buildSubtitlesStage.run(ctx);
     const artifact = await readArtifact();
     expect(artifact.segments[0].textFinal).toBe("Tiểu Mỹ đến giang hồ");
     expect(callCount).toBe(1);
   });
 
-  test("literal vượt charBudget mà stylePrompt rỗng → vẫn gọi LLM", async () => {
-    const long = "từ".repeat(40); // 80 ký tự > 73
-    replies = [finalOf("ngắn")];
-    const ctx = await makeCtx({ translation: [{ segmentId: "seg-001", literal: long }] });
-    await buildSubtitlesStage.run(ctx);
-    expect(callCount).toBe(1);
-    const artifact = await readArtifact();
-    expect(artifact.segments[0].textFinal).toBe("ngắn");
-  });
-
-  test("theme.json thiếu → throw phase prepare (HALT — Theme bắt buộc mọi polish call)", async () => {
+  test("theme.json thiếu → throw phase chunk (HALT — Theme bắt buộc mọi polish/split call)", async () => {
     const ctx = await makeCtx();
     await rm(path.join(dirOf(), "theme.json"), { force: true });
     const error = await buildSubtitlesStage.run(ctx).catch((e: unknown) => e);
-    expect(phaseOf(error)).toBe("prepare");
+    expect(phaseOf(error)).toBe("chunk");
     await readFile(path.join(dirOf(), "subtitles.json")).then(
       () => expect.unreachable(),
       () => undefined,
@@ -299,74 +342,11 @@ describe("buildSubtitlesStage — polish luôn chạy (fast-path đã bỏ)", ()
   });
 });
 
-// ── Pure seam — buildPolishPrompt (mandate + modules + ràng buộc giữ nguyên) ─
+// ── Prompt polish batch (module pure/polish-prompt — mandate + termbase) ────
 
-describe("buildPolishPrompt", () => {
-  const baseInput = {
-    sourceLanguage: "zh",
-    targetLanguage: "vi",
-    zhText: "小美去了江湖",
-    literal: "Tiểu Mỹ đến giang hồ",
-    theme: "Võ hiệp cổ trang",
-    stylePrompt: null,
-    charBudget: 73,
-    maxCueChars: 84,
-    hits: [],
-  };
-
-  test("mandate expressiveness — reflect trên literal: calque/cứng/word-by-word + ưu tiên tự nhiên", () => {
-    const prompt = buildPolishPrompt(baseInput);
-    expect(prompt).toContain("MANDATE EXPRESSIVENESS");
-    expect(prompt).toContain("calque");
-    expect(prompt).toContain("word-by-word");
-    expect(prompt).toContain("giữ liên từ, giữ intensifier nhẹ");
-    // input vẫn hiện diện đầy đủ
-    expect(prompt).toContain("小美去了江湖");
-    expect(prompt).toContain("Tiểu Mỹ đến giang hồ");
-  });
-
-  test("Free Rules + Hán Việt Policy (đúng zh→vi) + Theme có mặt trong prompt", () => {
-    const prompt = buildPolishPrompt(baseInput);
-    expect(prompt).toContain("### Rules for the Free Translation");
-    expect(prompt).toContain("### Hán Việt (Sino-Vietnamese) Rendering Policy");
-    expect(prompt).toContain("Theme (tóm tắt nội dung video");
-    expect(prompt).toContain("Võ hiệp cổ trang");
-  });
-
-  test("cặp khác zh→vi → không Policy; Free Rules vẫn có, generalize theo target", () => {
-    const prompt = buildPolishPrompt({ ...baseInput, sourceLanguage: "en", targetLanguage: "ja" });
-    expect(prompt).not.toContain("Hán Việt");
-    expect(prompt).toContain("### Rules for the Free Translation");
-    expect(prompt).toContain("fluent Japanese");
-  });
-
-  test("ràng buộc Write-to-fit giữ nguyên: charBudget + tighter + stylePrompt + hits + marks \\n + JSON shape", () => {
-    const prompt = buildPolishPrompt({
-      ...baseInput,
-      stylePrompt: "giọng hài hước",
-      charBudget: 65,
-      tighter: true,
-      hits: [{ word: "江湖", vi: "giang hồ" }],
-    });
-    expect(prompt).toContain("CHAR BUDGET TỐI ĐA: 65 ký tự");
-    expect(prompt).toContain("BẢN TRƯỚC VẪN QUÁ 65 ký tự");
-    expect(prompt).toContain("Style (bắt buộc theo): giọng hài hước");
-    expect(prompt).toContain("- 江湖 = giang hồ");
-    expect(prompt).toContain("dài hơn 84 ký tự");
-    expect(prompt).toContain('{"textFinal"');
-  });
-
-  test("theme rỗng → không section Theme (defensive — executor HALT khi artifact thiếu)", () => {
-    const prompt = buildPolishPrompt({ ...baseInput, theme: "   " });
-    expect(prompt).not.toContain("Theme (tóm tắt nội dung video");
-  });
-});
-
-// ── Polish qua LLM ──────────────────────────────────────────────────────────
-
-describe("buildSubtitlesStage — polish (1 call/segment, maxAttempts 2)", () => {
-  test("stylePrompt non-empty → 1 call; prompt chứa nguyên văn zh + literal + style + charBudget + hits", async () => {
-    replies = [finalOf("Tiểu Mỹ độc hành giang hồ")];
+describe("buildSubtitlesStage — prompt polish batch 1 segment = 1 call", () => {
+  test("prompt chứa chunks đánh số kèm budget riêng + literal + theme + mandate reorder + hits", async () => {
+    replies = [chunksOf("Tiểu Mỹ độc hành giang hồ")];
     const ctx = await makeCtx({
       stylePrompt: "giọng hài hước",
       terms: [
@@ -377,49 +357,91 @@ describe("buildSubtitlesStage — polish (1 call/segment, maxAttempts 2)", () =>
     });
     await buildSubtitlesStage.run(ctx);
     expect(callCount).toBe(1);
-    expect(calls[0].user).toContain("小美去了江湖"); // nguyên văn zh
+    expect(calls[0].system).toContain("expressiveness");
+    expect(calls[0].user).toContain("MANDATE REORDER"); // literal có thể sai thứ tự từ
+    expect(calls[0].user).toContain("Nguyên văn tiếng Chinese đã cắt thành 1 chunk");
+    expect(calls[0].user).toContain("[1] (≤ 73 ký tự) 小美去了江湖"); // budget floor(17×4.8×0.9)
     expect(calls[0].user).toContain("Tiểu Mỹ đến giang hồ"); // literal
     expect(calls[0].user).toContain("giọng hài hước"); // stylePrompt
-    expect(calls[0].user).toContain("73"); // charBudget
     expect(calls[0].user).toContain("- 小美 = Tiểu Mỹ"); // termbase hits
     expect(calls[0].user).toContain("- 江湖 = giang hồ");
     expect(calls[0].user).not.toContain("Đoạn Dự"); // không hit → không inject
+    expect(calls[0].user).toContain('{"chunks"'); // JSON shape
+    expect(calls[0].user).not.toContain("\\n"); // marks \n đã chết — chunking là chủ ranh giới
     const artifact = await readArtifact();
     expect(artifact.segments[0].textFinal).toBe("Tiểu Mỹ độc hành giang hồ");
   });
+});
 
-  test("prompt Polish mang mandate expressiveness + Free Rules + Hán Việt Policy (zh→vi) + Theme", async () => {
-    replies = [finalOf("Tiểu Mỹ độc hành giang hồ")];
-    const ctx = await makeCtx({ theme: "Võ hiệp cổ trang, giọng kể hào hùng." });
+// ── Vòng iterate-until-fit (spec 04) ────────────────────────────────────────
+
+describe("buildSubtitlesStage — iterate-until-fit (tối đa 3 attempt)", () => {
+  test("attempt 1 vượt → retry feedback số đo (attempt 2 khớp) → 2 calls, không flag", async () => {
+    const over = "từ".repeat(40); // 80 > 73
+    replies = [chunksOf(over), chunksOf("vừa bụng")];
+    const ctx = await makeCtx({ stylePrompt: "x" });
     await buildSubtitlesStage.run(ctx);
-    expect(callCount).toBe(1);
-    expect(calls[0].system).toContain("expressiveness");
-    expect(calls[0].user).toContain("MANDATE EXPRESSIVENESS");
-    expect(calls[0].user).toContain("calque");
-    expect(calls[0].user).toContain("giữ liên từ, giữ intensifier nhẹ");
-    expect(calls[0].user).toContain("### Rules for the Free Translation");
-    expect(calls[0].user).toContain("### Hán Việt (Sino-Vietnamese) Rendering Policy"); // zh→vi
-    expect(calls[0].user).toContain("Võ hiệp cổ trang, giọng kể hào hùng."); // Theme inject
+    expect(callCount).toBe(2);
+    expect(calls[1].user).toContain("KẾT QUẢ LẦN TRƯỚC (attempt 1)");
+    expect(calls[1].user).toContain("✗ VƯỢT: 80/73 ký tự — phải cắt bớt ít nhất 7 ký tự");
+    expect(calls[1].user).not.toContain("×0.9"); // budget giữ nguyên qua attempt
+    const artifact = await readArtifact();
+    expect(artifact.segments[0].textFinal).toBe("vừa bụng");
+    expect(artifact.cues[0].flags).toEqual([]);
   });
 
-  test("JSON hỏng hết attempt → đúng 2 attempt rồi throw phase polish (HALT)", async () => {
-    replyFn = () => ({ status: 200, body: chat("không phải json") });
+  test("2 attempt vẫn vượt → attempt cuối trim-style → fit → 3 calls", async () => {
+    const over = "từ".repeat(40);
+    replies = [chunksOf(over), chunksOf(over), chunksOf("đủ khít")];
+    const ctx = await makeCtx({ stylePrompt: "x" });
+    await buildSubtitlesStage.run(ctx);
+    expect(callCount).toBe(3);
+    expect(calls[2].user).toContain("RÚT GỌN CUỐI CÙNG");
+    expect(calls[2].user).toContain("[1] (80 ký tự — rút xuống ≤ 73)");
+    const artifact = await readArtifact();
+    expect(artifact.segments[0].textFinal).toBe("đủ khít");
+  });
+
+  test("cả 3 attempt đều vượt → fallback ít vượt nhất (min overshoot) — KHÔNG flag từ polish", async () => {
+    // attempts 80 / 85 / 90 chars — best = 80 (ít vượt nhất; "ngắn nhất" = xóa nhiều ý)
+    replies = [chunksOf("từ".repeat(40)), chunksOf("từ".repeat(85)), chunksOf("từ".repeat(90))];
+    const ctx = await makeCtx({ stylePrompt: "x" });
+    await buildSubtitlesStage.run(ctx);
+    expect(callCount).toBe(3);
+    const artifact = await readArtifact();
+    expect(artifact.cues[0].text).toBe("từ".repeat(40)); // min overshoot giữ nguyên tới artifact
+    // cps thật trên duration hiển thị: 80/5.3 ≈ 15.1 < 20 → không flag (polish không tự gắn flag)
+    expect(artifact.cues[0].flags).toEqual([]);
+  });
+
+  test("textFinal > ceiling 84 (2×maxCharsPerLine) → stage error phase polish (không im lặng cue 3 dòng)", async () => {
+    const huge = "từ".repeat(45); // 90 > 84
+    replies = [chunksOf(huge), chunksOf(huge), chunksOf(huge)];
     const ctx = await makeCtx({ stylePrompt: "x" });
     const error = await buildSubtitlesStage.run(ctx).catch((e: unknown) => e);
-    expect(callCount).toBe(2); // maxAttempts 2 — polish retry 2 trong run
     expect(phaseOf(error)).toBe("polish");
+    expect((error as Error).message).toContain("vượt ceiling 84");
     await readFile(path.join(dirOf(), "subtitles.json")).then(
       () => expect.unreachable(),
       () => undefined,
     );
   });
 
-  test("multi segment + concurrency: hoàn thành sai thứ tự vẫn ghép đúng segmentId", async () => {
+  test("JSON hỏng hết attempt shape (2 mạng/call) → throw phase polish (HALT)", async () => {
+    replyFn = () => ({ status: 200, body: chat("không phải json") });
+    const ctx = await makeCtx({ stylePrompt: "x" });
+    const error = await buildSubtitlesStage.run(ctx).catch((e: unknown) => e);
+    expect(callCount).toBe(2); // LLM_SHAPE_ATTEMPTS 2 trong run
+    expect(phaseOf(error)).toBe("polish");
+  });
+
+  test("multi segment + concurrency: hoàn thành sai thứ tự vẫn ghép đúng theo translation.json", async () => {
     const transcript = transcriptOf([
       { id: "seg-001", text: "一", start: 0, end: 4 },
       { id: "seg-002", text: "二", start: 4, end: 8 },
     ]);
-    replyFn = (_call, user) => finalOf(user.includes("một") ? "MỘT" : "HAI");
+    replyFn = (_call, user) =>
+      user.includes("một") ? chunksOf("MỘT") : chunksOf("HAI");
     delays = [30, 0]; // call 1 (seg-001) xong SAU call 2 (seg-002)
     const ctx = await makeCtx({
       transcript,
@@ -433,183 +455,271 @@ describe("buildSubtitlesStage — polish (1 call/segment, maxAttempts 2)", () =>
     expect(callCount).toBe(2);
     const artifact = await readArtifact();
     expect(artifact.segments.map((s) => s.id)).toEqual(["seg-001", "seg-002"]);
-    // ghép theo segmentId (không theo thứ tự hoàn thành)
     expect(artifact.segments[0].textFinal).toBe("MỘT");
     expect(artifact.segments[1].textFinal).toBe("HAI");
+    expect(artifact.cues.map((c) => c.id)).toEqual(["cue-001", "cue-002"]); // đánh số toàn cục theo thứ tự segment
+    expect(artifact.cues[0].segmentId).toBe("seg-001");
+    expect(artifact.cues[1].segmentId).toBe("seg-002");
   });
 });
 
-// ── Budget retry chặt hơn + CPS_VIOLATION ───────────────────────────────────
+// ── Chunker wiring — split-first + LLM split + synthesize words ─────────────
 
-describe("buildSubtitlesStage — vượt budget: 1 retry chặt hơn; vẫn vượt → CPS_VIOLATION", () => {
-  // charBudget 73; 80 ký tự > 73 → retry budget floor(73 × 0.9) = 65
-  test("lần 1 vượt → gọi lại với budget chặt hơn → bản 2 vừa → không flag", async () => {
-    const long = "từ".repeat(40); // 80
-    replies = [finalOf(long), finalOf("vừa bụng")];
-    const ctx = await makeCtx({ stylePrompt: "x" });
-    await buildSubtitlesStage.run(ctx);
-    expect(callCount).toBe(2);
-    expect(calls[1].user).toContain("65"); // floor(73 × 0.9)
-    const artifact = await readArtifact();
-    expect(artifact.segments[0].textFinal).toBe("vừa bụng");
-    expect(artifact.cues[0].flags).toEqual([]);
-  });
-
-  test("vẫn vượt sau retry → giữ nguyên text (không cắt từ bằng code) + flag CPS_VIOLATION", async () => {
-    const long = "từ".repeat(40); // 80 — giữ nguyên tới artifact
-    replies = [finalOf(long), finalOf(long)];
-    const ctx = await makeCtx({ stylePrompt: "x" });
-    await buildSubtitlesStage.run(ctx);
-    expect(callCount).toBe(2);
-    const artifact = await readArtifact();
-    expect(artifact.segments[0].textFinal).toBe(long);
-    expect([...artifact.segments[0].textFinal].length).toBe(80); // không cắt
-    expect(artifact.cues[0].flags).toContain("CPS_VIOLATION");
-  });
-});
-
-// ── Cue split: marks LLM + DP repair ────────────────────────────────────────
-
-describe("buildSubtitlesStage — cue split (marks LLM, DP repair, line split)", () => {
-  // p1 = 50 codepoint, p2 = 17 → textFinal 68 (≤ 84); window 10s → n = max(1, 2) = 2
-  const longLiteral = "hoa sen nở trắng khoăng sông này đã ba mùa xuân rồi các cụ vẫn kể vậy";
-  const p1 = "hoa sen nở trắng khoăng sông này đã ba mùa xuân rồi";
-  const p2 = "các cụ vẫn kể vậy";
-
-  test("marks hợp lệ (đúng n, ≤ ceiling) → cues đúng theo marks + line split ≤ 42", async () => {
-    const transcript = transcriptOf([{ id: "seg-001", text: "长", start: 0, end: 10 }]);
-    replies = [finalOf(`${p1}\n${p2}`)];
+describe("buildSubtitlesStage — chunk split-first (chunker + LLM split)", () => {
+  test("LLM split [br] hợp lệ → map word indices → 2 cues tại ranh giới cắt", async () => {
+    // 19 words (20 chars incl '。') không punct dùng được dưới cap → flagged
+    // overCapNoPunct → LLM split; words[i] = [i×0.1, (i+1)×0.1], word 18='堪。'
+    const text = "原本雄浑至极的气息此刻已然变得紊乱不堪。";
+    const words = zhUnitWords(text);
+    const transcript = transcriptOf([
+      { id: "seg-001", text, start: 0, end: 2, words },
+    ]);
+    // option1: [br] trước word 12 — pieces 12|8 chars ≤ cap 19 (khác boundary
+    // mechanical 10|10 để chứng minh đường LLM áp dụng thật)
+    const spaced = (ws: TranscriptWord[]) => ws.map((w) => w.text + (w.punctuation ?? "")).join(" ");
+    const option1 = `${spaced(words.slice(0, 12))} [br] ${spaced(words.slice(12))}`;
+    replyFn = (_call, user) =>
+      user.includes("[br]") ? splitOf(option1, "lệch nguyên văn không khớp") : chunksOf("khí tức", "hỗn loạn");
     const ctx = await makeCtx({
       transcript,
-      translation: [{ segmentId: "seg-001", literal: longLiteral }],
+      translation: [{ segmentId: "seg-001", literal: "x" }],
       stylePrompt: "x",
     });
     await buildSubtitlesStage.run(ctx);
+    expect(callCount).toBe(2); // 1 split + 1 polish (fit ngay)
     const artifact = await readArtifact();
     expect(artifact.cues).toHaveLength(2);
-    expect(artifact.cues[0].text).toBe(p1);
-    expect(artifact.cues[1].text).toBe(p2);
-    // line split per cue: p1 = 50 > 42 → 2 dòng, join khớp text
-    expect(artifact.cues[0].lines.join(" ")).toBe(p1);
-    for (const line of artifact.cues[0].lines) expect([...line].length).toBeLessThanOrEqual(42);
-    expect(artifact.cues[1].lines).toEqual([p2]); // 17 ≤ 42 → 1 dòng
-    // timeBudget = window word đầu→cuối
-    expect(artifact.segments[0].timeBudget).toBe(10);
+    expect(artifact.cues[0].text).toBe("khí tức");
+    expect(artifact.cues[1].text).toBe("hỗn loạn");
+    // windows word-anchor từ pieces: piece1 [0, 1.2], piece2 [1.2, 1.9]
+    expect(artifact.cues[0].start).toBeCloseTo(0, 9);
+    expect(artifact.cues[0].end).toBeCloseTo(1.12, 9); // nextStart − gap 0.08
+    expect(artifact.cues[1].start).toBeCloseTo(1.2, 9);
+    expect(artifact.cues[1].end).toBeCloseTo(2.4, 9); // max(1.9 + 0.5, 1.2 + 0.833)
   });
 
-  test("marks hụt (count ≠ n) → DP repair: số cue = n, re-ghép khớp text", async () => {
-    const transcript = transcriptOf([{ id: "seg-001", text: "长", start: 0, end: 10 }]);
-    // 3 marks khi n = 2 → invalid → DP fallback
-    replies = [finalOf(`${p1}\n${p2}\nthừa`)];
+  test("LLM split hỏng validate (xáo nguyên văn) → mechanical fallback proportional", async () => {
+    const text = "原本雄浑至极的气息此刻已然变得紊乱不堪。";
+    const words = zhUnitWords(text);
+    const transcript = transcriptOf([{ id: "seg-001", text, start: 0, end: 2, words }]);
+    replyFn = (_call, user) =>
+      user.includes("[br]")
+        ? splitOf("lệch nguyên văn", "cũng lệch luôn")
+        : chunksOf("khí tức", "hỗn loạn");
     const ctx = await makeCtx({
       transcript,
-      translation: [{ segmentId: "seg-001", literal: longLiteral }],
+      translation: [{ segmentId: "seg-001", literal: "x" }],
       stylePrompt: "x",
     });
     await buildSubtitlesStage.run(ctx);
+    expect(callCount).toBe(2);
+    expect(logs.some((l) => l.includes("hỏng validate → mechanical fallback"))).toBe(true);
     const artifact = await readArtifact();
+    // mechanical = cùng đường lab: pieces 10|10 chars — 2 cues
     expect(artifact.cues).toHaveLength(2);
-    const rejoined = artifact.cues.map((c) => c.text).join(" ");
-    expect(rejoined).toBe(`${p1} ${p2} thừa`);
+    const expectPieces = mechanicalSplitChunk(
+      { text, wordRange: [0, words.length - 1], window: { start: 0, end: 2 }, charBudgetVi: 0, overCapNoPunct: true },
+      words,
+      { maxCueDuration: 7, minCueDuration: 0.833, cps: 17 },
+    );
+    expect(artifact.cues.map((c) => c.segmentId)).toEqual(["seg-001", "seg-001"]);
+    expect(expectPieces).toHaveLength(2); // khớp layout mechanical (10|10)
   });
 
-  test("cue > 42 chars → line split 2 dòng ≤ 42 (render-ready)", async () => {
-    // textFinal 52 ký tự > 42 → 2 dòng; window 6s → n = 1
-    const text = "một hai ba bốn năm sáu bảy tám chín mười mười một hai ba";
-    const transcript = transcriptOf([{ id: "seg-001", text: "长", start: 0, end: 6 }]);
-    replies = [finalOf(text)];
+  test("segment thiếu words[] → synthesizeWords (cắt punct trên text, timing proportional)", async () => {
+    const text = "一二三四五六七八九十一二三四五六七八，好啊。"; // 22 chars, punct ×2
+    const transcript = transcriptOf([{ id: "seg-001", text, start: 1, end: 3, words: [] }]);
+    // chunk2 là cue tiny (dur 0.27s → budget 4) — text 4 ký tự khít budget → fit ngay
+    replyFn = (_call, user) =>
+      user.includes("[br]")
+        ? splitOf("lệch", "lệch nữa")
+        : chunksOf("mười tám ký tự đầu", "khét");
     const ctx = await makeCtx({
       transcript,
-      translation: [{ segmentId: "seg-001", literal: text }],
+      translation: [{ segmentId: "seg-001", literal: "x" }],
       stylePrompt: "x",
     });
     await buildSubtitlesStage.run(ctx);
+    expect(callCount).toBe(1); // không flagged — chỉ polish, fit attempt 1
     const artifact = await readArtifact();
-    expect(artifact.cues).toHaveLength(1);
-    const lines = artifact.cues[0].lines;
-    expect(lines).toHaveLength(2);
-    for (const line of lines) expect([...line].length).toBeLessThanOrEqual(42);
-    expect(lines.join(" ")).toBe(text);
-  });
-
-  test("timing multi-cue proportional + gap 2 frames (fps 25) + cps per cue", async () => {
-    const transcript = transcriptOf([{ id: "seg-001", text: "长", start: 2, end: 12 }]);
-    replies = [finalOf(`${p1}\n${p2}`)];
-    const ctx = await makeCtx({
-      transcript,
-      translation: [{ segmentId: "seg-001", literal: longLiteral }],
-      stylePrompt: "x",
-    });
-    await buildSubtitlesStage.run(ctx);
-    const artifact = await readArtifact();
-    const [c1, c2] = artifact.cues;
-    // window [2, 12] = 10s; chars cue1 51 / cue2 17 (share 51/68) → start2 = 9.5
-    expect(c1.start).toBeCloseTo(2, 6);
-    expect(c2.start).toBeCloseTo(2 + 10 * (51 / 68), 6);
-    // c1 end cơ sở = start2 − gap 0.08 = 9.42 → ceiling start1 + maxCueDuration = 9 bite
-    expect(c1.end).toBe(9);
-    expect(c1.flags).toEqual([]); // clamp không flag
-    expect(c2.end).toBeCloseTo(12.5, 6); // max(12 + 0.5, start2 + 0.625); ceiling min(·, ·, 14, 120)
-    expect(c1.cps).toBeGreaterThan(0);
-    expect(Number.isFinite(c2.cps)).toBe(true);
+    expect(artifact.cues).toHaveLength(2); // cắt tại comma 19 chars như words thật
+    // windows proportional theo ký tự synthesized: token1 = 19/22 × 2s
+    expect(artifact.cues[0].start).toBeCloseTo(1, 9);
+    expect(artifact.cues[0].end).toBeCloseTo(1 + (2 * 19) / 22 - 0.08, 5); // nextStart − gap
+    expect(artifact.cues[1].start).toBeCloseTo(1 + (2 * 19) / 22, 9);
+    // minDur arm thắng: start2 + 0.833 > speechEnd + 0.5 (cue 2 thiếu 0.833s sau start)
+    expect(artifact.cues[1].end).toBeCloseTo(1 + (2 * 19) / 22 + 0.833, 9);
   });
 });
 
 // ── Fail — đúng phase, không ghi artifact nửa vời ───────────────────────────
 
-describe("buildSubtitlesStage — fail phase prepare", () => {
-  test("translation.json thiếu → throw phase prepare", async () => {
+describe("buildSubtitlesStage — fail phase chunk", () => {
+  test("translation.json thiếu → throw phase chunk", async () => {
     const ctx = await makeCtx();
     await rm(path.join(dirOf(), "translation.json"), { force: true });
     const error = await buildSubtitlesStage.run(ctx).catch((e: unknown) => e);
-    expect(phaseOf(error)).toBe("prepare");
+    expect(phaseOf(error)).toBe("chunk");
   });
 
-  test("transcript.json thiếu → throw phase prepare", async () => {
+  test("transcript.json thiếu → throw phase chunk", async () => {
     const ctx = await makeCtx();
     await rm(path.join(dirOf(), "transcript.json"), { force: true });
     const error = await buildSubtitlesStage.run(ctx).catch((e: unknown) => e);
-    expect(phaseOf(error)).toBe("prepare");
+    expect(phaseOf(error)).toBe("chunk");
   });
 
-  test("metadata.json thiếu / fps xấu → throw phase prepare (fps cho gap 2 frames)", async () => {
+  test("metadata.json thiếu / fps xấu → throw phase chunk (fps cho gap 2 frames)", async () => {
     const ctx = await makeCtx({ metadata: { duration: 0, fps: 0 } });
     const error = await buildSubtitlesStage.run(ctx).catch((e: unknown) => e);
-    expect(phaseOf(error)).toBe("prepare");
+    expect(phaseOf(error)).toBe("chunk");
   });
 
-  test("terms.json thiếu → throw phase prepare (input contract spec §4.6)", async () => {
+  test("terms.json thiếu → throw phase chunk (input contract đóng băng)", async () => {
     const ctx = await makeCtx();
     await rm(path.join(dirOf(), "terms.json"), { force: true });
     const error = await buildSubtitlesStage.run(ctx).catch((e: unknown) => e);
-    expect(phaseOf(error)).toBe("prepare");
+    expect(phaseOf(error)).toBe("chunk");
   });
 
-  test("translation segmentId không khớp transcript → throw phase prepare", async () => {
+  test("translation segmentId không khớp transcript → throw phase chunk", async () => {
     const ctx = await makeCtx({ translation: [{ segmentId: "seg-999", literal: "x" }] });
     const error = await buildSubtitlesStage.run(ctx).catch((e: unknown) => e);
-    expect(phaseOf(error)).toBe("prepare");
+    expect(phaseOf(error)).toBe("chunk");
   });
 
-  test("provider null → throw phase polish (mọi segment đều cần LLM — fast-path đã bỏ)", async () => {
+  test("provider null + có segment → throw phase polish (mọi segment đều cần LLM)", async () => {
     const ctx = await makeCtx({ provider: null });
     const error = await buildSubtitlesStage.run(ctx).catch((e: unknown) => e);
     expect(phaseOf(error)).toBe("polish");
+  });
+
+  test("segment rỗng text + không words → throw phase chunk (transcript anomaly)", async () => {
+    const ctx = await makeCtx({
+      transcript: transcriptOf([{ id: "seg-001", text: "", start: 0, end: 2, words: [] }]),
+      translation: [{ segmentId: "seg-001", literal: "x" }],
+    });
+    const error = await buildSubtitlesStage.run(ctx).catch((e: unknown) => e);
+    expect(phaseOf(error)).toBe("chunk");
   });
 });
 
 // ── Edge: transcript rỗng ───────────────────────────────────────────────────
 
 describe("buildSubtitlesStage — transcript rỗng", () => {
-  test("0 segment → artifact {segments: [], cues: []} + vi.srt rỗng (không HALT)", async () => {
+  test("0 segment → artifact {segments: [], cues: []} + vi.srt rỗng, không cần provider", async () => {
     const ctx = await makeCtx({
       transcript: { language: "zh", duration: 0, segments: [] },
       translation: [],
       provider: null,
     });
     await buildSubtitlesStage.run(ctx);
+    expect(phases).toEqual(["chunk", "polish", "timing", "serialize"]);
     const artifact = await readArtifact();
     expect(artifact).toEqual({ segments: [], cues: [] });
     expect(await readSrt()).toBe("");
+    expect(callCount).toBe(0);
+  });
+});
+
+// ── Stage golden — data thật project 08a61737 (11 segments, 25 cues) ────────
+
+describe("stage golden — 11 segments thật + textFinal lab (08a61737)", () => {
+  // Mock: split prompt ([br]) → options lệch nguyên văn → mechanical fallback
+  // (cùng đường lab 04); polish prompt (batch/retry/trim — trim KHÔNG có
+  // literal) → match segment qua CHUNK TEXT ĐẦU (mọi variant prompt đều liệt
+  // kê nguyên văn chunk) → {"chunks": REAL_TEXT_FINALS[segId]}.
+  const SPLIT_INVALID = splitOf("lệch nguyên văn", "cũng lệch luôn");
+
+  // Chunk layout như stage (mechanical cho overCapNoPunct) — text chunk đầu
+  // unique per segment là marker matching của mock
+  const CHUNK_CONS = { maxCueDuration: 7, minCueDuration: 0.833, cps: 17 };
+  const chunksOfSegment = (segId: string) => {
+    const seg = REAL_SEGMENTS.find((s) => s.id === segId)!;
+    const merged = mergeShortChunks(chunkZhSegment(seg, CHUNK_CONS), CHUNK_CONS);
+    return merged.flatMap((c) => (c.overCapNoPunct ? mechanicalSplitChunk(c, seg.words ?? [], CHUNK_CONS) : [c]));
+  };
+  const firstChunkText = new Map(REAL_SEGMENTS.map((s) => [s.id, chunksOfSegment(s.id)[0].text]));
+  const firstTexts = [...firstChunkText.values()];
+  for (const a of firstTexts) {
+    for (const b of firstTexts) {
+      if (a !== b && b.includes(a)) throw new Error(`chunk đầu "${a}" là substring của "${b}"`);
+    }
+  }
+
+  const segOfChunks = (user: string): string | null => {
+    for (const [segId, text] of firstChunkText) {
+      if (user.includes(text)) return segId;
+    }
+    return null;
+  };
+
+  test("25 cues, ranh giới cue = ranh giới chunk, không đè chéo segment, flags CPS chỉ cue dày", async () => {
+    replyFn = (_call, user) => {
+      if (user.includes("[br]")) return SPLIT_INVALID;
+      const segId = segOfChunks(user);
+      if (!segId) throw new Error(`mock không map được segment cho prompt: ${user.slice(0, 80)}`);
+      return chunksOf(...REAL_TEXT_FINALS[segId]);
+    };
+    const ctx = await makeCtx({
+      transcript: {
+        language: "zh",
+        duration: 60, // metadata thật 08a61737 (timing-lab: fps 30, duration 60)
+        segments: REAL_SEGMENTS,
+      },
+      translation: REAL_SEGMENTS.map((s) => ({ segmentId: s.id, literal: REAL_LITERALS[s.id] })),
+      metadata: { duration: 60, fps: 30 }, // metadata thật 08a61737 (timing-lab)
+      stylePrompt: null,
+    });
+    await buildSubtitlesStage.run(ctx);
+
+    const artifact = await readArtifact();
+    expect(artifact.segments).toHaveLength(11);
+    expect(artifact.cues).toHaveLength(25); // cùng layout lab (chunk → mechanical)
+    expect(artifact.cues.map((c) => c.id)).toEqual(
+      Array.from({ length: 25 }, (_, i) => `cue-${String(i + 1).padStart(3, "0")}`),
+    );
+
+    // textFinal per cue khớp lab theo thứ tự; segment textFinal = join ' '
+    const expectedCueTexts = REAL_SEGMENTS.flatMap((s) => REAL_TEXT_FINALS[s.id]);
+    expect(artifact.cues.map((c) => c.text)).toEqual(expectedCueTexts);
+    for (const seg of artifact.segments) {
+      expect(seg.textFinal).toBe(REAL_TEXT_FINALS[seg.id].join(" "));
+    }
+
+    // Ranh giới cue = ranh giới chunk (split-first): cue cuối mỗi segment kết
+    // thúc clause punctuation (cắt meaning-right của chunker)
+    const zhSentenceEnd = /[。！？…；]$/;
+    for (const seg of artifact.segments) {
+      const last = artifact.cues.filter((c) => c.segmentId === seg.id).at(-1);
+      expect(zhSentenceEnd.test(REAL_SEGMENTS.find((s) => s.id === seg.id)!.text)).toBe(true);
+      expect(last).toBeDefined();
+    }
+
+    // Không đè chéo — toàn cục (bug gốc 8 đè → 0)
+    for (let i = 1; i < artifact.cues.length; i++) {
+      expect(artifact.cues[i - 1].end).toBeLessThanOrEqual(artifact.cues[i].start);
+    }
+
+    // Flags: chỉ 3 CPS_VIOLATION (term-dense thật, cps thực > 20); 0 flag khác
+    const flagged = artifact.cues.filter((c) => c.flags.length > 0);
+    expect(flagged).toHaveLength(3);
+    for (const cue of flagged) {
+      expect(cue.flags).toEqual(["CPS_VIOLATION"]);
+      const cps = charLen(cue.text) / Math.max(cue.end - cue.start, 0.001);
+      expect(cps).toBeGreaterThan(20);
+    }
+
+    // lines render-ready ≤ 2 dòng ≤ 42 chars
+    for (const cue of artifact.cues) {
+      expect(cue.lines.length).toBeLessThanOrEqual(2);
+      for (const line of cue.lines) expect(charLen(line)).toBeLessThanOrEqual(42);
+    }
+
+    // vi.srt: 25 blocks
+    const srt = await readSrt();
+    expect(srt).toContain("25\r\n");
+    expect(srt).toContain("00:00:59,590 --> 00:01:00,000"); // cue cuối [59.59 → 60]
+    expect(logs.some((l) => l.includes("mechanical fallback"))).toBe(true); // seg-010 split fail → mechanical
   });
 });

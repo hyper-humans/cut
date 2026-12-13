@@ -9,7 +9,6 @@
 import { describe, expect, test } from 'bun:test'
 
 import {
-	breakCostOf,
 	charLen,
 	classifyGap,
 	endsWithClausePunct,
@@ -33,7 +32,7 @@ describe('normalizeText + charLen — NFC mọi phép đếm', () => {
 	})
 })
 
-describe('classifyGap / breakCostOf — bảng giá trị spec', () => {
+describe('classifyGap — bảng giá trị spec', () => {
 	test('tầng theo thứ tự: clause > violation > connector > gap thường', () => {
 		expect(classifyGap('rồi.', 'Ta')).toBe(1) // dòng 1 kết thúc .?!…
 		expect(classifyGap('đã', 'ăn')).toBe(4) // trợ từ cấm tách
@@ -41,14 +40,6 @@ describe('classifyGap / breakCostOf — bảng giá trị spec', () => {
 		expect(classifyGap('nói', 'rồi.')).toBe(2) // bare('rồi.') = 'rồi' — liên từ
 		expect(classifyGap('nhà', 'thôi')).toBe(4) // particle cấm start dòng 2
 		expect(classifyGap('ăn', 'ngon')).toBe(3) // word gap thường
-	})
-
-	test('breakCost: clause −50 / connector·phẩy −20 / thường 0 / no-break +10⁶', () => {
-		expect(breakCostOf('rồi.', 'Ta')).toBe(-50)
-		expect(breakCostOf('đi', 'và')).toBe(-20)
-		expect(breakCostOf('xong,', 'Ta')).toBe(-20) // sau phẩy
-		expect(breakCostOf('ăn', 'ngon')).toBe(0)
-		expect(breakCostOf('đã', 'ăn')).toBe(1_000_000)
 	})
 
 	test('predicate đơn: endsWithClausePunct / isConnector', () => {
