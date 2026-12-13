@@ -125,6 +125,17 @@ describe('applyCueTextEdit', () => {
 		expect(subtitles.segments[0].textFinal).toBe(`${newText} ${CUE_002_TEXT}`)
 		expect(subtitles.segments[1].textFinal).toBe(CUE_003_TEXT)
 	})
+
+	test('protectedTerms truyền xuống line split — cấm cắt giữa term "Ô Nha" (ticket 07c)', () => {
+		const subtitles = fixture()
+		// 56 codepoints > 42 — không terms → min-diff cắt giữa "Ô Nha" (cut6 d3);
+		// có terms → cut6 rớt tier 4 → break trước "của Ô Nha"
+		const newText = 'thì sát chiêu mạnh nhất của Ô Nha đã tích tụ thành hình.'
+		const withoutTerms = applyCueTextEdit(subtitles, 'cue-003', newText, CONSTRAINTS)
+		expect(withoutTerms?.cue.lines).toEqual(['thì sát chiêu mạnh nhất của Ô', 'Nha đã tích tụ thành hình.'])
+		const withTerms = applyCueTextEdit(subtitles, 'cue-003', newText, CONSTRAINTS, ['Ô Nha'])
+		expect(withTerms?.cue.lines).toEqual(['thì sát chiêu mạnh nhất', 'của Ô Nha đã tích tụ thành hình.'])
+	})
 })
 
 // ── syncViSrt ───────────────────────────────────────────────────────────────

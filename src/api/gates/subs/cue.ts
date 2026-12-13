@@ -18,7 +18,7 @@ import { db } from '../../../db'
 import { projects } from '../../../db/schema'
 import { findProjectRow } from '../../shared/project-storage'
 import { readJsonBody } from '../../shared/json'
-import { readSubtitles, writeSubtitles } from '../../pipeline/artifacts'
+import { readSubtitles, readTerms, writeSubtitles } from '../../pipeline/artifacts'
 import { getGlobalConfig, resolveProjectConfig, subtitleConstraintsFor } from '../../config/global-config'
 import { resetSubtreeAndRun } from '../../pipeline/engine'
 import { applyCueTextEdit, syncViSrt, validateCueText } from './cue-edit'
@@ -45,7 +45,13 @@ export const cuePatch = new Elysia({ name: 'cue-patch' }).patch(
 		const config = resolveProjectConfig(global, row, { lenientProvider: true })
 		const constraints = subtitleConstraintsFor(config, config.targetLanguage)
 
-		const edited = applyCueTextEdit(subtitles, params.cueId, body.text, constraints)
+		// Term protection (ticket 07c): vi của termbase entries truyền xuống line
+		// split — cấm cắt giữa tên riêng/thuật ngữ đa token khi sửa cue. terms
+		// thiếu/hỏng parse → [] (không protection, không chặn sửa text).
+		const terms = await readTerms(params.id)
+		const protectedTerms = terms ? terms.entries.map((e) => e.vi) : []
+
+		const edited = applyCueTextEdit(subtitles, params.cueId, body.text, constraints, protectedTerms)
 		if (!edited) return status(404, { error: `không có cue ${params.cueId}` })
 
 		await writeSubtitles(params.id, subtitles)

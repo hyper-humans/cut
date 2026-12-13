@@ -32,8 +32,9 @@ export function validateCueText(raw: unknown): { ok: true; text: string } | { ok
 
 // Sửa CHỈ text 1 cue (timing giữ nguyên — provenance sạch, merge/split/sửa
 // timing → 400 ở route): normalizeText (text canonical NFC + collapse — mọi
-// phép đếm trên NFC, spec §4.6) + re-derive lines (line split 4 tầng, ≤ 2
-// dòng) + cps recompute trên duration cũ; flags giữ nguyên trừ CPS_VIOLATION
+// phép đếm trên NFC, spec §4.6) + re-derive lines (line split theo tầng, ≤ 2
+// dòng — protectedTerms truyền xuống để cấm cắt giữa term đa token, ticket
+// 07c) + cps recompute trên duration cũ; flags giữ nguyên trừ CPS_VIOLATION
 // recompute trên cps mới; re-ghép textFinal segment cha TỪ cues sau sửa (dub
 // TTS và phụ đề luôn cùng một bản text). Trả {cue, textFinal}; cueId lạ →
 // null (caller map 404). Mutate subtitles in place — caller writeSubtitles
@@ -42,13 +43,14 @@ export function applyCueTextEdit(
 	subtitles: SubtitlesFile,
 	cueId: string,
 	text: string,
-	constraints: SubtitleConstraint
+	constraints: SubtitleConstraint,
+	protectedTerms: readonly string[] = []
 ): { cue: SubtitleCue; textFinal: string } | null {
 	const cue = subtitles.cues.find((c) => c.id === cueId)
 	if (!cue) return null
 
 	cue.text = normalizeText(text)
-	cue.lines = splitCueLines(cue.text, constraints.maxCharsPerLine)
+	cue.lines = splitCueLines(cue.text, constraints.maxCharsPerLine, protectedTerms)
 	cue.cps = computeCps(charLen(cue.text), cue.start, cue.end)
 	// flags: giữ nguyên (timing không đổi) — CPS_VIOLATION recompute trên ngưỡng
 	// flag riêng cpsFlagThreshold (ticket 06 — tách budget/flag; budget cps 17

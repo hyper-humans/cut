@@ -88,6 +88,7 @@ interface CueDraft {
   segmentId: string;
   textFinal: string; // NFC + collapse — canonical cue text
   window: SpeechWindow; // word anchor của chunk
+  protectedTerms: string[]; // vi của termbase hits theo segment — cấm cắt giữa term đa token (07c)
 }
 
 // 1 segment chuẩn bị build — chunk resolution xong trước polish
@@ -374,13 +375,17 @@ export const buildSubtitlesStage: StageExecutor = {
 
     // ── Phase timing (MỘT call toàn cục — chống đè kể cả khác segment) ─────
     await ctx.setPhase("timing");
-    const drafts: CueDraft[] = builds.flatMap((build) =>
-      build.chunks.map((chunk, i) => ({
+    const drafts: CueDraft[] = builds.flatMap((build) => {
+      // Term protection (07c): vi của termbase hits theo segment — gap nằm
+      // giữa 2 từ của 1 term match bị đẩy xuống tier 4 của line split
+      const protectedTerms = findTermHits(build.zhText, terms.entries).map((h) => h.vi);
+      return build.chunks.map((chunk, i) => ({
         segmentId: build.segmentId,
         textFinal: build.textFinals[i],
         window: chunk.window,
-      })),
-    );
+        protectedTerms,
+      }));
+    });
     const timing = assignCueTiming(
       drafts.map((d) => ({ window: d.window, chars: charLen(d.textFinal) })),
       { fps, videoDuration },
@@ -402,7 +407,7 @@ export const buildSubtitlesStage: StageExecutor = {
           id: `cue-${String(cueCounter).padStart(3, "0")}`,
           segmentId: draft.segmentId,
           text: draft.textFinal,
-          lines: splitCueLines(draft.textFinal, constraints.maxCharsPerLine),
+          lines: splitCueLines(draft.textFinal, constraints.maxCharsPerLine, draft.protectedTerms),
           start: timing[i].start,
           end: timing[i].end,
           cps: timing[i].cps,
