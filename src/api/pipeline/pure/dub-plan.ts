@@ -3,15 +3,9 @@
 // segment, merge forward-only, estDur chỉ để flag — KHÔNG trim/split (v1).
 // Pure compute — không fs/db/Elysia; executor (stages/dub-plan.ts) lo IO.
 import { cpsTTSFor, type ResolvedProjectConfig } from '../../config/global-config'
+import { FOREIGN_CHARS_PATTERN } from './foreign-chars'
 import { speechWindow } from './cue-timing'
 import type { DubPlan, DubPlanFlag, DubUnit, SubtitleCue, SubtitleSegment, TranscriptSegment } from '../types'
-
-// ── FOREIGN_CHARS — ký tự ngoài Latin mở rộng (zh-leak, mềm không halt) ─────
-// Phạm vi: CJK radicals/symbols/punctuation (2E80–303F), bopomofo/kana
-// (3100–31FF), CJK ideographs + ext (3400–9FFF), compatibility (F900–FAFF),
-// hangul (AC00–D7AF). Tiếng Việt Latin Extended (1E00–1EFF) sạch.
-export const FOREIGN_CHARS_PATTERN =
-	/[\u2E80-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF]/
 
 export interface PlanUnitConfig {
 	minUnitDur: number

@@ -1,6 +1,6 @@
 // Stage build_subtitles (ticket 06 — spec pipeline-step-spec §4.6): cue engine
 // write-to-fit, 5 phases prepare | polish | split | timing | serialize.
-//   prepare  — NFC-normalize textLiteral; timeBudget = word đầu .start → word
+//   prepare  — NFC-normalize literal; timeBudget = word đầu .start → word
 //              cuối .end (speech window); charBudget = floor(cps × timeBudget ×
 //              0.9) (0.9 hard constant; cps từ subtitles.constraints.<targetLanguage>
 //              fallback vi).
@@ -59,7 +59,7 @@ const POLISH_MAX_ATTEMPTS = 2; // retry trong run của polish (Phụ lục A)
 export interface PreparedSegment {
   segmentId: string;
   zhText: string; // nguyên văn — polish prompt
-  textLiteral: string; // đã NFC + collapse whitespace
+  literal: string; // đã NFC + collapse whitespace
   timeBudget: number; // speech window giây — word đầu .start → word cuối .end
   window: { start: number; end: number };
   charBudget: number;
@@ -68,14 +68,14 @@ export interface PreparedSegment {
 export function prepareSegment(
   segmentId: string,
   zhText: string,
-  textLiteral: string,
+  literal: string,
   window: { start: number; end: number },
   cps: number,
 ): PreparedSegment {
-  const text = normalizeText(textLiteral);
+  const text = normalizeText(literal);
   const timeBudget = Math.max(0, window.end - window.start);
   const charBudget = Math.floor(cps * timeBudget * CHAR_BUDGET_FACTOR);
-  return { segmentId, zhText, textLiteral: text, timeBudget, window, charBudget };
+  return { segmentId, zhText, literal: text, timeBudget, window, charBudget };
 }
 
 // ── Polish ──────────────────────────────────────────────────────────────────
@@ -91,7 +91,7 @@ export interface PolishPromptInput {
   sourceLanguage: string;
   targetLanguage: string;
   zhText: string;
-  textLiteral: string;
+  literal: string;
   theme: string; // Theme — inject mọi polish call (bối cảnh thể loại, register)
   stylePrompt: string | null;
   charBudget: number;
@@ -125,7 +125,7 @@ export function buildPolishPrompt(input: PolishPromptInput): string {
   lines.push(`Nguyên văn tiếng ${input.sourceLanguage} (giữ đúng ý):`);
   lines.push(input.zhText);
   lines.push("Bản dịch hiện tại:");
-  lines.push(input.textLiteral);
+  lines.push(input.literal);
   lines.push("");
   lines.push(
     `CHAR BUDGET TỐI ĐA: ${input.charBudget} ký tự (khoảng trắng tính) — bản chốt PHẢI ≤ budget.`,
@@ -261,7 +261,7 @@ export const buildSubtitlesStage: StageExecutor = {
         prepareSegment(
           seg.segmentId,
           match.text,
-          seg.textLiteral,
+          seg.literal,
           speechWindow(match),
           constraints.cps,
         ),
@@ -295,7 +295,7 @@ export const buildSubtitlesStage: StageExecutor = {
                   sourceLanguage: ctx.config.sourceLanguage,
                   targetLanguage: ctx.config.targetLanguage,
                   zhText: seg.zhText,
-                  textLiteral: seg.textLiteral,
+                  literal: seg.literal,
                   theme: theme.text,
                   stylePrompt: ctx.config.stylePrompt,
                   charBudget: budget,
@@ -325,7 +325,7 @@ export const buildSubtitlesStage: StageExecutor = {
             }
             // giữ NGUYÊN value (NFC từ parseTextFinal) — \n là marks cắt cue,
             // normalize collapse ở split phase; kiểm budget trên bản đã collapse
-            seg.textLiteral = value;
+            seg.literal = value;
             if (charLen(normalizeText(value)) > seg.charBudget) {
               // vẫn vượt sau retry → flag, KHÔNG cắt từ bằng code
               polishFlagBySegment.set(seg.segmentId, "CPS_VIOLATION");
@@ -343,7 +343,7 @@ export const buildSubtitlesStage: StageExecutor = {
     }
     const splitBySegment = new Map<string, { textFinal: string; cues: SplitCue[] }>();
     for (const seg of prepared) {
-      const textFinal = seg.textLiteral;
+      const textFinal = seg.literal;
       const n = cueCount(
         charLen(textFinal),
         seg.timeBudget,

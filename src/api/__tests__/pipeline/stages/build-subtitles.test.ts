@@ -138,7 +138,7 @@ afterEach(async () => {
 
 interface CtxOpts {
   transcript?: Transcript;
-  translation?: Array<{ segmentId: string; textLiteral: string }>;
+  translation?: Array<{ segmentId: string; literal: string }>;
   terms?: TermEntry[];
   metadata?: { duration: number; fps: number };
   provider?: ProviderEntry | null;
@@ -167,7 +167,7 @@ async function makeCtx(opts: CtxOpts = {}): Promise<StageContext> {
   } else {
     await writeFile(
       path.join(dir, "translation.json"),
-      JSON.stringify({ segments: [{ segmentId: "seg-001", textLiteral: "Tiểu Mỹ đến giang hồ" }] }),
+      JSON.stringify({ segments: [{ segmentId: "seg-001", literal: "Tiểu Mỹ đến giang hồ" }] }),
     );
   }
   if (opts.terms !== undefined) {
@@ -246,7 +246,7 @@ const phaseOf = (error: unknown): string => (error as Error & { phase?: string }
 describe("buildSubtitlesStage — polish luôn chạy (fast-path đã bỏ)", () => {
   test("Segment khít charBudget KHÔNG stylePrompt vẫn qua LLM polish (fake transport thấy call)", async () => {
     replies = [finalOf("Tiểu Mỹ một mình bước vào giang hồ")];
-    const ctx = await makeCtx({}); // textLiteral 20 ký tự ≤ charBudget 73, stylePrompt null
+    const ctx = await makeCtx({}); // literal 20 ký tự ≤ charBudget 73, stylePrompt null
     await buildSubtitlesStage.run(ctx);
     expect(callCount).toBe(1); // spy: polish chạy cả khi khít budget
     expect(phases).toEqual(["prepare", "polish", "split", "timing", "serialize"]);
@@ -267,20 +267,20 @@ describe("buildSubtitlesStage — polish luôn chạy (fast-path đã bỏ)", ()
     expect(srt).toContain("Tiểu Mỹ một mình bước vào giang hồ");
   });
 
-  test("textLiteral NFD → textFinal NFC (qua polish LLM — parseTextFinal normalize)", async () => {
+  test("literal NFD → textFinal NFC (qua polish LLM — parseTextFinal normalize)", async () => {
     const nfd = "Tiểu Mỹ đến giang hồ".normalize("NFD");
     replies = [finalOf("Tiểu Mỹ đến giang hồ".normalize("NFD"))]; // LLM trả NFD cũng được NFC
-    const ctx = await makeCtx({ translation: [{ segmentId: "seg-001", textLiteral: nfd }] });
+    const ctx = await makeCtx({ translation: [{ segmentId: "seg-001", literal: nfd }] });
     await buildSubtitlesStage.run(ctx);
     const artifact = await readArtifact();
     expect(artifact.segments[0].textFinal).toBe("Tiểu Mỹ đến giang hồ");
     expect(callCount).toBe(1);
   });
 
-  test("textLiteral vượt charBudget mà stylePrompt rỗng → vẫn gọi LLM", async () => {
+  test("literal vượt charBudget mà stylePrompt rỗng → vẫn gọi LLM", async () => {
     const long = "từ".repeat(40); // 80 ký tự > 73
     replies = [finalOf("ngắn")];
-    const ctx = await makeCtx({ translation: [{ segmentId: "seg-001", textLiteral: long }] });
+    const ctx = await makeCtx({ translation: [{ segmentId: "seg-001", literal: long }] });
     await buildSubtitlesStage.run(ctx);
     expect(callCount).toBe(1);
     const artifact = await readArtifact();
@@ -306,7 +306,7 @@ describe("buildPolishPrompt", () => {
     sourceLanguage: "zh",
     targetLanguage: "vi",
     zhText: "小美去了江湖",
-    textLiteral: "Tiểu Mỹ đến giang hồ",
+    literal: "Tiểu Mỹ đến giang hồ",
     theme: "Võ hiệp cổ trang",
     stylePrompt: null,
     charBudget: 73,
@@ -314,7 +314,7 @@ describe("buildPolishPrompt", () => {
     hits: [],
   };
 
-  test("mandate expressiveness — reflect trên textLiteral: calque/cứng/word-by-word + ưu tiên tự nhiên", () => {
+  test("mandate expressiveness — reflect trên literal: calque/cứng/word-by-word + ưu tiên tự nhiên", () => {
     const prompt = buildPolishPrompt(baseInput);
     expect(prompt).toContain("MANDATE EXPRESSIVENESS");
     expect(prompt).toContain("calque");
@@ -365,7 +365,7 @@ describe("buildPolishPrompt", () => {
 // ── Polish qua LLM ──────────────────────────────────────────────────────────
 
 describe("buildSubtitlesStage — polish (1 call/segment, maxAttempts 2)", () => {
-  test("stylePrompt non-empty → 1 call; prompt chứa nguyên văn zh + textLiteral + style + charBudget + hits", async () => {
+  test("stylePrompt non-empty → 1 call; prompt chứa nguyên văn zh + literal + style + charBudget + hits", async () => {
     replies = [finalOf("Tiểu Mỹ độc hành giang hồ")];
     const ctx = await makeCtx({
       stylePrompt: "giọng hài hước",
@@ -378,7 +378,7 @@ describe("buildSubtitlesStage — polish (1 call/segment, maxAttempts 2)", () =>
     await buildSubtitlesStage.run(ctx);
     expect(callCount).toBe(1);
     expect(calls[0].user).toContain("小美去了江湖"); // nguyên văn zh
-    expect(calls[0].user).toContain("Tiểu Mỹ đến giang hồ"); // textLiteral
+    expect(calls[0].user).toContain("Tiểu Mỹ đến giang hồ"); // literal
     expect(calls[0].user).toContain("giọng hài hước"); // stylePrompt
     expect(calls[0].user).toContain("73"); // charBudget
     expect(calls[0].user).toContain("- 小美 = Tiểu Mỹ"); // termbase hits
@@ -424,8 +424,8 @@ describe("buildSubtitlesStage — polish (1 call/segment, maxAttempts 2)", () =>
     const ctx = await makeCtx({
       transcript,
       translation: [
-        { segmentId: "seg-001", textLiteral: "một" },
-        { segmentId: "seg-002", textLiteral: "hai" },
+        { segmentId: "seg-001", literal: "một" },
+        { segmentId: "seg-002", literal: "hai" },
       ],
       stylePrompt: "x",
     });
@@ -481,7 +481,7 @@ describe("buildSubtitlesStage — cue split (marks LLM, DP repair, line split)",
     replies = [finalOf(`${p1}\n${p2}`)];
     const ctx = await makeCtx({
       transcript,
-      translation: [{ segmentId: "seg-001", textLiteral: longLiteral }],
+      translation: [{ segmentId: "seg-001", literal: longLiteral }],
       stylePrompt: "x",
     });
     await buildSubtitlesStage.run(ctx);
@@ -503,7 +503,7 @@ describe("buildSubtitlesStage — cue split (marks LLM, DP repair, line split)",
     replies = [finalOf(`${p1}\n${p2}\nthừa`)];
     const ctx = await makeCtx({
       transcript,
-      translation: [{ segmentId: "seg-001", textLiteral: longLiteral }],
+      translation: [{ segmentId: "seg-001", literal: longLiteral }],
       stylePrompt: "x",
     });
     await buildSubtitlesStage.run(ctx);
@@ -520,7 +520,7 @@ describe("buildSubtitlesStage — cue split (marks LLM, DP repair, line split)",
     replies = [finalOf(text)];
     const ctx = await makeCtx({
       transcript,
-      translation: [{ segmentId: "seg-001", textLiteral: text }],
+      translation: [{ segmentId: "seg-001", literal: text }],
       stylePrompt: "x",
     });
     await buildSubtitlesStage.run(ctx);
@@ -537,7 +537,7 @@ describe("buildSubtitlesStage — cue split (marks LLM, DP repair, line split)",
     replies = [finalOf(`${p1}\n${p2}`)];
     const ctx = await makeCtx({
       transcript,
-      translation: [{ segmentId: "seg-001", textLiteral: longLiteral }],
+      translation: [{ segmentId: "seg-001", literal: longLiteral }],
       stylePrompt: "x",
     });
     await buildSubtitlesStage.run(ctx);
@@ -586,7 +586,7 @@ describe("buildSubtitlesStage — fail phase prepare", () => {
   });
 
   test("translation segmentId không khớp transcript → throw phase prepare", async () => {
-    const ctx = await makeCtx({ translation: [{ segmentId: "seg-999", textLiteral: "x" }] });
+    const ctx = await makeCtx({ translation: [{ segmentId: "seg-999", literal: "x" }] });
     const error = await buildSubtitlesStage.run(ctx).catch((e: unknown) => e);
     expect(phaseOf(error)).toBe("prepare");
   });

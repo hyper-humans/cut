@@ -93,7 +93,7 @@ export interface Transcript {
 // transcript qua segmentId (nguyên tắc 10 pipeline-step-spec)
 export interface TranslationSegment {
 	segmentId: string // tham chiếu TranscriptSegment.id
-	textLiteral: string // bản dịch trung thực — textFinal là việc của build_subtitles
+	literal: string // bản dịch trung thực — textFinal là việc của build_subtitles
 }
 
 // translation.json — output translate

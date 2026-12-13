@@ -79,8 +79,8 @@ Tốc độ đọc phụ đề đo theo ký tự trên mỗi giây hiển thị;
 **Time budget**:
 Window thời gian tối đa một **Segment** được dùng để hiển thị/đọc, tính từ timing (word timestamps) của speech gốc — **textFinal** được viết để vừa window này thay vì align text vào audio.
 
-**textLiteral / textFinal**:
-Hai lớp text của một **Segment**: textLiteral là bản dịch trung thực (output Translate — chỉ làm checkpoint/re-run, không hiển thị); textFinal là bản trau chuốt theo style + condensation (output Build subtitles) — thứ được hiển thị và đọc.
+**literal / textFinal**:
+Hai lớp text của một **Segment**: literal là bản dịch trung thực (output Translate — checkpoint/re-run; xem để đánh giá trong review panel của step Translate nhưng không bao giờ lên phụ đề/lồng tiếng); textFinal là bản trau chuốt theo style + condensation (output Build subtitles) — thứ được hiển thị và đọc.
 
 **Write-to-fit**:
 Cách sinh **textFinal**: timing neo vào window speech gốc, LLM được cho char budget (CPS × **Time budget**) và viết text vừa budget. Không align text dịch vào audio trong v1.

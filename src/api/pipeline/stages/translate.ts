@@ -11,11 +11,11 @@
 // exact substring match `word` (từ terms.json) trên text của segment → inject
 // CHỈ các hit (word = vi, lệnh BẮT BUỘC dùng đúng); termbase rỗng hoặc không
 // hit → dịch tự do theo nguyên tắc sát nghĩa + Policy (không phải dịch trôi).
-// Response structured output chỉ {textLiteral} — segmentId do request quy định,
+// Response structured output chỉ {literal} — segmentId do request quy định,
 // LLM không trả lại (map kết quả theo thứ tự request). Enforcement chỉ prompt —
 // KHÔNG code post-check, không corrective retry, không flag vi phạm (quyết
 // user đã lock). Artifact translation.json = {segments: [{segmentId,
-// textLiteral}]} — không timing (mọi consumer tra transcript qua segmentId).
+// literal}]} — không timing (mọi consumer tra transcript qua segmentId).
 // Phases: load | translate. Retry tối đa 3 attempt trong run (transient + JSON
 // hỏng) nằm trong adapter LLM; vẫn hỏng → throw phase → engine ghi error file
 // + HALT. Re-run cả step, không per-call cache.
@@ -36,18 +36,18 @@ export function findTermHits(segmentText: string, entries: TermEntry[]): TermEnt
 	return entries.filter((e) => e.word.length > 0 && segmentText.includes(e.word))
 }
 
-// ── Structured output contract {textLiteral} ────────────────────────────────
+// ── Structured output contract {literal} ────────────────────────────────────
 
-// Parse JSON thô thành textLiteral — throw → attempt hỏng (JSON hỏng/shape sai
+// Parse JSON thô thành literal — throw → attempt hỏng (JSON hỏng/shape sai
 // tính 1 attempt). Shape-only: string rỗng vẫn hợp lệ (không enforcement nội
 // dung — quyết user đã lock).
-export function parseTextLiteral(raw: unknown): string {
+export function parseLiteral(raw: unknown): string {
 	if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
-		throw new Error('structured output không phải object {textLiteral}')
+		throw new Error('structured output không phải object {literal}')
 	}
-	const { textLiteral } = raw as Record<string, unknown>
-	if (typeof textLiteral !== 'string') throw new Error('structured output thiếu textLiteral (string)')
-	return textLiteral
+	const { literal } = raw as Record<string, unknown>
+	if (typeof literal !== 'string') throw new Error('structured output thiếu literal (string)')
+	return literal
 }
 
 // ── Prompt per segment — mandate faithfulness (spec §4.5 revise, ticket 04) ──
@@ -57,7 +57,7 @@ export function parseTextLiteral(raw: unknown): string {
 // trong câu chữ persona). Hán Việt Policy inject qua module dùng chung (chỉ
 // zh→vi, module tự trả ''); Theme section inject khi có (bối cảnh chung,
 // register thống nhất toàn video). Giữ nguyên plumbing hiện có: Termbase hits
-// BẮT BUỘC, nguyên văn câu trước/sau, 1 câu/call, JSON {"textLiteral"}.
+// BẮT BUỘC, nguyên văn câu trước/sau, 1 câu/call, JSON {"literal"}.
 
 const SYSTEM_PROMPT =
 	'Bạn là dịch giả phụ đề chuyên nghiệp. Chỉ trả về JSON, không giải thích thêm.'
@@ -131,7 +131,7 @@ export function buildUserPrompt(input: TranslatePromptInput): string {
 		'Câu cần dịch:',
 		input.text,
 		'',
-		'Trả về JSON đúng dạng {"textLiteral": "<bản dịch>"} — chỉ có trường textLiteral, không thêm trường nào khác.'
+		'Trả về JSON đúng dạng {"literal": "<bản dịch>"} — chỉ có trường literal, không thêm trường nào khác.'
 	)
 	return lines.join('\n')
 }
@@ -195,7 +195,7 @@ export const translateStage: StageExecutor = {
 								next: i < transcript.segments.length - 1 ? transcript.segments[i + 1]?.text : undefined,
 								hits: findTermHits(segment.text, terms.entries)
 							}),
-							parse: parseTextLiteral,
+							parse: parseLiteral,
 							label: segment.id,
 							onLog: ctx.publishLog,
 							maxAttempts: LLM_MAX_ATTEMPTS
@@ -216,7 +216,7 @@ export const translateStage: StageExecutor = {
 		const translation: TranslationFile = {
 			segments: transcript.segments.map((segment, i) => ({
 				segmentId: segment.id,
-				textLiteral: results[i]?.value ?? ''
+				literal: results[i]?.value ?? ''
 			}))
 		}
 		await Bun.write(translationPath(ctx.projectId), JSON.stringify(translation, null, 2))

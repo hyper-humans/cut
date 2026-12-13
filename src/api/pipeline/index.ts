@@ -11,6 +11,7 @@ import { pipelineStopAll } from './stop-all'
 import { stageErrorGet } from './stage-error'
 import { stageRun } from './stage-run'
 import { stageStop } from './stage-stop'
+import { translationGet } from './translation'
 
 export const pipeline = new Elysia({ name: 'pipeline' })
 	.use(pipelineStart)
@@ -20,3 +21,4 @@ export const pipeline = new Elysia({ name: 'pipeline' })
 	.use(pipelineStopAll)
 	.use(stageErrorGet)
 	.use(metadataGet)
+	.use(translationGet)

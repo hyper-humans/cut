@@ -1,8 +1,8 @@
 // Tests stage translate (ticket 05 — spec pipeline-step-spec §4.5): 1 segment
 // = 1 call song song theo concurrency, prompt kèm nguyên văn câu trước/sau
 // (không kèm bản dịch), term retrieval exact substring inject chỉ hits với lệnh
-// BẮT BUỘC, response chỉ {textLiteral} map theo thứ tự request, artifact
-// {segments: [{segmentId, textLiteral}]} không timing, hết 3 attempt → throw
+// BẮT BUỘC, response chỉ {literal} map theo thứ tự request, artifact
+// {segments: [{segmentId, literal}]} không timing, hết 3 attempt → throw
 // phase 'translate' (engine HALT + errors/translate.json). Mock LLM Bun.serve
 // — không cần key thật; phần stage-level không đụng DB (ctx dựng tay), phần
 // engine-level dùng DB dev với cleanup đúng rows mình tạo.
@@ -19,7 +19,7 @@ import { activeRunExists, evaluate, resetEngineForTests, runStage, waitForIdle }
 import { clearProjectBusForTests } from '@api/pipeline/events'
 import { stageOutputs, type StageId } from '@api/pipeline/graph'
 import type { TermEntry, Transcript } from '@api/pipeline/types'
-import { buildUserPrompt, findTermHits, parseTextLiteral, translateStage } from '@api/pipeline/stages/translate'
+import { buildUserPrompt, findTermHits, parseLiteral, translateStage } from '@api/pipeline/stages/translate'
 
 // ── Mock LLM server ─────────────────────────────────────────────────────────
 
@@ -69,7 +69,7 @@ beforeEach(() => {
 })
 
 const chat = (content: string) => ({ choices: [{ message: { role: 'assistant', content } }] })
-const literal = (textLiteral: string) => chat(JSON.stringify({ textLiteral }))
+const literal = (text: string) => chat(JSON.stringify({ literal: text }))
 
 // ── Fixture transcript + terms + fake StageContext (không DB) ───────────────
 
@@ -159,7 +159,7 @@ async function makeCtx(
 
 const artifactPath = () => path.join(tempDir, PID, 'translation.json')
 
-const readArtifact = async (): Promise<{ segments: Array<{ segmentId: string; textLiteral: string }> }> =>
+const readArtifact = async (): Promise<{ segments: Array<{ segmentId: string; literal: string }> }> =>
 	JSON.parse(await readFile(artifactPath(), 'utf8'))
 
 const phaseOf = (error: unknown): string => (error as Error & { phase?: string }).phase ?? ''
@@ -185,19 +185,19 @@ describe('findTermHits', () => {
 	})
 })
 
-// ── parseTextLiteral — structured output contract {textLiteral} ─────────────
+// ── parseLiteral — structured output contract {literal} ─────────────
 
-describe('parseTextLiteral', () => {
-	test('object {textLiteral: string} → string', () => {
-		expect(parseTextLiteral({ textLiteral: 'Tiểu Mỹ đến giang hồ' })).toBe('Tiểu Mỹ đến giang hồ')
-		expect(parseTextLiteral({ textLiteral: '' })).toBe('') // shape-only — không enforcement nội dung
+describe('parseLiteral', () => {
+	test('object {literal: string} → string', () => {
+		expect(parseLiteral({ literal: 'Tiểu Mỹ đến giang hồ' })).toBe('Tiểu Mỹ đến giang hồ')
+		expect(parseLiteral({ literal: '' })).toBe('') // shape-only — không enforcement nội dung
 	})
-	test('thiếu textLiteral / sai kiểu / không phải object → throw (tính 1 attempt)', () => {
-		expect(() => parseTextLiteral({ wrong: 'x' })).toThrow()
-		expect(() => parseTextLiteral({ textLiteral: 42 })).toThrow()
-		expect(() => parseTextLiteral(['x'])).toThrow()
-		expect(() => parseTextLiteral('text')).toThrow()
-		expect(() => parseTextLiteral(null)).toThrow()
+	test('thiếu literal / sai kiểu / không phải object → throw (tính 1 attempt)', () => {
+		expect(() => parseLiteral({ wrong: 'x' })).toThrow()
+		expect(() => parseLiteral({ literal: 42 })).toThrow()
+		expect(() => parseLiteral(['x'])).toThrow()
+		expect(() => parseLiteral('text')).toThrow()
+		expect(() => parseLiteral(null)).toThrow()
 	})
 })
 
@@ -218,7 +218,7 @@ describe('buildUserPrompt', () => {
 		expect(withHits).toContain('- 小美 = Tiểu Mỹ')
 		expect(withHits).toContain('- 江湖 = giang hồ')
 		expect(withHits).toContain('小美去了江湖')
-		expect(withHits).toContain('{"textLiteral"')
+		expect(withHits).toContain('{"literal"')
 
 		const noHits = buildUserPrompt({ sourceLanguage: 'zh', targetLanguage: 'vi', text: '今天天气好', hits: [] })
 		expect(noHits).not.toContain('BẮT BUỘC')
@@ -291,7 +291,7 @@ describe('buildUserPrompt', () => {
 		expect(noTheme).not.toContain('Theme của video')
 	})
 
-	test('mandate mới + plumbing hiện có cùng trong 1 prompt: hits BẮT BUỘC + prev/next + JSON textLiteral', () => {
+	test('mandate mới + plumbing hiện có cùng trong 1 prompt: hits BẮT BUỘC + prev/next + JSON literal', () => {
 		const prompt = buildUserPrompt({
 			sourceLanguage: 'zh',
 			targetLanguage: 'vi',
@@ -310,7 +310,7 @@ describe('buildUserPrompt', () => {
 		expect(prompt).toContain('Câu sau: 江湖从此不平')
 		expect(prompt).toContain('Câu cần dịch:')
 		expect(prompt).toContain('他见到美姐')
-		expect(prompt).toContain('{"textLiteral"')
+		expect(prompt).toContain('{"literal"')
 	})
 })
 
@@ -433,13 +433,13 @@ describe('translateStage — ghép kết quả theo thứ tự request', () => {
 		const artifact = await readArtifact()
 		expect(artifact).toEqual({
 			segments: [
-				{ segmentId: 'seg-001', textLiteral: 'D1' },
-				{ segmentId: 'seg-002', textLiteral: 'D2' },
-				{ segmentId: 'seg-003', textLiteral: 'D3' }
+				{ segmentId: 'seg-001', literal: 'D1' },
+				{ segmentId: 'seg-002', literal: 'D2' },
+				{ segmentId: 'seg-003', literal: 'D3' }
 			]
 		})
-		// shape chốt — không timing: mỗi phần tử đúng 2 trường segmentId + textLiteral
-		for (const seg of artifact.segments) expect(Object.keys(seg).sort()).toEqual(['segmentId', 'textLiteral'])
+		// shape chốt — không timing: mỗi phần tử đúng 2 trường literal + segmentId
+		for (const seg of artifact.segments) expect(Object.keys(seg).sort()).toEqual(['literal', 'segmentId'])
 	})
 })
 
@@ -455,7 +455,7 @@ describe('translateStage — retry JSON hỏng + log per attempt', () => {
 		const ctx = await makeCtx()
 		await translateStage.run(ctx)
 		expect(hits).toBe(2)
-		expect(await readArtifact()).toEqual({ segments: [{ segmentId: 'seg-001', textLiteral: 'bản dịch' }] })
+		expect(await readArtifact()).toEqual({ segments: [{ segmentId: 'seg-001', literal: 'bản dịch' }] })
 		expect(logs.some((l) => l.includes('seg-001') && l.includes('attempt=1') && l.includes('fail'))).toBe(true)
 		expect(logs.some((l) => l.includes('seg-001') && l.includes('attempt=2') && l.includes('ok'))).toBe(true)
 	})
@@ -625,8 +625,8 @@ describe('translate qua engine — done + HALT', () => {
 		const artifact = JSON.parse(await readFile(path.join(tempDir, pid, 'translation.json'), 'utf8'))
 		expect(artifact).toEqual({
 			segments: [
-				{ segmentId: 'seg-001', textLiteral: 'Tiểu Mỹ đến giang hồ' },
-				{ segmentId: 'seg-002', textLiteral: 'Cô ấy gặp Đoạn Dự' }
+				{ segmentId: 'seg-001', literal: 'Tiểu Mỹ đến giang hồ' },
+				{ segmentId: 'seg-002', literal: 'Cô ấy gặp Đoạn Dự' }
 			]
 		})
 	})

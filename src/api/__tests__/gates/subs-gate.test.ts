@@ -145,8 +145,8 @@ async function writeSubtitlesFixture(pid: string): Promise<void> {
 	await put(pid, 'theme.json', JSON.stringify({ text: 'Phim cổ trang võ hiệp — Tiểu Mỹ gặp Đoạn Dự.' }))
 	await put(pid, 'translation.json', JSON.stringify({
 		segments: [
-			{ segmentId: 'seg-001', textLiteral: 'Tiểu Mỹ đến giang hồ gặp Đoạn Dự' },
-			{ segmentId: 'seg-002', textLiteral: 'Bóng đêm bao trùm' }
+			{ segmentId: 'seg-001', literal: 'Tiểu Mỹ đến giang hồ gặp Đoạn Dự' },
+			{ segmentId: 'seg-002', literal: 'Bóng đêm bao trùm' }
 		]
 	}))
 	await put(pid, 'metadata.json', JSON.stringify({

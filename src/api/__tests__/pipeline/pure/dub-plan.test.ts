@@ -8,7 +8,8 @@ import { describe, expect, test } from 'bun:test'
 
 import type { SubtitleCue, SubtitleSegment, TranscriptSegment, TranscriptWord } from '@api/pipeline/types'
 
-import { FOREIGN_CHARS_PATTERN, planDubUnits } from '@api/pipeline/pure/dub-plan'
+import { planDubUnits } from '@api/pipeline/pure/dub-plan'
+import { FOREIGN_CHARS_PATTERN } from '@api/pipeline/pure/foreign-chars'
 
 // ── Fixtures ────────────────────────────────────────────────────────────────
 

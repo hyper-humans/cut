@@ -150,6 +150,16 @@ export async function getCues(id: string) {
 export type CuesResponse = NonNullable<Awaited<ReturnType<typeof getCues>>>
 export type CueView = CuesResponse['cues'][number]
 
+// GET /api/projects/:id/translation — view review bản dịch: join transcript +
+// translation per segment (thời gian + nguyên văn + literal + flags mềm server
+// tính); 404 khi translate chưa chạy xong → null.
+export async function getTranslation(id: string) {
+	const { data } = await client.api.projects({ id }).translation.get()
+	return data ?? null
+}
+export type TranslationResponse = NonNullable<Awaited<ReturnType<typeof getTranslation>>>
+export type TranslationViewSegment = TranslationResponse['segments'][number]
+
 // POST /api/projects/:id/gates/subs/approve — không body (regen vi.srt
 // server-side); 409 cùng nghĩa termbase.
 export async function approveSubs(id: string): Promise<'ok' | 'conflict' | 'error'> {

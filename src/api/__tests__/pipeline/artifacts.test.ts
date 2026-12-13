@@ -13,6 +13,7 @@ import {
 	readStageError,
 	readSubtitles,
 	readTheme,
+	readTranslation,
 	removeArtifactRel,
 	removeDirRel,
 	removeStageError,
@@ -96,6 +97,32 @@ describe('theme.json — Theme artifact extract_terms (translate-quality 03)', (
 		const valid: ThemeFile = { text: 'Video cổ trang tu tiên, giọng kể hào hùng.' }
 		await writeFile(path.join(dir, 'theme.json'), JSON.stringify(valid))
 		expect(await readTheme(pid)).toEqual(valid)
+	})
+})
+
+describe('translation.json — translate output (ADR 0003: field literal)', () => {
+	test('readTranslation: thiếu / parse hỏng / shape cũ textLiteral / entry thiếu literal → null; shape mới → trả file', async () => {
+		expect(await readTranslation(pid)).toBeNull()
+
+		const dir = path.join(tempDir, pid)
+		await mkdir(dir, { recursive: true })
+		await writeFile(path.join(dir, 'translation.json'), 'không phải json')
+		expect(await readTranslation(pid)).toBeNull()
+
+		// shape cũ trước ADR 0003 — không migrate, coi như artifact hỏng (re-run
+		// translate là con đường sinh lại đúng shape)
+		await writeFile(
+			path.join(dir, 'translation.json'),
+			JSON.stringify({ segments: [{ segmentId: 'seg-001', textLiteral: 'bản dịch' }] })
+		)
+		expect(await readTranslation(pid)).toBeNull()
+
+		await writeFile(path.join(dir, 'translation.json'), JSON.stringify({ segments: [{ segmentId: 'seg-001' }] }))
+		expect(await readTranslation(pid)).toBeNull() // entry thiếu literal
+
+		const valid = { segments: [{ segmentId: 'seg-001', literal: 'bản dịch' }] }
+		await writeFile(path.join(dir, 'translation.json'), JSON.stringify(valid))
+		expect(await readTranslation(pid)).toEqual(valid)
 	})
 })
 

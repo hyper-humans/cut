@@ -6,6 +6,7 @@ import { mkdir, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import * as path from 'node:path'
 
 import { projectDirPath } from '../shared/project-storage'
+import { isPlainObject } from '../shared/json'
 import type { StageId } from './graph'
 import { stageError } from './spawn'
 import type {
@@ -127,10 +128,17 @@ export async function readTheme(id: string): Promise<ThemeFile | null> {
 
 // ── Translation — translate (ticket 05); consumer build_subtitles (ticket 06) ─
 
-// translation.json — {segments: [{segmentId, textLiteral}]}; parse hỏng/thiếu
-// segments → null
+// translation.json — {segments: [{segmentId, literal}]}; parse hỏng/thiếu
+// segments/entry thiếu literal → null. Check per-entry chặn shape cũ
+// (textLiteral — ADR 0003, không migrate) + file hỏng tay: consumer HALT với
+// message rõ thay vì crash cryptic ở prepareSegment.
 export async function readTranslation(id: string): Promise<TranslationFile | null> {
-	return readJsonArtifact<TranslationFile>(translationPath(id), (parsed) => Array.isArray(parsed.segments))
+	return readJsonArtifact<TranslationFile>(
+		translationPath(id),
+		(parsed) =>
+			Array.isArray(parsed.segments) &&
+			parsed.segments.every((s) => isPlainObject(s) && typeof s.literal === 'string')
+	)
 }
 
 // ── Subtitles — build_subtitles + subs gate (ticket 06) ─────────────────────

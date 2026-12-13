@@ -27,6 +27,7 @@ import { summarizeSnapshot } from './pipeline-badge'
 import { ProjectRail } from './project-rail'
 import { RightPanel } from './right-panel'
 import { StageDetailCard } from './stage-detail-card'
+import { TranslationReviewPanel } from './translation-review-panel'
 import { useProjectDetail } from './use-project-detail'
 import { useProjectsData } from './use-projects-data'
 
@@ -248,6 +249,11 @@ export function ProjectDetailPage(props: {
 										gateState={snapshot.gates.subs}
 										onNotify={notify}
 									/>
+								)}
+								{/* Review bản dịch của translate (cùng pattern gate card — review
+								    sống trong chi tiết step): join transcript + literal + flags */}
+								{selection.stageId === 'translate' && (
+									<TranslationReviewPanel projectId={props.projectId} status={stage.status} />
 								)}
 							</>
 						)
