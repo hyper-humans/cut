@@ -10,7 +10,7 @@ import { subsApproveNotice, subsGateAction } from '@web/projects/subs-gate-actio
 describe('subsGateAction — nút Duyệt vs hint ở footer subs gate', () => {
 	test('awaiting-review → hiện nút Duyệt', () => {
 		const action = subsGateAction('awaiting-review', false, false)
-		expect(action).toEqual({ kind: 'approve', label: 'Duyệt — chạy tiếp' })
+		expect(action).toEqual({ kind: 'approve', label: 'Duyệt' })
 	})
 
 	test('đang gọi API (busy) → label Đang duyệt… (caller vẫn render nút, disable theo busy)', () => {
@@ -37,7 +37,7 @@ describe('subsApproveNotice — feedback sau khi duyệt (đối xứng termbase
 	})
 
 	test('conflict 409 → gate chưa tới lượt hoặc đã approved', () => {
-		expect(subsApproveNotice('conflict')).toContain('409')
+		expect(subsApproveNotice('conflict')).toContain('đã duyệt')
 	})
 
 	test('error → mời thử lại', () => {

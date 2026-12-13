@@ -1,8 +1,9 @@
 // Detail page 3 cột (tickets pipeline-ui 04–06): ProjectRail trái · center
 // (header + mini DAG + chi tiết node đang chọn) · RightPanel phải. State từ
-// useProjectDetail (REST snapshot + SSE); action Start/Re-run/Delete ở page,
-// Approve ở gate card (cần data candidates/cues nó đã load). Banner notify thay toast
-// (chưa có toast primitive — ui/ chỉ có button/input/modal).
+// useProjectDetail (REST snapshot + SSE); action Re-run/Stop/Delete ở page,
+// Approve ở gate card (cần data candidates/cues nó đã load). Run tự start lúc
+// tạo project + re-run theo stage — không có nút Start toàn cục. Banner notify
+// thay toast (chưa có toast primitive — ui/ chỉ có button/input/modal).
 import { useNavigate } from '@tanstack/react-router'
 import { useCallback, useEffect, useState } from 'react'
 
@@ -12,7 +13,6 @@ import {
 	deleteProject,
 	getProjectConfig,
 	rerunStage,
-	startPipeline,
 	stopAllStages,
 	stopStage,
 	type PipelineStage,
@@ -23,6 +23,7 @@ import { DetailHeader } from './detail-header'
 import { artifactProducer } from './pipeline-graph'
 import { DagLegend, PipelineDag } from './pipeline-dag'
 import { GateDetailCard } from './gate-detail-card'
+import { summarizeSnapshot } from './pipeline-badge'
 import { ProjectRail } from './project-rail'
 import { RightPanel } from './right-panel'
 import { StageDetailCard } from './stage-detail-card'
@@ -34,7 +35,6 @@ export function ProjectDetailPage(props: { projectId: string }) {
 	const detail = useProjectDetail(props.projectId)
 	const [config, setConfig] = useState<ProjectConfig | null>(null)
 	const [banner, setBanner] = useState<{ message: string; seq: number } | null>(null)
-	const [startConflict, setStartConflict] = useState(false)
 	// Modal tạo project mở từ nút "Dự án mới" ở đáy rail — overlay sống ở page
 	// (pattern projects-page); onCreated reload list để project mới vào rail.
 	const [creating, setCreating] = useState(false)
@@ -70,19 +70,6 @@ export function ProjectDetailPage(props: { projectId: string }) {
 	}, [props.projectId])
 
 	const project = projects.find((p) => p.id === props.projectId)
-
-	const handleStart = async () => {
-		const result = await startPipeline(props.projectId)
-		if (result === 'ok') {
-			notify('Run bắt đầu — evaluate + dispatch toàn đồ thị.')
-			detail.reload()
-		} else if (result === 'conflict') {
-			setStartConflict(true)
-			setTimeout(() => setStartConflict(false), 4200)
-		} else {
-			notify('Start thất bại — thử lại sau.')
-		}
-	}
 
 	const handleRerun = async (stageId: PipelineStage['stageId']) => {
 		const result = await rerunStage(props.projectId, stageId)
@@ -175,7 +162,14 @@ export function ProjectDetailPage(props: { projectId: string }) {
 
 	return (
 		<div className="flex h-full min-h-0">
-			<ProjectRail projects={projects} currentId={props.projectId} onCreate={() => setCreating(true)} />
+			<ProjectRail
+				projects={projects}
+				currentId={props.projectId}
+				// Summary live từ snapshot SSE — card rail của project đang mở đồng bộ
+				// trạng thái với phần detail (badge list tĩnh lúc mount không nhảy theo)
+				currentPipeline={snapshot ? summarizeSnapshot(snapshot) : null}
+				onCreate={() => setCreating(true)}
+			/>
 			<div className="thin-scroll min-w-0 flex-1 overflow-y-auto bg-slate-50/70 px-5 py-4">
 				<div className="mx-auto max-w-[1100px] space-y-4">
 					<DetailHeader
@@ -183,9 +177,6 @@ export function ProjectDetailPage(props: { projectId: string }) {
 						metadata={detail.metadata}
 						snapshot={snapshot}
 						sseStatus={detail.sseStatus}
-						startBusy={false}
-						startConflict={startConflict}
-						onStart={handleStart}
 						onStopAll={() => void handleStopAll()}
 						onDelete={() => setPendingDelete(true)}
 					/>
@@ -196,9 +187,7 @@ export function ProjectDetailPage(props: { projectId: string }) {
 						<div className="mb-2 flex items-center justify-between gap-2">
 							<h2 className="text-xs font-semibold text-slate-800">
 								Pipeline{' '}
-								<span className="ml-1 font-mono text-[10px] font-normal text-slate-400">
-									11 stage · duyệt terms trong Extract terms · duyệt cue trong Build subtitles
-								</span>
+								<span className="ml-1 font-mono text-[10px] font-normal text-slate-400">11 stage</span>
 							</h2>
 							<DagLegend />
 						</div>

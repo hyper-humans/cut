@@ -80,13 +80,6 @@ export async function getStageError(id: string, stageId: string) {
 }
 export type StageErrorFile = NonNullable<Awaited<ReturnType<typeof getStageError>>>
 
-// POST /api/projects/:id/pipeline/start — 409 run active/uploading → 'conflict'
-// (UI banner, không throw — state hiển thị được).
-export async function startPipeline(id: string): Promise<'ok' | 'conflict' | 'error'> {
-	const { status } = await client.api.projects({ id }).pipeline.start.post()
-	return status === 200 ? 'ok' : status === 409 ? 'conflict' : 'error'
-}
-
 // POST /api/projects/:id/stages/:stageId/run — re-run v2 (pipeline-run-controls
 // 02/03): 409 khi BẤT KỶ stage đang running (body liệt kê danh sách) hoặc
 // project đang uploading. Conflict trả kèm message gốc 409 để banner UI nêu rõ

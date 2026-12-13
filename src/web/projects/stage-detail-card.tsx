@@ -1,9 +1,11 @@
 // Chi tiết STAGE node đang chọn (ticket pipeline-ui 05): tiến độ/phase +
-// progress, nội dung dạng tabs Artifacts | Logs — artifact in/out (mirror
-// tĩnh pipeline-graph.ts; chip có file trên disk click được → preview modal +
-// tải qua /media — bytes trực tiếp, exception Eden như <video> right-panel) và
-// log panel tail SSE (autoscroll trừ khi user đã kéo lên đọc), Error log (GET
-// stages/:stageId/error — envelope ticket backend 02) + nút Re-run.
+// progress, nội dung dạng tabs Logs | Artifacts (Logs đứng trước + mặc định,
+// nút copy log ở góc panel) — artifact in/out là LIST ROW kiểu file explorer
+// (không chip/badge; mirror tĩnh pipeline-graph.ts; hàng có file trên disk
+// click được → preview modal + tải qua /media — bytes trực tiếp, exception
+// Eden như <video> right-panel) và log panel tail SSE (autoscroll trừ khi
+// user đã kéo lên đọc), Error log (GET stages/:stageId/error — envelope
+// ticket backend 02) + nút Re-run.
 import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { getStageError, type PipelineStage, type StageErrorFile } from './api-client'
@@ -23,9 +25,11 @@ const STATUS_LABEL: Record<string, string> = {
 	skipped: 'Skipped'
 }
 
+// Palette chuẩn dùng chung với DAG + badge (running XANH DƯƠNG, done XANH LÁ,
+// failed ĐỎ, stopped amber, pending/skipped xám)
 const STATUS_CHIP: Record<string, string> = {
 	done: 'border-emerald-300 bg-emerald-50 text-emerald-700',
-	running: 'border-indigo-600 bg-indigo-600 text-white',
+	running: 'border-blue-600 bg-blue-600 text-white',
 	failed: 'border-red-300 bg-red-50 text-red-700',
 	stopped: 'border-amber-300 bg-amber-50 text-amber-700',
 	pending: 'border-slate-300 bg-white text-slate-600',
@@ -42,7 +46,7 @@ export function StageDetailCard(props: {
 	inputFile: string | null
 	// outputs.subtitles (project config) — resolve input 'video nguồn' của mux_dub
 	subtitles: boolean
-	// "File có trên disk?" — suy từ status stage sinh ra (project-detail) — chip
+	// "File có trên disk?" — suy từ status stage sinh ra (project-detail) — hàng
 	// ready click được để preview/download
 	artifactReady: (name: string) => boolean
 	// Mirror guard 409 của re-run (pipeline-run-controls 03) — đủ 2 nhánh server:
@@ -99,32 +103,83 @@ export function StageDetailCard(props: {
 		pausedRef.current = panel.scrollTop + panel.clientHeight < panel.scrollHeight - 24
 	}
 
-	// Tabs Artifacts | Logs — mặc định Artifacts (nội dung tĩnh chính của stage)
-	const [tab, setTab] = useState<'artifacts' | 'logs'>('artifacts')
+	// Tabs Logs | Artifacts — tab MẶC ĐỊNH theo trạng thái stage: đang running →
+	// Logs (nội dung sống cần theo dõi), trạng thái khác → Artifacts. Reset về
+	// mặc định khi đổi selection; stage đang chọn bật chạy → nhảy sang Logs một
+	// lần. Xong run KHÔNG tự nhảy lại (user đang đọc log thì giữ nguyên chỗ).
+	const [tab, setTab] = useState<'logs' | 'artifacts'>(() =>
+		props.stage.status === 'running' ? 'logs' : 'artifacts'
+	)
+	const tabDefaultRef = useRef<{ stageId: string; running: boolean }>({
+		stageId: props.stage.stageId,
+		running: props.stage.status === 'running'
+	})
+	useEffect(() => {
+		const prev = tabDefaultRef.current
+		const running = props.stage.status === 'running'
+		tabDefaultRef.current = { stageId: props.stage.stageId, running }
+		if (prev.stageId !== props.stage.stageId) {
+			setTab(running ? 'logs' : 'artifacts')
+		} else if (!prev.running && running) {
+			setTab('logs')
+		}
+	}, [props.stage.stageId, props.stage.status])
+	// Copy log — feedback "✓ Đã copy" 1.6s; timer giữ ref để unmount không setState
+	const [copied, setCopied] = useState(false)
+	const copyTimerRef = useRef<number | null>(null)
+	useEffect(
+		() => () => {
+			if (copyTimerRef.current != null) clearTimeout(copyTimerRef.current)
+		},
+		[]
+	)
+	const copyLogs = () => {
+		if (props.logs.length === 0) return
+		void navigator.clipboard.writeText(props.logs.join('\n')).then(
+			() => {
+				setCopied(true)
+				if (copyTimerRef.current != null) clearTimeout(copyTimerRef.current)
+				copyTimerRef.current = window.setTimeout(() => setCopied(false), 1600)
+			},
+			() => {} // clipboard fail (non-secure context — hiếm): không feedback
+		)
+	}
 
 	const progressPercent = Math.max(0, Math.min(100, props.progress))
-	// Chip artifact: có file trên disk (artifactReady — out: stage done) → button
-	// mở preview (tải ở footer modal); chưa có → span mờ. Tên hiển thị là tên ĐÃ
-	// resolve; key giữ tên gốc (unique trong list).
-	const artifactChip = (rawName: string, kind: 'in' | 'out') => {
+	// Nút tab dùng chung 1 style — active: gạch chân indigo
+	const tabButton = (id: 'logs' | 'artifacts', label: string) => (
+		<button
+			type="button"
+			onClick={() => setTab(id)}
+			className={`border-b-2 px-2.5 pb-1.5 text-xs font-medium transition ${
+				tab === id ? 'border-indigo-600 text-indigo-700' : 'border-transparent text-slate-400 hover:text-slate-600'
+			}`}
+		>
+			{label}
+		</button>
+	)
+	// Hàng artifact kiểu file list (không chip/badge): dot trạng thái + tên file
+	// (phần thư mục mờ, chỉ tên file sáng) + affordance phải. Có file trên disk
+	// (artifactReady — out: stage done) → button mở preview (tải ở footer modal);
+	// chưa có → row tĩnh mờ. Tên hiển thị là tên ĐÃ resolve; key giữ tên gốc
+	// (unique trong list).
+	const artifactRow = (rawName: string, kind: 'in' | 'out') => {
 		const name = resolveName(rawName)
 		const ready = kind === 'out' ? done : props.artifactReady(name)
-		const base = 'inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 font-mono text-[10.5px]'
-		const tone =
-			kind === 'out'
-				? ready
-					? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:border-emerald-400'
-					: 'border-slate-200 bg-slate-50 text-slate-500'
-				: ready
-					? 'border-slate-300 bg-slate-50 text-slate-700 hover:border-indigo-300 hover:text-indigo-700'
-					: 'border-slate-200 bg-slate-50 text-slate-400'
-		const marker = kind === 'out' ? (ready ? '✓' : '·') : null
+		// Path có thư mục (dub/tts/manifest.json) — dir mờ, chỉ tên file sáng
+		const slash = name.lastIndexOf('/')
+		const dir = slash === -1 ? null : name.slice(0, slash + 1)
+		const base = slash === -1 ? name : name.slice(slash + 1)
 		if (!ready) {
 			return (
-				<span key={rawName} className={`${base} ${tone}`}>
-					{marker && <span>{marker}</span>}
-					{name}
-				</span>
+				<div key={rawName} className="flex items-center gap-2 px-2.5 py-2">
+					<span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full border border-slate-300" />
+					<span className="min-w-0 flex-1 truncate font-mono text-xs">
+						{dir && <span className="text-slate-400">{dir}</span>}
+						<span className="text-slate-400">{base}</span>
+					</span>
+					<span className="shrink-0 text-[10px] text-slate-300">Chưa có</span>
+				</div>
 			)
 		}
 		return (
@@ -133,15 +188,34 @@ export function StageDetailCard(props: {
 				type="button"
 				title={`${name} — xem trước / tải`}
 				onClick={() => setPreview(name)}
-				className={`${base} ${tone} cursor-pointer transition-colors`}
+				className="flex w-full cursor-pointer items-center gap-2 px-2.5 py-2 text-left transition-colors hover:bg-slate-50"
 			>
-				{marker && <span>{marker}</span>}
-				{name}
+				<span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500" />
+				<span className="min-w-0 flex-1 truncate font-mono text-xs">
+					{dir && <span className="text-slate-400">{dir}</span>}
+					<span className="font-medium text-slate-800">{base}</span>
+				</span>
+				<span className="shrink-0 text-[10px] text-slate-400">Xem trước</span>
+				<span aria-hidden="true" className="shrink-0 text-xs text-slate-300">
+					›
+				</span>
 			</button>
 		)
 	}
-	const inArtifacts = meta.inputs.map((name) => artifactChip(name, 'in'))
-	const outArtifacts = meta.outputs.map((name) => artifactChip(name, 'out'))
+	// Nhóm artifact (Đầu vào / Đầu ra) — header kèm count, rows trong khung
+	// divide-y; nhóm rỗng không render
+	const artifactGroup = (label: string, names: string[], kind: 'in' | 'out') =>
+		names.length > 0 && (
+			<div key={label}>
+				<div className="flex items-baseline gap-1.5">
+					<span className="text-[10px] font-semibold tracking-wider text-slate-400 uppercase">{label}</span>
+					<span className="font-mono text-[9.5px] text-slate-300">{names.length}</span>
+				</div>
+				<div className="mt-1.5 divide-y divide-slate-100 overflow-hidden rounded-lg border border-slate-200">
+					{names.map((name) => artifactRow(name, kind))}
+				</div>
+			</div>
+		)
 
 	return (
 		<section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
@@ -215,43 +289,15 @@ export function StageDetailCard(props: {
 			<div className="mt-3">
 				<div className="flex items-center justify-between gap-2 border-b border-slate-200">
 					<div className="-mb-px flex gap-1">
-						<button
-							type="button"
-							onClick={() => setTab('artifacts')}
-							className={`border-b-2 px-2.5 pb-1.5 text-xs font-medium transition ${
-								tab === 'artifacts' ? 'border-indigo-600 text-indigo-700' : 'border-transparent text-slate-400 hover:text-slate-600'
-							}`}
-						>
-							Artifacts
-						</button>
-						<button
-							type="button"
-							onClick={() => setTab('logs')}
-							className={`border-b-2 px-2.5 pb-1.5 text-xs font-medium transition ${
-								tab === 'logs' ? 'border-indigo-600 text-indigo-700' : 'border-transparent text-slate-400 hover:text-slate-600'
-							}`}
-						>
-							Logs{props.logs.length > 0 ? ` (${props.logs.length})` : ''}
-						</button>
+						{tabButton('logs', `Logs${props.logs.length > 0 ? ` (${props.logs.length})` : ''}`)}
+						{tabButton('artifacts', 'Artifacts')}
 					</div>
 					{tab === 'logs' && (
 						<span className="pb-1.5 font-mono text-[9.5px] text-slate-400">SSE · stage {meta.id} · tail 200</span>
 					)}
 				</div>
-				{tab === 'artifacts' ? (
-					<div className="mt-3">
-						<div className="text-[10px] font-semibold tracking-wider text-slate-400 uppercase">Artifact in</div>
-						<div className="mt-1.5 flex flex-wrap gap-1.5">{inArtifacts}</div>
-						<div className="mt-3 text-[10px] font-semibold tracking-wider text-slate-400 uppercase">Artifact out</div>
-						<div className="mt-1.5 flex flex-wrap gap-1.5">{outArtifacts}</div>
-						<p className="mt-2 text-[10.5px] text-slate-400">
-							Chip có file trên disk click được — xem trước / tải. Stage{' '}
-							<span className="font-mono">done</span> ⟺ lần chạy gần nhất thành công + đủ artifact out
-							còn trên disk.
-						</p>
-					</div>
-				) : (
-					<div className="mt-3 min-w-0">
+				{tab === 'logs' ? (
+					<div className="relative mt-3 min-w-0">
 						<pre
 							ref={logRef}
 							onScroll={onLogScroll}
@@ -261,6 +307,25 @@ export function StageDetailCard(props: {
 								? props.logs.join('\n')
 								: 'Chưa có log — log chảy qua SSE event log khi stage chạy.'}
 						</pre>
+						<button
+							type="button"
+							onClick={copyLogs}
+							disabled={props.logs.length === 0}
+							title="Copy toàn bộ log"
+							className="absolute top-1.5 right-1.5 z-10 inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-1.5 py-0.5 font-mono text-[9.5px] text-slate-300 transition-colors hover:bg-slate-700 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+						>
+							{copied ? '✓ Đã copy' : '⧉ Copy'}
+						</button>
+					</div>
+				) : (
+					<div className="mt-3 space-y-3">
+						{artifactGroup('Đầu vào', meta.inputs, 'in')}
+						{artifactGroup('Đầu ra', meta.outputs, 'out')}
+						<p className="text-[10.5px] text-slate-400">
+							Hàng chấm xanh có file trên disk — click để xem trước / tải. Stage{' '}
+							<span className="font-mono">done</span> ⟺ lần chạy gần nhất thành công + đủ artifact out
+							còn trên disk.
+						</p>
 					</div>
 				)}
 			</div>

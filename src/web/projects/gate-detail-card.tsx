@@ -71,9 +71,9 @@ export function GateDetailCard(props: {
 			if (props.gateState === 'approved' || approved) {
 				const result = await patchTerms(props.projectId, entries)
 				if (result === 'ok') {
-					props.onNotify('Đã lưu termbase — translate + downstream về pending rồi tự chạy lại.')
+					props.onNotify('Đã lưu termbase — các bước sau chạy lại với danh sách mới.')
 				} else if (result === 'conflict') {
-					props.onNotify('Gate không ở trạng thái approved — không lưu được (409).')
+					props.onNotify('Không lưu được — gate không ở trạng thái đã duyệt.')
 				} else {
 					props.onNotify('Lưu termbase thất bại — thử lại sau.')
 				}
@@ -82,11 +82,11 @@ export function GateDetailCard(props: {
 			const result = await approveTermbase(props.projectId, entries)
 			if (result === 'ok') {
 				setApproved(true)
-				props.onNotify('Đã duyệt Termbase — engine dispatch cascade chạy tiếp.')
+				props.onNotify('Đã duyệt Termbase — pipeline chạy tiếp.')
 			} else if (result === 'conflict') {
-				props.onNotify('Gate chưa tới lượt hoặc đã approved — không duyệt lại được (409).')
+				props.onNotify('Không duyệt được — đã duyệt rồi hoặc chưa tới lượt.')
 			} else {
-				props.onNotify('Approve thất bại — thử lại sau.')
+				props.onNotify('Duyệt thất bại — thử lại sau.')
 			}
 		} finally {
 			setBusy(false)
@@ -117,11 +117,11 @@ export function GateDetailCard(props: {
 	const canSave = isTermbase && entries !== null && invalidRows === 0 && !busy
 	const stateChip = isApproved ? (
 		<span className="inline-flex items-center rounded-full border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700">
-			Approved
+			Đã duyệt
 		</span>
 	) : awaiting ? (
-		<span className="inline-flex animate-pulse items-center rounded-full border border-purple-300 bg-purple-50 px-2 py-0.5 text-[10px] font-medium text-purple-700">
-			Awaiting review
+		<span className="inline-flex items-center rounded-full border border-purple-300 bg-purple-50 px-2 py-0.5 text-[10px] font-medium text-purple-700">
+			Chờ duyệt
 		</span>
 	) : (
 		<span className="inline-flex items-center rounded-full border border-slate-200 bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-500">
@@ -134,14 +134,9 @@ export function GateDetailCard(props: {
 			<div className="flex flex-wrap items-center justify-between gap-2">
 				<div className="flex min-w-0 items-center gap-2">
 					<span
-						className={`flex h-5 w-5 rotate-45 items-center justify-center rounded-sm ${
-							isApproved ? 'bg-emerald-500' : awaiting ? 'bg-purple-500' : 'bg-slate-300'
-						}`}
-					>
-						<span className={`-rotate-45 text-[10px] font-bold ${isApproved || awaiting ? 'text-white' : 'text-slate-600'}`}>
-							{isApproved ? '✓' : '!'}
-						</span>
-					</span>
+						aria-hidden="true"
+						className={`h-2 w-2 shrink-0 rounded-full ${isApproved ? 'bg-emerald-500' : awaiting ? 'bg-purple-500' : 'bg-slate-300'}`}
+					/>
 					<h3 className="text-sm font-semibold text-slate-900">{gate.label}</h3>
 					{stateChip}
 				</div>
@@ -158,7 +153,7 @@ export function GateDetailCard(props: {
 					)}
 					{isTermbase && entries !== null && (awaiting || isApproved) ? (
 						<Button size="sm" className="bg-purple-600 hover:bg-purple-700" disabled={!canSave} onClick={handleSave}>
-							{busy ? 'Đang lưu…' : awaiting ? 'Duyệt — chạy tiếp' : 'Lưu thay đổi'}
+							{busy ? (awaiting ? 'Đang duyệt…' : 'Đang lưu…') : awaiting ? 'Duyệt' : 'Lưu thay đổi'}
 						</Button>
 					) : subsAction ? (
 						<Button size="sm" className="bg-purple-600 hover:bg-purple-700" disabled={busy} onClick={handleApproveSubs}>
@@ -166,15 +161,15 @@ export function GateDetailCard(props: {
 						</Button>
 					) : (
 						<span className="text-[10.5px] text-slate-400">
-							{isTermbase ? '' : isApproved ? 'Đã duyệt — pipeline đã qua điểm dừng này' : 'Gate chưa tới lượt trên đường đi'}
+							{isTermbase ? '' : isApproved ? 'Đã duyệt — pipeline chạy tiếp' : 'Chưa tới lượt'}
 						</span>
 					)}
 				</div>
 			</div>
 			<p className="mt-1 text-xs text-slate-500">
 				{isTermbase
-					? 'Sửa bản dịch, thêm/xoá dòng ngay tại đây. Duyệt (hoặc Lưu sau duyệt) thì translate mới dùng danh sách này — engine dispatch cascade.'
-					: `${gate.desc}. Approve thì stage sau mới đủ điều kiện chạy (engine dispatch cascade).`}
+					? 'Sửa bản dịch, thêm/xoá dòng ngay trong bảng — Duyệt để chạy tiếp với danh sách này.'
+					: `${gate.desc}. Duyệt để các bước sau chạy tiếp.`}
 			</p>
 			<div className="mt-3">
 				{props.gateId === 'termbase' ? (
@@ -202,74 +197,70 @@ function TermbaseTable(props: {
 }) {
 	if (props.entries === null) {
 		return (
-			<p className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-3 text-[11px] text-slate-400">
-				Chưa tới lượt — candidate xuất hiện sau khi extract_terms done.
+			<p className="rounded-lg bg-slate-50 px-2.5 py-2.5 text-[11px] text-slate-400">
+				Chưa tới lượt — dữ liệu hiện sau khi Extract terms chạy xong.
 			</p>
 		)
 	}
+	// Ô nhập = BOX viền nhẹ — ngôn ngữ input chuẩn (Airtable/Google Sheets),
+	// affordance "edit được" không thể nhầm với text hiển thị. Bài học từ 2 lần
+	// duyệt trước: underline/plain-text người dùng KHÔNG đọc là editable; nhưng
+	// vấn đề "border lồng" gốc nằm ở KHUNG BẢNG + divider + nền header bọc
+	// quanh, không phải ở viền của ô. Nên: giữ box của ô, xoá sạch phần bao
+	// ngoài (không khung bảng, không divider — khoảng cách tạo lưới, header
+	// chỉ là text mờ). Card là viền duy nhất bao ngoài.
+	const ROWS_GRID = 'grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_2rem] items-center gap-x-2'
 	const inputClass = (invalid: boolean) =>
-		`w-full rounded-md border px-1.5 py-1 text-[11px] transition focus:outline-none focus:ring-2 ${
+		`w-full rounded-lg border bg-white px-2.5 py-1.5 text-xs transition-colors placeholder:text-slate-300 focus:outline-none focus:ring-2 ${
 			invalid
-				? 'border-amber-300 bg-amber-50/50 text-amber-900 focus:ring-amber-400'
-				: 'border-slate-200 bg-white text-slate-800 focus:ring-purple-400'
+				? 'border-amber-300 text-amber-900 placeholder:text-amber-300 focus:border-amber-400 focus:ring-amber-100'
+				: 'border-slate-200 text-slate-800 hover:border-slate-300 focus:border-purple-400 focus:ring-purple-100'
 		}`
 	return (
 		<>
-			<div className="overflow-hidden rounded-xl border border-slate-200">
-				<table className="w-full text-left">
-					<thead>
-						<tr className="border-b border-slate-200 bg-slate-50 text-[10px] font-semibold tracking-wider text-slate-500 uppercase">
-							<th className="px-2.5 py-1.5">Word (nguồn)</th>
-							<th className="px-2.5 py-1.5">vi — bản dịch bắt buộc</th>
-							<th className="w-8 px-1.5 py-1.5" />
-						</tr>
-					</thead>
-					<tbody className="divide-y divide-slate-100">
-						{props.entries.map((entry, index) => (
-							<tr key={index}>
-								<td className="px-2.5 py-1">
-									<input
-										type="text"
-										value={entry.word}
-										onChange={(event) => props.onUpdate(index, { word: event.target.value })}
-										className={`${inputClass(!entry.word.trim())} font-mono`}
-										aria-label="word"
-									/>
-								</td>
-								<td className="px-2.5 py-1">
-									<input
-										type="text"
-										value={entry.vi}
-										onChange={(event) => props.onUpdate(index, { vi: event.target.value })}
-										className={inputClass(!entry.vi.trim())}
-										aria-label="vi"
-									/>
-								</td>
-								<td className="px-1.5 py-1 text-center">
-									<button
-										type="button"
-										title="Xoá dòng"
-										onClick={() => props.onRemove(index)}
-										className="rounded px-1 text-[12px] leading-none text-slate-300 transition hover:text-red-500"
-									>
-										✕
-									</button>
-								</td>
-							</tr>
-						))}
-						{props.entries.length === 0 && (
-							<tr>
-								<td colSpan={3} className="px-2.5 py-4 text-center text-[11px] text-slate-400">
-									Danh sách rỗng (hợp lệ — translate dịch tự do). Bấm “+ Thêm dòng” để ép thuật ngữ.
-								</td>
-							</tr>
-						)}
-					</tbody>
-				</table>
+			<div className={`${ROWS_GRID} pb-1.5`}>
+				<span className="text-[10px] font-semibold tracking-wider text-slate-400 uppercase">Thuật ngữ (nguồn)</span>
+				<span className="text-[10px] font-semibold tracking-wider text-slate-400 uppercase">Bản dịch (vi)</span>
+				<span />
+			</div>
+			<div className="space-y-1.5">
+				{props.entries.map((entry, index) => (
+					<div key={index} className={ROWS_GRID}>
+						<input
+							type="text"
+							value={entry.word}
+							onChange={(event) => props.onUpdate(index, { word: event.target.value })}
+							className={`${inputClass(!entry.word.trim())} font-mono`}
+							placeholder="Thuật ngữ nguồn"
+							aria-label="Thuật ngữ nguồn"
+						/>
+						<input
+							type="text"
+							value={entry.vi}
+							onChange={(event) => props.onUpdate(index, { vi: event.target.value })}
+							className={inputClass(!entry.vi.trim())}
+							placeholder="Bản dịch tiếng Việt"
+							aria-label="Bản dịch tiếng Việt"
+						/>
+						<button
+							type="button"
+							title="Xoá dòng"
+							onClick={() => props.onRemove(index)}
+							className="mx-auto flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-slate-300 transition-colors hover:bg-red-50 hover:text-red-500"
+						>
+							✕
+						</button>
+					</div>
+				))}
+				{props.entries.length === 0 && (
+					<p className="rounded-lg border border-dashed border-slate-200 px-2.5 py-4 text-center text-[11px] text-slate-400">
+						Danh sách rỗng — translate sẽ dịch tự do. Bấm “+ Thêm dòng” để ép thuật ngữ.
+					</p>
+				)}
 			</div>
 			{props.invalidRows > 0 && (
 				<p className="mt-1.5 text-[10.5px] text-amber-700">
-					{props.invalidRows} dòng còn word/vi rỗng — điền đủ rồi mới Duyệt/Lưu được (server 400 nếu rỗng).
+					{props.invalidRows} dòng chưa điền đủ — điền đủ rồi bấm Duyệt.
 				</p>
 			)}
 		</>
@@ -279,8 +270,8 @@ function TermbaseTable(props: {
 function CueList(props: { cues: CueView[] | null }) {
 	if (!props.cues) {
 		return (
-			<p className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-3 text-[11px] text-slate-400">
-				Chưa tới lượt — Cue xuất hiện sau khi build_subtitles done.
+			<p className="rounded-lg bg-slate-50 px-2.5 py-2.5 text-[11px] text-slate-400">
+				Chưa tới lượt — hiện sau khi Build subtitles chạy xong.
 			</p>
 		)
 	}
@@ -309,7 +300,7 @@ function CueList(props: { cues: CueView[] | null }) {
 				))}
 			</ul>
 			<p className="mt-1.5 text-[10.5px] text-slate-400">
-				Read-only v1 — cue editor để sau (map: out of scope). Vi phạm CPS mềm chỉ flag, không dừng pipeline.
+				Chỉ xem — vi phạm CPS mềm chỉ được đánh dấu, không dừng pipeline.
 			</p>
 		</>
 	)

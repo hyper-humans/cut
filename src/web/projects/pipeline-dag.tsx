@@ -1,8 +1,8 @@
 // Mini DAG ngang (ticket pipeline-ui 05 — prototype variant A): SVG edges nối
 // node theo dataflow, stage node là button màu theo status + số thứ tự step.
 // Gate KHÔNG có node riêng (gate gộp vào step ngay trước — termbase →
-// extract_terms, subs → build_subtitles: node tím nhấp nháy kèm nhãn
-// "Chờ duyệt", review sống trong chi tiết step). Click chọn node → chi tiết
+// extract_terms, subs → build_subtitles: node tím nhạt cùng phong cách màu
+// node done, review sống trong chi tiết step). Click chọn node → chi tiết
 // dưới. Container overflow-x, auto-scroll tới node đang chọn.
 import { useEffect, useRef } from 'react'
 
@@ -11,14 +11,21 @@ import { dagLayout, DRAW_EDGES, stageMeta, stageNumber, type DagNode } from './p
 import type { PipelineDetail, PipelineStage } from './api-client'
 
 // Màu node per status (v2 — pending thay blocked/ready; skip hiển thị qua
-// status `skipped`, không vẽ riêng theo config). Pending = xám SOLID (spec
-// ticket 03) — đậm hơn skipped (trắng mờ) một bậc, tách rõ khỏi done.
+// status `skipped`, không vẽ riêng theo config). Hệ 2 tầng theo ngữ nghĩa:
+// - KẾT QUẢ/CHỜ (done, failed, stopped, awaiting, pending, skipped): nền tint
+//   -50 + viền -300 + chữ đậm cùng hue -800 — trạng thái đứng im đọc nhẹ.
+// - ĐANG DIỄN (running): bão hòa ĐẶC (blue-600, chữ trắng) — điểm nhấn DUY
+//   NHẤT của DAG, node active thấy ngay không cần nhấp nháy.
+// Pending xám -100 đậm hơn skipped (-50, viền -200 chữ -400 mờ nhất bảng)
+// một bậc để tách hai cái (spec ticket 03). Selection của user là ring
+// indigo riêng ở StageNode — không trộn vào màu status.
 const STAGE_NODE_CLASS: Record<string, string> = {
 	done: 'bg-emerald-50 border-emerald-300 text-emerald-800',
-	running: 'bg-indigo-600 border-indigo-600 text-white',
-	failed: 'bg-red-50 border-red-400 text-red-700',
+	running: 'bg-blue-600 border-blue-600 text-white',
+	awaiting: 'bg-purple-50 border-purple-300 text-purple-800',
+	failed: 'bg-red-50 border-red-300 text-red-800',
 	stopped: 'bg-amber-50 border-amber-300 text-amber-800',
-	pending: 'bg-slate-200 border-slate-300 text-slate-700',
+	pending: 'bg-slate-100 border-slate-300 text-slate-700',
 	skipped: 'bg-slate-50 border-slate-200 text-slate-400'
 }
 
@@ -28,14 +35,16 @@ const GATE_AWAITING_TITLE: Record<'termbase' | 'subs', string> = {
 	subs: ' (chờ duyệt cue)'
 }
 
-// Ô số step (cột trái node) — nền đậm hơn node một bậc cùng hue, divider =
-// border của node; node nền tối (running) dùng cell sáng hơn
+// Ô số step (cột trái node) — bg đậm hơn node một bậc (-200/60 cùng hue,
+// xám: -200/-100), divider = border của node, chữ -900 (xám: -600/-400);
+// node nền đặc (running) giữ cell sáng hơn, chữ trắng
 const STAGE_NUM_CLASS: Record<string, string> = {
 	done: 'bg-emerald-200/60 border-emerald-300 text-emerald-900',
-	running: 'bg-indigo-500 border-indigo-400 text-white',
-	failed: 'bg-red-100 border-red-300 text-red-700',
-	stopped: 'bg-amber-100 border-amber-300 text-amber-700',
-	pending: 'bg-slate-300 border-slate-300 text-slate-600',
+	running: 'bg-blue-500 border-blue-400 text-white',
+	awaiting: 'bg-purple-200/60 border-purple-300 text-purple-900',
+	failed: 'bg-red-200/60 border-red-300 text-red-900',
+	stopped: 'bg-amber-200/60 border-amber-300 text-amber-900',
+	pending: 'bg-slate-200 border-slate-300 text-slate-600',
 	skipped: 'bg-slate-100 border-slate-200 text-slate-400'
 }
 
@@ -134,7 +143,7 @@ function StageNode(props: {
 	node: DagNode
 	status: string
 	// Gate gộp vào step — gate chờ duyệt do step này giữ (termbase trên
-	// extract_terms, subs trên build_subtitles): node tím nhấp nháy + nhãn dưới
+	// extract_terms, subs trên build_subtitles): node tím nhạt tĩnh
 	gateAwaiting?: 'termbase' | 'subs'
 	progress: number
 	selected: boolean
@@ -145,58 +154,51 @@ function StageNode(props: {
 	const running = props.status === 'running'
 	const awaiting = props.gateAwaiting != null
 	return (
-		<>
-			<button
-				type="button"
-				ref={props.selected ? props.buttonRef : undefined}
-				title={`${meta.id} — ${meta.desc}${awaiting ? GATE_AWAITING_TITLE[props.gateAwaiting!] : ''}`}
-				onClick={props.onSelect}
-					className={`absolute flex cursor-pointer items-stretch rounded-lg border text-center transition ${
-						awaiting
-							? 'border-purple-500 bg-purple-500 text-white'
-							: STAGE_NODE_CLASS[props.status] ?? STAGE_NODE_CLASS.pending
-					} ${props.selected ? 'ring-2 ring-indigo-500 ring-offset-1' : ''} ${running || awaiting ? 'animate-pulse' : ''}`}
-				style={{
-					left: props.node.x,
-					top: props.node.y,
-					width: props.node.w,
-					height: props.node.h,
-					overflow: 'hidden'
-				}}
+		<button
+			type="button"
+			ref={props.selected ? props.buttonRef : undefined}
+			title={`${meta.id} — ${meta.desc}${awaiting ? GATE_AWAITING_TITLE[props.gateAwaiting!] : ''}`}
+			onClick={props.onSelect}
+			className={`absolute flex cursor-pointer items-stretch rounded-lg border text-center transition ${
+				STAGE_NODE_CLASS[awaiting ? 'awaiting' : props.status] ?? STAGE_NODE_CLASS.pending
+			} ${props.selected ? 'ring-2 ring-indigo-500 ring-offset-1' : ''}`}
+			style={{
+				left: props.node.x,
+				top: props.node.y,
+				width: props.node.w,
+				height: props.node.h,
+				overflow: 'hidden'
+			}}
+		>
+			<span
+				className={`flex w-[22px] shrink-0 items-center justify-center border-r text-[11px] font-bold ${
+					STAGE_NUM_CLASS[awaiting ? 'awaiting' : props.status] ?? STAGE_NUM_CLASS.pending
+				}`}
 			>
+				{stageNumber(props.node.id)}
+			</span>
+			<span className="flex min-w-0 flex-1 items-center justify-center px-1">
+				<span className="text-[10px] leading-tight font-semibold">{meta.label}</span>
+			</span>
+			{running && (
 				<span
-					className={`flex w-[22px] shrink-0 items-center justify-center border-r text-[11px] font-bold ${
-						awaiting ? 'bg-purple-600 border-purple-400 text-white' : STAGE_NUM_CLASS[props.status] ?? STAGE_NUM_CLASS.pending
-					}`}
-				>
-					{stageNumber(props.node.id)}
-				</span>
-				<span className="flex min-w-0 flex-1 items-center justify-center px-1">
-					{running && <span aria-hidden="true" className="mr-1 h-1.5 w-1.5 shrink-0 rounded-full bg-white" />}
-					<span className="text-[10px] leading-tight font-semibold">{meta.label}</span>
-				</span>
-				{running && (
-					<span
-						aria-hidden="true"
-						className="absolute bottom-0 left-0 h-[3px] rounded-full bg-white/80 transition-all duration-300"
-						style={{ width: `${Math.max(0, Math.min(100, props.progress))}%` }}
-					/>
-				)}
-			</button>
-			{awaiting && (
-				<span
-					className="absolute text-[8.5px] font-medium whitespace-nowrap text-purple-700"
-					style={{ left: props.node.x - 18, top: props.node.y + props.node.h + 3, width: props.node.w + 36, textAlign: 'center' }}
-				>
-					Chờ duyệt
-				</span>
+					aria-hidden="true"
+					className="absolute bottom-0 left-0 h-[3px] rounded-full bg-white/80 transition-all duration-300"
+					style={{ width: `${Math.max(0, Math.min(100, props.progress))}%` }}
+				/>
 			)}
-		</>
+		</button>
 	)
 }
 
-// Legend màu cho khung DAG — khớp các status thật của node
+// Legend màu cho khung DAG — swatch suy ra từ STAGE_NODE_CLASS (border + bg)
+// để không bao giờ lệch màu với node khi palette đổi
 export function DagLegend() {
+	const swatch = (status: string) =>
+		STAGE_NODE_CLASS[status]
+			.split(' ')
+			.filter((c) => c.startsWith('bg-') || c.startsWith('border-'))
+			.join(' ')
 	const item = (cls: string, label: string) => (
 		<span key={label} className="inline-flex items-center gap-1">
 			<span className={`h-2.5 w-2.5 rounded border ${cls}`} />
@@ -205,13 +207,13 @@ export function DagLegend() {
 	)
 	return (
 		<div className="flex items-center gap-2 text-[10px] text-slate-400">
-			{item('border-slate-300 bg-slate-200', 'pending')}
-			{item('border-indigo-600 bg-indigo-600', 'running')}
-			{item('border-purple-500 bg-purple-500', 'chờ duyệt')}
-			{item('border-emerald-300 bg-emerald-50', 'done')}
-			{item('border-red-400 bg-red-50', 'failed')}
-			{item('border-amber-300 bg-amber-50', 'stopped')}
-			{item('border-slate-200 bg-slate-50', 'skipped')}
+			{item(swatch('pending'), 'pending')}
+			{item(swatch('running'), 'running')}
+			{item(swatch('awaiting'), 'chờ duyệt')}
+			{item(swatch('done'), 'done')}
+			{item(swatch('failed'), 'failed')}
+			{item(swatch('stopped'), 'stopped')}
+			{item(swatch('skipped'), 'skipped')}
 		</div>
 	)
 }

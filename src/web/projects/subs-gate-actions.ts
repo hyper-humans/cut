@@ -13,12 +13,12 @@ export type SubsGateAction = { kind: 'approve'; label: string } | null
 export function subsGateAction(gateState: GateStateView, localApproved: boolean, busy: boolean): SubsGateAction {
 	if (gateState === 'approved' || localApproved) return null
 	if (gateState !== 'awaiting-review') return null
-	return { kind: 'approve', label: busy ? 'Đang duyệt…' : 'Duyệt — chạy tiếp' }
+	return { kind: 'approve', label: busy ? 'Đang duyệt…' : 'Duyệt' }
 }
 
 // Feedback sau khi duyệt — copy đối xứng với termbase approve trong card.
 export function subsApproveNotice(result: 'ok' | 'conflict' | 'error'): string {
-	if (result === 'ok') return 'Đã duyệt phụ đề — engine dispatch cascade chạy tiếp.'
-	if (result === 'conflict') return 'Gate chưa tới lượt hoặc đã approved — không duyệt lại được (409).'
-	return 'Approve thất bại — thử lại sau.'
+	if (result === 'ok') return 'Đã duyệt phụ đề — pipeline chạy tiếp.'
+	if (result === 'conflict') return 'Không duyệt được — đã duyệt rồi hoặc chưa tới lượt.'
+	return 'Duyệt thất bại — thử lại sau.'
 }

@@ -70,9 +70,9 @@ describe('summarizePipelines', () => {
 	})
 
 	// v2 (pipeline-run-controls 02): stopped đếm RIÊNG khỏi failed (chết chủ ý,
-	// không error file) — nhóm "cần chú ý" của badge gộp failed + stopped phía
-	// web; stagesDone vẫn đếm done + skipped.
-	test('counts: failed / stopped riêng / done + skipped / total', async () => {
+	// không error file) — web tự suy badge "Tạm dừng"; stagesDone vẫn đếm done +
+	// skipped. awaitingGate đếm gate 'awaiting-review' trên projects → "Chờ duyệt".
+	test('counts: failed / stopped riêng / done + skipped / total / awaitingGate', async () => {
 		const pid = await createProject()
 		await db.insert(stageStates).values([
 			{ projectId: pid, stageId: 'demux', status: 'done' },
@@ -82,13 +82,19 @@ describe('summarizePipelines', () => {
 			{ projectId: pid, stageId: 'translate', status: 'stopped' },
 			{ projectId: pid, stageId: 'build_subtitles', status: 'pending' }
 		])
+		await db.update(projects).set({ termbaseGate: 'awaiting-review' }).where(eq(projects.id, pid))
 		const summary = (await summarizePipelines([pid])).get(pid)
 		expect(summary).toEqual({
 			active: false,
 			failed: 1,
 			stopped: 2,
+			awaitingGate: 1,
 			stagesDone: 2,
 			stagesTotal: 11
 		})
+		await db.update(projects).set({ subsGate: 'awaiting-review' }).where(eq(projects.id, pid))
+		expect((await summarizePipelines([pid])).get(pid)!.awaitingGate).toBe(2)
+		await db.update(projects).set({ termbaseGate: 'approved', subsGate: null }).where(eq(projects.id, pid))
+		expect((await summarizePipelines([pid])).get(pid)!.awaitingGate).toBe(0)
 	})
 })

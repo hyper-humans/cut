@@ -1,6 +1,8 @@
 // ProjectRail trái của detail page 3 cột (ticket pipeline-ui 04 — layout
 // reference "hypercreator" qua prototype variant A): danh sách project gọn
-// (thumbnail + tên + badge pipeline), click switch project. Không header riêng
+// (thumbnail + tên + badge pipeline), click switch project. Badge/dot của
+// project ĐANG MỞ derive live từ snapshot SSE (currentPipeline page truyền
+// xuống) — không kẹt giá trị REST tĩnh của list lúc mount. Không header riêng
 // — về trang list đã có wordmark "hypercut" ở AppHeader; đáy là nút tạo project
 // mới — modal tạo sống ở page (pattern overlay ở page), rail chỉ bắn event lên.
 // Không collapse v1 (prototype có — không nằm trong ticket).
@@ -9,20 +11,33 @@ import { Link } from '@tanstack/react-router'
 import { Icon } from '../components/icon'
 import { Button } from '../components/ui/button'
 import type { ProjectItem } from './api-client'
-import { PipelineBadge, derivePipelineBadgeState } from './pipeline-badge'
+import { PipelineBadge, ProjectStatusBadge, derivePipelineBadgeState } from './pipeline-badge'
 import { ProjectThumbnail } from './project-thumbnail'
 
-// Chấm trạng thái góc thumbnail trong rail — băng màu như badge (indigo/red/
-// emerald/slate) nhưng gọn hơn cho ô 40px
+// Chấm trạng thái góc thumbnail trong rail — cùng palette với badge + DAG
+// (running xanh dương, awaiting tím, failed đỏ, done xanh lá, stopped amber,
+// idle/pending xám) nhưng gọn hơn cho ô 40px
 const DOT_CLASS: Record<string, string> = {
-	running: 'bg-indigo-500',
+	running: 'bg-blue-500',
 	failed: 'bg-red-500',
+	awaiting: 'bg-purple-500',
 	done: 'bg-emerald-500',
-	partial: 'bg-slate-400',
+	stopped: 'bg-amber-500',
+	partial: 'bg-amber-500',
 	idle: 'bg-slate-300'
 }
 
-export function ProjectRail(props: { projects: ProjectItem[]; currentId: string; onCreate: () => void }) {
+export function ProjectRail(props: {
+	projects: ProjectItem[]
+	currentId: string
+	// Summary live của project đang mở (summarizeSnapshot từ snapshot SSE) —
+	// null khi snapshot chưa load; đè field `pipeline` tĩnh trong list để card
+	// rail đổi trạng thái cùng lúc với phần detail
+	currentPipeline: ProjectItem['pipeline'] | null
+	onCreate: () => void
+}) {
+	const pipelineOf = (project: ProjectItem) =>
+		project.id === props.currentId && props.currentPipeline ? props.currentPipeline : project.pipeline
 	return (
 		<aside className="flex h-full w-[248px] shrink-0 flex-col border-r border-slate-200 bg-white">
 			<div className="thin-scroll min-h-0 flex-1 overflow-y-auto p-2">
@@ -42,7 +57,7 @@ export function ProjectRail(props: { projects: ProjectItem[]; currentId: string;
 										<ProjectThumbnail projectId={project.id} className="h-full w-full" />
 										<span
 											className={`absolute right-0.5 bottom-0.5 h-2 w-2 rounded-full ring-1 ring-white ${
-												DOT_CLASS[derivePipelineBadgeState(project.pipeline)] ?? DOT_CLASS.idle
+												DOT_CLASS[derivePipelineBadgeState(pipelineOf(project))] ?? DOT_CLASS.idle
 											}`}
 										/>
 									</div>
@@ -51,7 +66,11 @@ export function ProjectRail(props: { projects: ProjectItem[]; currentId: string;
 											{project.name}
 										</div>
 										<div className="mt-1">
-											<PipelineBadge pipeline={project.pipeline} />
+											{project.status === 'uploading' ? (
+												<ProjectStatusBadge status={project.status} />
+											) : (
+												<PipelineBadge pipeline={pipelineOf(project)} />
+											)}
 										</div>
 									</div>
 								</Link>

@@ -13,7 +13,7 @@ import { useNavigate } from '@tanstack/react-router'
 import type { ProjectItem } from './api-client'
 import { Icon } from '../components/icon'
 import { Button } from '../components/ui/button'
-import { PipelineBadge } from './pipeline-badge'
+import { PipelineBadge, ProjectStatusBadge } from './pipeline-badge'
 import { ProjectThumbnail } from './project-thumbnail'
 import { formatDate, formatDateShort } from '../shared/format'
 
@@ -90,28 +90,5 @@ function ProjectCard(props: { project: ProjectItem; onDelete: (project: ProjectI
 				</p>
 			</div>
 		</li>
-	)
-}
-
-// Badge status đè lên thumbnail (mẫu "hypercreator": pill màu + viền +
-// backdrop-blur): uploading → amber + spinner (row chưa dùng được — cần chú
-// ý); ready → emerald + dot chấm tròn.
-function ProjectStatusBadge(props: { status: ProjectItem['status'] }) {
-	if (props.status === 'uploading') {
-		return (
-			<span className="inline-flex items-center gap-1.5 rounded-full border border-amber-300 bg-amber-50/95 px-1.5 py-0.5 text-[10px] font-medium whitespace-nowrap text-amber-800 backdrop-blur-[2px]">
-				<span
-					aria-hidden="true"
-					className="h-2 w-2 shrink-0 animate-spin rounded-full border-2 border-amber-600 border-t-transparent"
-				/>
-				Đang tải lên
-			</span>
-		)
-	}
-	return (
-		<span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-300 bg-emerald-50/95 px-1.5 py-0.5 text-[10px] font-medium whitespace-nowrap text-emerald-700 backdrop-blur-[2px]">
-			<span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500" />
-			Sẵn sàng
-		</span>
 	)
 }

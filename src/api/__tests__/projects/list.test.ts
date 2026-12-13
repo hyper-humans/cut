@@ -110,6 +110,7 @@ describe('GET /api/projects', () => {
 			active: false,
 			failed: 1,
 			stopped: 0,
+			awaitingGate: 0,
 			stagesDone: 3,
 			stagesTotal: 11
 		})
@@ -117,6 +118,7 @@ describe('GET /api/projects', () => {
 			active: false,
 			failed: 0,
 			stopped: 0,
+			awaitingGate: 0,
 			stagesDone: 0,
 			stagesTotal: 11
 		})
