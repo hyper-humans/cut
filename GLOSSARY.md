@@ -94,8 +94,8 @@ Cách sinh **textFinal**: timing neo word timestamps của **Chunk** (word-ancho
 _Avoid_: forced alignment (khi nói timing cue)
 
 **Iterate-until-fit**:
-Vòng lặp trau chuốt của stage Build subtitles trong **Split-first**: LLM viết theo char budget của từng **Chunk**; dòng vượt budget được gọi lại với feedback số đo (bản trước + số dư), tối đa một số attempt nhỏ; vẫn không vừa thì nhận bản sát budget nhất — phần dư còn lại do **CPS** thật trên timing đánh dấu trong **Cue**, không phải lỗi riêng của pass trau chuốt.
-_Avoid_: write-to-fit một lần (khi nói vòng trau chuốt mới), retry cắt từ bằng code
+Vòng lặp trau chuốt của stage Build subtitles trong **Split-first**: LLM viết lại cho tự nhiên + đủ ý theo từng **Chunk** — budget ký tự là đích mềm (quality-first: cấm đốt ý để vừa chữ); dòng vượt budget được gọi lại với feedback số đo (bản trước + số dư), tối đa một số attempt nhỏ; vẫn không vừa thì nhận bản sát budget nhất — phần dư còn lại do **CPS** thật trên timing đánh dấu trong **Cue**, không phải lỗi riêng của pass trau chuốt.
+_Avoid_: write-to-fit một lần (khi nói vòng trau chuốt mới), retry cắt từ bằng code, ép fit bằng cách cắt từ chức năng/cụt từ ghép (pivot 07b cấm)
 
 **Global config**:
 Cấu hình system-wide của pipeline: thresholds/ngưỡng thuật toán, model/tool defaults, secrets (API keys), styling burn-in, danh sách ngôn ngữ nguồn/đích + giọng đọc khả dụng. Ticket 05 (pipeline-run-controls): global config chỉ là **default template** — lúc tạo **Project**, config được materialize đầy đủ từ global defaults lên project row; đổi global sau đó KHÔNG ảnh hưởng project nào đã tồn tại (chỉ project mới nhận defaults mới). Riêng secrets (API keys) là credentials toàn cục — không materialize, resolve lúc **Stage** chạy. Env chỉ chứa infra deploy — params pipeline không nằm env.

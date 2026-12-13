@@ -4,6 +4,16 @@
 // dịch — length-fit post-hoc bằng align-split; mình tự thiết kế vòng fit qua
 // feedback số đo).
 //
+// PIVOT quality-first (post-ship feedback 2026-12-13 — user duyệt output thật
+// trên gate UI: polish TỆ hơn literal do ép budget — mất từ chức năng đầu câu,
+// cụt từ ghép "chiến đấu"→"chiến", mất chủ ngữ, cụm vô nghĩa "khôn cùng".
+// User chốt: chấp nhận giọng đọc nhanh hơn (cps cao), quality > fit). Thứ tự
+// ưu tiên ĐẢO NGƯỢC: (1) tự nhiên + đủ ý như bản dịch con người — (2) vừa
+// budget. Budget là đích MỀM: cấm cắt từ chức năng/chỉ định, cấm cụt từ ghép,
+// cấm bỏ chủ ngữ/vị ngữ; không vừa được mà không mất ý → trả bản đủ ý (vượt).
+// Về budget side: CHAR_BUDGET_FACTOR 1.0 + cps default 20 (= ngưỡng flag —
+// fit ⟺ đọc kịp SDH; ticket 06/07).
+//
 // Call granularity (quyết Q1): 1 segment = 1 call, batch TẤT CẢ chunks của
 // segment — LLM thấy trọn câu (mandate reorder có nghĩa), thuật ngữ nhất quán
 // giữa chunks, số call giữ mặt bằng 1-segment-1-call của translate. Ranh giới
@@ -13,14 +23,19 @@
 // Vòng lặp (quyết Q2/Q5): tối đa POLISH_MAX_FIT_ATTEMPTS attempt fit — attempt
 // 1 prompt tươi, attempt kế feedback kèm bản trước + số đo thực tế vs budget,
 // chỉ đánh dấu chunk VƯỢT (chunk đã đạt giữ nguyên/chỉnh tối thiểu — re-call
-// cả segment, không re-call chunk lẻ để giữ ngữ cảnh câu). Budget GIỮ NGUYÊN
-// qua các attempt (không ×0.9 như write-to-fit cũ) — thông tin "vượt bao
-// nhiêu" là đủ, không hạ thêm đích. Hết attempt → caller nhận bản ÍT VƯỢT
-// NHẤT (min overshoot) đo được per chunk — không phải bản ngắn nhất tuyệt đối
-// (không cắt từ bằng code); flag do timing tính cps trên duration hiển thị
-// thật (quyết Q3 — polish KHÔNG tự gắn flag).
+// cả segment, không re-call chunk lẻ để giữ ngữ cảnh câu). Feedback chỉ dẫn
+// CHỈNH TỐI THIỆU (rút từ đệm — không cắt từ chức năng; không rút được mà
+// không mất ý → trả nguyên bản). Budget GIỮ NGUYÊN qua các attempt. Hết
+// attempt → caller nhận bản ÍT VƯỢT NHẤT (min overshoot) đo được per chunk —
+// không phải bản ngắn nhất tuyệt đối (không cắt từ bằng code); flag do timing
+// tính cps trên duration hiển thị thật (quyết Q3 — polish KHÔNG tự gắn flag).
 // Tách bạch với shape-retry của callLlmJson (parsePolishChunks throw → retry
 // trong call, 2 mạng — POLISH_MAX_ATTEMPTS ở stage giữ nguyên).
+//
+// Attempt cuối (trim): SOFT — bỏ đích rút âm ~3 ký tự của design cũ; chỉ liệt
+// kê kỹ thuật nén từ đệm + giới hạn không mất ý (giữ thuật ngữ/khung câu) +
+// zh + terms context (không cắt mù không ngữ cảnh — lab run 3 đã chứng minh
+// phá thuật ngữ). Rút thêm sẽ mất ý → trả nguyên bản.
 //
 // Fast-path (quyết Q4): KHÔNG có — mọi segment đều qua polish batch call
 // (translate-quality 05: literal calque không được đi thẳng lên màn hình).
@@ -37,6 +52,8 @@ import { languageDisplayName } from './language-display-name'
 
 // Attempt fit tối đa (gồm attempt đầu) — charting "tối đa ~3"; riêng shape/
 // transport retry vẫn 2 mạng mỗi call trong adapter (LLM_MAX_ATTEMPTS riêng).
+// Chỉnh 07b: lab quyết attempt 3 giữ/bỏ theo quality bar — nếu trim softened
+// vẫn đốt ý thì hạ 2.
 export const POLISH_MAX_FIT_ATTEMPTS = 3
 
 // ── Shapes ──────────────────────────────────────────────────────────────────
@@ -67,7 +84,7 @@ export interface PolishAttemptFeedback {
 }
 
 export const SYSTEM_PROMPT =
-	'Bạn là chuyên gia trau chuốt phụ đề phim (pass expressiveness), fluent cả tiếng nguồn lẫn tiếng đích, am hiểu văn hoá hai bên — viết lại bản dịch cho tự nhiên theo từng chunk đã cắt sẵn, vừa khít thời lượng từng chunk. Chỉ trả về JSON, không giải thích thêm.'
+	'Bạn là chuyên gia trau chuốt phụ đề phim (pass expressiveness), fluent cả tiếng nguồn lẫn tiếng đích, am hiểu văn hoá hai bên — viết lại bản dịch cho tự nhiên và ĐỦ Ý như bản dịch của con người theo từng chunk đã cắt sẵn; vừa budget ký tự là mục tiêu thứ hai, không bao giờ đốt ý (mất từ, cụt câu) để vừa chữ. Chỉ trả về JSON, không giải thích thêm.'
 
 // ── Prompt attempt 1 — tươi ─────────────────────────────────────────────────
 
@@ -78,18 +95,20 @@ export function buildPolishBatchPrompt(input: PolishBatchPromptInput): string {
 	const src = languageDisplayName(input.sourceLanguage)
 	const lines: string[] = []
 	lines.push(
-		`Viết lại bản dịch tiếng ${tgt} dưới đây thành phụ đề tự nhiên — bản dịch đã được chia sẵn thành ${input.chunks.length} chunk, mỗi chunk trở thành 1 cue hiển thị riêng biệt.`,
+		`Viết lại bản dịch tiếng ${tgt} dưới đây thành phụ đề tự nhiên, đủ ý — bản dịch đã được chia sẵn thành ${input.chunks.length} chunk, mỗi chunk trở thành 1 cue hiển thị riêng biệt.`,
 	)
 	lines.push('')
-	lines.push('MANDATE EXPRESSIVENESS — reflect từng câu trên bản dịch hiện tại trước khi viết lại:')
 	lines.push(
-		'1. Rà bản dịch hiện tại: chỉ ra chỗ calque (dịch từng chữ theo tiếng nguồn), chỗ cứng (mang cấu trúc ngữ pháp tiếng nguồn), chỗ dịch word-by-word.',
+		'MANDATE EXPRESSIVENESS — thứ tự ưu tiên TUYỆT ĐỐI: (1) bản dịch TỰ NHIÊN và ĐỦ Ý như của con người thật; (2) mới đến vừa budget ký tự. Reflect từng câu trên bản dịch hiện tại trước khi viết lại:',
 	)
 	lines.push(
-		`2. Viết lại chỗ đó tự nhiên theo thói quen nói tiếng ${tgt}; câu đã đọc trôi tự nhiên thì giữ nguyên ý và giọng.`,
+		'1. Rà bản dịch hiện tại: chỉ ra chỗ calque (dịch từng chữ theo tiếng nguồn), chỗ cứng (mang cấu trúc ngữ pháp tiếng nguồn), chỗ dịch word-by-word, chỗ bị cắt mất từ (mất từ chức năng đầu câu, mất chủ ngữ, cụt từ ghép).',
 	)
 	lines.push(
-		`3. Ưu tiên câu đọc trôi tự nhiên — TRONG GIỚI HẠN budget: phụ đề người xem phải ĐỌC KỊP, rút gọn mà vẫn đọc trôi thì hơn vượt budget.`,
+		`2. Viết lại chỗ đó tự nhiên theo thói quen nói tiếng ${tgt} — ĐỦ Ý theo nguyên văn: chọn cách điệu quen thuộc (collocation) của tiếng ${tgt}, không ghép chữ theo kiểu tiếng nguồn, dấu câu theo chuẩn tiếng ${tgt} (không mang dấu câu tiếng nguồn sang); giữ chủ ngữ và vị ngữ, giữ từ chức năng/từ chỉ định (trong, đã, đang, sẽ, của, người, cái, này, kia…), không cụt từ ghép ("chiến đấu" cắt còn "chiến" là SAI); câu đã đọc trôi tự nhiên thì giữ nguyên ý và giọng.`,
+	)
+	lines.push(
+		'3. Nếu phải chọn giữa vừa-chữ và đủ-ý: GIỮ ĐỦ Ý — vượt vài ký tự vẫn hơn mất từ hay câu cụt (người xem đọc nhanh hơn một chút là chấp nhận được, câu mất ý thì không).',
 	)
 	lines.push('')
 	lines.push(
@@ -97,7 +116,7 @@ export function buildPolishBatchPrompt(input: PolishBatchPromptInput): string {
 	)
 	lines.push('')
 	lines.push(
-		`Nguyên văn tiếng ${src} đã cắt thành ${input.chunks.length} chunk (kèm budget ký tự) — viết ĐÚNG 1 dòng tiếng ${tgt} cho MỖI chunk, giữ thứ tự, không gộp chunk, không bỏ chunk:`,
+		`Nguyên văn tiếng ${src} đã cắt thành ${input.chunks.length} chunk (kèm budget ký tự) — viết ĐÚNG 1 dòng tiếng ${tgt} cho MỖI chunk, giữ thứ tự, không gộp chunk, không bỏ chunk; nội dung của chunk nào ở nguyên chunk đó (không chuyển từ/ý sang chunk khác):`,
 	)
 	input.chunks.forEach((chunk, i) => {
 		lines.push(`[${i + 1}] (≤ ${chunk.budgetVi} ký tự) ${chunk.text}`)
@@ -138,17 +157,20 @@ export function buildPolishBatchPrompt(input: PolishBatchPromptInput): string {
 	return lines.join('\n')
 }
 
-// Rule budget — vị trí CUỐI trước JSON shape (recency: attempt 1 lab run
-// bị bias "câu dài tự nhiên" thắng instruction cắt)
+// Rule budget — vị trí CUỐI trước JSON shape (recency). Pivot quality-first:
+// budget là ĐÍCH MỀM (ưu tiên sau chất lượng) — cấm đốt ý để vừa chữ; duy nhất
+// kỹ thuật rút được phép là bỏ từ đệm/intensifier/modifier suy được.
 const BUDGET_RULE_VI =
-	'CHAR BUDGET — ràng buộc CAO NHẤT: dòng của chunk nào PHẢI ≤ budget ghi ở chunk đó (khoảng trắng tính), không vượt kể cả 1 ký tự. ' +
-	'Khi cần rút: bỏ từ đệm/intensifier nhẹ/modifier suy được từ ngữ cảnh trước, giữ thuật ngữ BẮT BUỘC + ý chính; câu ngắn gọn kiểu phụ đề là chấp nhận được. ' +
-	'Riêng khi budget nhỏ hơn cả thuật ngữ BẮT BUỘC + nghĩa tối thiểu: trả bản ngắn nhất còn đọc được — đừng xáo câu vô nghĩa hay cắt thuật ngữ để ép vừa.'
+	'CHAR BUDGET — đích MỀM, ưu tiên SAU chất lượng bản dịch: dòng của chunk nhắm ≤ budget ghi ở chunk đó (khoảng trắng tính). ' +
+	'Khi cần rút: CHỈ bỏ từ đệm/intensifier nhẹ/modifier suy được từ ngữ cảnh — KHÔNG bao giờ cắt từ chức năng/từ chỉ định, không cụt từ ghép, không bỏ chủ ngữ/vị ngữ, không cắt thuật ngữ BẮT BUỘC. ' +
+	'Không rút được mà vẫn đủ ý → trả bản đủ ý (chấp nhận vượt budget), đừng đốt ý để vừa chữ.'
 
 // ── Prompt attempt ≥ 2 — feedback số đo ─────────────────────────────────────
 
 // Attempt giữa: re-call cả segment (Q5) — chunk đã đạt giữ nguyên/chỉnh tối
-// thiểu; chunk VƯỢT → chỉ dẫn cắt với số dư cụ thể. Budget giữ nguyên (Q2).
+// thiểu; chunk VƯỢT → chỉnh TỐI THIỆU: chỉ rút từ đệm/intensifier, KHÔNG cắt
+// từ chức năng; không rút được mà không mất ý → trả nguyên bản (pivot 07b —
+// quality-first: không ép cắt bằng mọi giá). Budget giữ nguyên (Q2).
 export function buildPolishRetryPrompt(
 	input: PolishBatchPromptInput,
 	previous: PolishAttemptFeedback,
@@ -156,45 +178,44 @@ export function buildPolishRetryPrompt(
 	const base = buildPolishBatchPrompt(input)
 	const lines: string[] = [base, '']
 	lines.push(
-		`KẾT QUẢ LẦN TRƯỚC (attempt ${previous.attempt}) — chunk đánh dấu ✗ vẫn vượt budget; viết lại TOÀN BỘ theo chỉ dẫn từng dòng, ĐẾM ký tự từng dòng trước khi trả lời:`,
+		`KẾT QUẢ LẦN TRƯỚC (attempt ${previous.attempt}) — chunk đánh dấu ✗ vẫn vượt budget; chỉnh TỐI THIỆU từng dòng: CHỈ rút từ đệm/intensifier, không bao giờ cắt từ chức năng/cụt từ ghép/bỏ chủ ngữ; không rút được mà không mất ý thì trả nguyên bản:`,
 	)
 	previous.texts.forEach((text, i) => {
 		const budget = input.chunks[i]?.budgetVi
 		const measured = charLen(text)
 		const mark =
 			previous.overBudget.has(i) && budget !== undefined
-				? ` ✗ VƯỢT: ${measured}/${budget} ký tự — phải cắt bớt ít nhất ${measured - budget} ký tự (bỏ từ đệm, modifier không thiết yếu; GIỮ thuật ngữ BẮT BUỘC nguyên vẹn + ý chính)`
+				? ` ✗ VƯỢT: ${measured}/${budget} ký tự — rút nhẹ ~${measured - budget} ký tự CHỈ từ từ đệm/intensifier (GIỮ nguyên từ chức năng + chủ ngữ + thuật ngữ BẮT BUỘC); không rút được mà không mất ý thì giữ nguyên bản`
 				: ` ✓ đã đạt ${measured}/${budget} — giữ nguyên hoặc chỉ chỉnh tối thiểu`
 		lines.push(`[${i + 1}]${mark} ${text}`)
 	})
 	return lines.join('\n')
 }
 
-// ── Prompt attempt cuối — trim-style (pattern get_subtitle_trim_prompt VL) ──
+// ── Prompt attempt cuối — trim-style softened (pattern get_subtitle_trim_prompt VL) ──
 
 // Attempt cuối không lặp lại thân bài đầy đủ (model đã có 2 lượt mà vẫn vượt
-// — mandate dài làm loãng); chỉ việc cắt: liệt kê chunk vượt + số dư + ví dụ
-// before→after (anchor hành vi như 4 ví dụ của VL). Vẫn kèm nguyên văn zh +
-// terms: cắt không ngữ cảnh đã phá thuật ngữ ("Chiến Giáp" thay "Sinh Vật
-// Chiến Giáp") và xáo trật tự ở lab run 3. Chunk ✓ copy nguyên.
-// Không xáo vô nghĩa: structural (budget < thuật ngữ) trả ngắn nhất còn đọc.
+// — mandate dài làm loãng); chỉ việc rút trong giới hạn KHÔNG MẤT Ý: liệt kê
+// chunk vượt + kỹ thuật nén từ đệm + ví dụ before→after (anchor hành vi như 4
+// ví dụ của VL). Pivot 07b: BỎ đích rút âm ~3 ký tự (ép cắt mù); rút thêm sẽ
+// mất ý → trả nguyên bản (chấp nhận vượt). Vẫn kèm nguyên văn zh + terms: cắt
+// không ngữ cảnh đã phá thuật ngữ ("Chiến Giáp" thay "Sinh Vật Chiến Giáp")
+// và xáo trật tự ở lab run 3. Chunk ✓ copy nguyên.
 export function buildPolishTrimPrompt(
 	input: PolishBatchPromptInput,
 	previous: PolishAttemptFeedback,
 ): string {
 	const lines: string[] = []
 	lines.push(
-		'Đây là lượt RÚT GỌN CUỐI CÙNG cho phụ đề — các dòng dưới đây vẫn vượt budget ký tự (người xem phải đọc kịp thời gian hiển thị).',
+		'Đây là lượt RÚT GỌN cho phụ đề — các dòng dưới đây vẫn vượt budget ký tự. Rút trong giới hạn KHÔNG MẤT Ý: dòng nào rút thêm sẽ mất ý thì giữ nguyên dòng đó (chấp nhận vượt budget).',
 	)
 	lines.push('')
 	lines.push('Cách rút, theo thứ tự ưu tiên:')
 	lines.push('1. Bỏ từ đệm ("đã", "rồi", "cùng", "thì"), bỏ intensifier nhẹ ("khá", "hơi", "lắm"), bỏ modifier suy được từ ngữ cảnh.')
 	lines.push('2. Nén cụm từ dài thành từ ngắn đồng nghĩa ("quay đầu lại nhìn về phía sau" → "quay đầu nhìn lại").')
-	lines.push('3. Giữ nguyên thuật ngữ BẮT BUỘC (đúng từng chữ như liệt kê dưới đây), giữ đúng nghĩa theo nguyên văn, giữ trật tự câu tự nhiên — nếu rút hết mọi thứ còn rút được mà vẫn vượt: trả bản ngắn nhất còn đọc được, đừng xáo câu vô nghĩa hay cắt thuật ngữ.')
+	lines.push('3. Giữ nguyên thuật ngữ BẮT BUỘC (đúng từng chữ như liệt kê dưới đây), giữ đúng nghĩa theo nguyên văn, giữ chủ ngữ + vị ngữ + từ chức năng, không cụt từ ghép — rút hết mọi thứ còn rút được mà vẫn vượt thì trả nguyên bản, đừng cắt tiếp vào ý.')
 	lines.push('')
-	lines.push('ĐÍCH RÚT: mỗi dòng nhắm VƯỢT TỎI ~3 ký tự dưới budget (không đuổi sát limit — đếm sai 1-2 ký tự là vỡ); không chắc chắn thì rút thêm 1-2 từ nữa.')
-	lines.push('')
-	lines.push('Ví dụ mức rút kỳ vọng:')
+	lines.push('Ví dụ mức rút kỳ vọng (chỉ rút từ đệm — không mất ý):')
 	lines.push('- "hắn chậm rãi quay đầu lại nhìn về phía sau" → "hắn quay đầu nhìn lại"')
 	lines.push('- "một luồng sát khí lạnh lẽo lan tỏa khắp bốn phía" → "sát khí lạnh tỏa ra bốn phía"')
 	if (input.hits.length > 0) {
@@ -213,7 +234,7 @@ export function buildPolishTrimPrompt(
 		const budget = input.chunks[i]?.budgetVi
 		const measured = charLen(text)
 		if (previous.overBudget.has(i) && budget !== undefined) {
-			lines.push(`[${i + 1}] (${measured} ký tự — rút xuống ≤ ${budget}) ${text}`)
+			lines.push(`[${i + 1}] (${measured} ký tự — nhắm ≤ ${budget}; không rút được mà không mất ý thì giữ nguyên) ${text}`)
 		}
 	})
 	lines.push('')
@@ -225,7 +246,7 @@ export function buildPolishTrimPrompt(
 		}
 	})
 	lines.push('')
-	lines.push('SAU KHI RÚT, ĐẾM LẠI ký tự từng dòng cần rút — trả lời còn vượt là sai yêu cầu.')
+	lines.push('SAU KHI RÚT, ĐẾM LẠI ký tự từng dòng cần rút; dòng nào không rút được thêm mà không mất ý thì trả nguyên dòng đó.')
 	lines.push('')
 	lines.push(
 		`Trả về JSON đúng dạng {"chunks": ["dòng chunk 1", "dòng chunk 2", ...]} — đủ ${input.chunks.length} chuỗi đúng thứ tự (dòng đã đạt giữ nguyên), không thêm trường nào khác.`,
