@@ -37,12 +37,14 @@
 // thường xuyên + words gap 0 nên extension-end cue giữa segment đè ngay cue kế
 // (vi phạm anti-đè toàn cục — charting #3).
 //
-// Segment thiếu words[] → stage synthesize 1 word phủ segment (pattern VL
-// _2_asr fallback) rồi gọi chunker — chunker chỉ làm việc trên words.
+// Segment thiếu words[] → stage gọi synthesizeWords (cùng module — pattern VL
+// _2_asr fallback: cắt text theo punctuation thành tokens, timing proportional
+// theo ký tự trong segment window, spec 03 điểm 1) rồi gọi chunker — chunker
+// chỉ làm việc trên words.
 //
 // charBudgetVi = floor(cps × chunkDur × CHAR_BUDGET_FACTOR) — budget polish
 // per chunk (ticket 04 consume). Module PURE — LLM call do stage orchestrate.
-// Mọi phép đếm NFC. Chưa wire vào stage — ticket 07 wire (dead code hiện tại).
+// Mọi phép đếm NFC. Wire vào stage build_subtitles (ticket 07 — phase chunk).
 import { charLen } from './line-split'
 import type { TranscriptSegment, TranscriptWord } from '../types'
 
@@ -192,10 +194,13 @@ export function chunkZhSegment(segment: TranscriptSegment, constraints: ChunkCon
 
 // ── LLM split — stage gọi LLM cho chunk flagged, map về bằng word indices ───
 
-// cutBefore: word index cắt TRƯỚC word đó — strictly increasing, mỗi cái trong
-// (wordRange[0], wordRange[1]]. Mọi piece phải ≤ cap (single-word piece được
-// miễn — unbreakable) else null → stage fallback mechanical. Piece duration ≤
-// chunk duration ≤ maxCueDuration by construction (contiguous sub-range).
+// cutBefore: word index cắt TRƯỚC word đó (piece trước kết thúc ở word
+// cutBefore[k] − 1) — strictly increasing, mỗi cái trong (wordRange[0],
+// wordRange[1]]. Mọi piece phải ≤ cap (single-word piece được miễn —
+// unbreakable) else null → stage fallback mechanical. Piece duration ≤ chunk
+// duration ≤ maxCueDuration by construction (contiguous sub-range). Ticket 07:
+// bounds trước đây inclusive-end (cắt SAU word cuts[k]) — lệch doc comment và
+// vỡ ở cut = wordRange[1] (piece rỗng); sửa về cut-before đúng contract.
 export function applyLlmSplit(
 	chunk: ZhChunk,
 	words: readonly TranscriptWord[],
@@ -211,13 +216,13 @@ export function applyLlmSplit(
 	}
 	if (cuts.length === 0) return null
 	const canvas = canvasOf(words)
-	const bounds = [i0 - 1, ...cuts, j0]
+	const ends = [cuts[0] - 1, ...cuts.slice(1).map((c) => c - 1), j0]
 	const pieces: ZhChunk[] = []
-	for (let p = 0; p < bounds.length - 1; p++) {
-		const a = bounds[p] + 1
-		const b = bounds[p + 1]
+	let a = i0
+	for (const b of ends) {
 		if (chunkChars(canvas, a, b) > MAX_ZH_CHARS_PER_CUE && b > a) return null
 		pieces.push(buildChunk(words, canvas, a, b, constraints, false))
+		a = b + 1
 	}
 	return pieces
 }
@@ -317,4 +322,46 @@ export function mergeShortChunks(chunks: readonly ZhChunk[], constraints: ChunkC
 		result.push(c)
 	}
 	return result
+}
+
+// ── Synthesize words — fallback segment thiếu words[] (spec 03 điểm 1) ──────
+
+// Pattern VL _2_asr fallback: cắt segment.text theo punctuation thành tokens
+// (punctuation gắn sau token đứng trước — cùng convention ASR words), timing
+// PROPORTIONAL THEO KÝ TỰ trong segment window [start, end] — words kế tiếp
+// dùng chung biên (end[i] = start[i+1]). Chunker chỉ làm việc trên words →
+// stage gọi hàm này trước chunkZhSegment khi transcript thiếu words[]. Text
+// rỗng → [] (upstream anomaly — caller quyết throw). confidence null: không
+// phải timestamps ASR thật.
+export function synthesizeWords(segment: TranscriptSegment): TranscriptWord[] {
+	const text = segment.text.normalize('NFC').replace(/\s+/g, '')
+	if ([...text].length === 0) return []
+	const tokens: Array<{ text: string; punctuation: string }> = []
+	let current = ''
+	for (const ch of [...text]) {
+		if (ZH_PUNCT.has(ch)) {
+			tokens.push({ text: current, punctuation: ch })
+			current = ''
+		} else {
+			current += ch
+		}
+	}
+	if (current.length > 0) tokens.push({ text: current, punctuation: '' })
+	const lens = tokens.map((t) => [...(t.text + t.punctuation)].length)
+	const total = lens.reduce((a, b) => a + b, 0)
+	const dur = Math.max(0, segment.end - segment.start)
+	const words: TranscriptWord[] = []
+	let acc = 0
+	for (const [i, token] of tokens.entries()) {
+		const start = segment.start + dur * (acc / total)
+		acc += lens[i]
+		words.push({
+			text: token.text,
+			start,
+			end: segment.start + dur * (acc / total),
+			punctuation: token.punctuation,
+			confidence: null,
+		})
+	}
+	return words
 }

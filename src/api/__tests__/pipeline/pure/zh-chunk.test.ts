@@ -1,11 +1,17 @@
-// Tests pure chunker split-first (ticket build-subtitles-refactor 08 — spec
-// ticket 03): greedy punct tiers + caps kép (duration ≤ maxCueDuration,
+// Tests pure chunker split-first (tickets build-subtitles-refactor 08 + 07 —
+// spec ticket 03): greedy punct tiers + caps kép (duration ≤ maxCueDuration,
 // chars ≤ MAX_ZH_CHARS_PER_CUE 19 — tuned từ 18 bằng golden test này: 18
 // chặn mất cắt comma 19 chars của seg-006), merge chunk ngắn (tiny forward,
 // chunk cuối backward, punct-only backward), LLM split bằng word indices,
 // mechanical fallback proportional word-boundary, pullback punct khi
 // duration-bound giữa segment. Golden test chạy trên data THẬT project
 // 08a61737 (zh-chunk-fixture.test-helper — 11 segments, 173 words).
+//
+// Re-tune 07 (ticket 06): minCueDuration 0.625 → 0.833 — golden re-derive bằng
+// test: layout chunk GIỮ NGUYÊN (25 cues resolved, cùng texts — pullback/merge
+// không đổi vì các mảnh đều ≥ 0.833s); khác biệt duy nhất: `霎时间，` (0.72s,
+// seg-006) giờ là tiny UNMERGEABLE (forward merge 4+19=23 chars > cap 19) —
+// cue giữ nguyên, timing extension (clamp toàn cục ticket 05) cứu.
 import { describe, expect, test } from 'bun:test'
 
 import type { ChunkConstraints, ZhChunk } from '@api/pipeline/pure/zh-chunk'
@@ -15,14 +21,16 @@ import {
 	chunkZhSegment,
 	mergeShortChunks,
 	mechanicalSplitChunk,
+	synthesizeWords,
 } from '@api/pipeline/pure/zh-chunk'
+import { charLen } from '@api/pipeline/pure/line-split'
 import type { TranscriptSegment, TranscriptWord } from '@api/pipeline/types'
 
 import { REAL_SEGMENTS } from './zh-chunk-fixture.test-helper'
 
 // ── Fixtures ────────────────────────────────────────────────────────────────
 
-const CONS: ChunkConstraints = { maxCueDuration: 7, minCueDuration: 0.625, cps: 17 }
+const CONS: ChunkConstraints = { maxCueDuration: 7, minCueDuration: 0.833, cps: 17 }
 
 interface WordSpec {
 	t: string
@@ -127,7 +135,7 @@ describe('chunkZhSegment — caps + greedy', () => {
 
 	test('duration cap — speech chậm, kéo cut về punct khi cả 2 mảnh ≥ minCueDuration', () => {
 		// 0.5s/word: comma sau word thứ 8 (ends 4.0s) → cut tại comma (cả 2 mảnh
-		// ≥ 0.625s) thay vì cắt giữa clause ở ranh giới 7s
+		// ≥ 0.833s) thay vì cắt giữa clause ở ranh giới 7s
 		const chars1 = '八'.repeat(8)
 		const chars2 = '七'.repeat(7)
 		const words = [
@@ -229,6 +237,16 @@ describe('applyLlmSplit — validate + apply', () => {
 		expect(pieces.some((p) => p.overCapNoPunct)).toBe(false)
 	})
 
+	test('cut-before semantics (ticket 07 regression): cut k → piece trước kết thúc word k−1', () => {
+		const { flagged, words } = makeFlagged() // 25 words đơn ký tự
+		const pieces = applyLlmSplit(flagged, words, [10], CONS)!
+		expect(pieces).toHaveLength(2)
+		expect(pieces[0].text).toBe('一'.repeat(10)) // words 0..9 — cut TRƯỚC word 10
+		expect(pieces[1].text).toBe('一'.repeat(15)) // words 10..24
+		expect(pieces[0].wordRange).toEqual([0, 9])
+		expect(pieces[1].wordRange).toEqual([10, 24])
+	})
+
 	test('cut ngoài range / không đơn điệu / piece vượt cap → null', () => {
 		const { flagged, words } = makeFlagged()
 		expect(applyLlmSplit(flagged, words, [0], CONS)).toBeNull() // ≤ wordRange[0]
@@ -293,6 +311,60 @@ describe('mergeShortChunks', () => {
 	})
 })
 
+// ── Synthesize words — fallback segment thiếu words[] (spec 03 điểm 1) ──────
+
+describe('synthesizeWords — pattern VL, timing proportional theo ký tự', () => {
+	const segOfText = (text: string, start = 0, end = 4): TranscriptSegment => ({
+		id: 'seg-t',
+		start,
+		end,
+		text,
+		speakerId: null,
+		words: [],
+	})
+
+	test('cắt theo punct (punct gắn sau word đứng trước), timing proportional trong window', () => {
+		const seg = segOfText('杀意归一。乌鸦重逢，', 2, 6) // 10 ký tự, window 4s
+		const words = synthesizeWords(seg)
+		expect(words.map((w) => w.text)).toEqual(['杀意归一', '乌鸦重逢'])
+		expect(words[0].punctuation).toBe('。')
+		expect(words[1].punctuation).toBe('，')
+		// proportional: word1 5/10 chars → [2, 4]; word2 5/10 → [4, 6]
+		expect(words[0].start).toBeCloseTo(2, 9)
+		expect(words[0].end).toBeCloseTo(4, 9)
+		expect(words[1].start).toBeCloseTo(4, 9)
+		expect(words[1].end).toBeCloseTo(6, 9)
+		// rebuild canonical khớp segment.text
+		expect(words.map((w) => w.text + (w.punctuation ?? '')).join('')).toBe(seg.text)
+	})
+
+	test('không punct → 1 word phủ cả segment', () => {
+		const seg = segOfText('一二三四五六', 1, 3)
+		const words = synthesizeWords(seg)
+		expect(words).toHaveLength(1)
+		expect(words[0].text).toBe('一二三四五六')
+		expect(words[0].start).toBe(1)
+		expect(words[0].end).toBe(3)
+		expect(words[0].confidence).toBeNull()
+	})
+
+	test('chunker chạy trên synthesized words → cuts tại punct + invariants giữ trọn', () => {
+		// 22 chars không words[] — chunker phải cắt tại comma 19 chars như words thật
+		const seg = segOfText('一二三四五六七八九十一二三四五六七八，好啊。', 0, 2.2)
+		const words = synthesizeWords(seg)
+		const chunks = mergeShortChunks(chunkZhSegment({ ...seg, words }, CONS), CONS)
+		expect(chunks.map((c) => c.text)).toEqual([
+			'一二三四五六七八九十一二三四五六七八，',
+			'好啊。',
+		])
+		expectInvariants(chunks, words)
+	})
+
+	test('text rỗng → [] (caller quyết throw — upstream anomaly)', () => {
+		expect(synthesizeWords(segOfText('', 0, 2))).toEqual([])
+	})
+})
+
 // ── Golden — data thật project 08a61737 ─────────────────────────────────────
 
 describe('golden — 11 segments thật (08a61737)', () => {
@@ -326,6 +398,18 @@ describe('golden — 11 segments thật (08a61737)', () => {
 			'seg-010': 2,
 			'seg-011': 4,
 		})
+	})
+
+	test('re-tune minCueDuration 0.833 (ticket 06): `霎时间，` 0.72s giờ là tiny unmergeable — giữ nguyên, timing extension cứu', () => {
+		const seg6 = all.find(({ seg }) => seg.id === 'seg-006')!
+		const first = seg6.chunks[0]!
+		expect(first.text).toBe('霎时间，')
+		const dur = first.window.end - first.window.start
+		expect(dur).toBeCloseTo(0.72, 5)
+		expect(dur).toBeLessThan(CONS17.minCueDuration) // tiny theo 0.833 (đủ tại 0.625 cũ)
+		// unmergeable: forward merge `霎时间，所有战王的目光纷纷落向那三道断臂身影，`
+		// = 23 chars > cap 19 — chunk giữ nguyên, ticket 05 clamp toàn cục cứu cue ngắn
+		expect(charLen(first.text) + 19).toBeGreaterThan(MAX_ZH_CHARS_PER_CUE)
 	})
 
 	test('invariants giữ trọn trên toàn bộ segments thật', () => {
