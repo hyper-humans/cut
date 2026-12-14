@@ -23,6 +23,9 @@ export function RightPanel(props: {
 	snapshot: PipelineDetail
 	config: ProjectConfig | null
 	metadataDuration: number | null
+	// Đang chuyển project — snapshot còn là của project trước (page giữ DOM để
+	// không nháy): đè mờ + treo tương tác tới khi snapshot mới về
+	dimmed?: boolean
 	onNotify: (message: string) => void
 	onConfigChanged: () => void
 }) {
@@ -123,7 +126,11 @@ export function RightPanel(props: {
 	const eligibleCount = deliverables.filter((d) => !d.skipped).length
 
 	return (
-		<aside className="thin-scroll flex h-full w-[348px] shrink-0 flex-col overflow-y-auto border-l border-slate-200 bg-white">
+		<aside
+			className={`thin-scroll flex h-full w-[348px] shrink-0 flex-col overflow-y-auto border-l border-slate-200 bg-white transition-opacity duration-150 ${
+				props.dimmed ? 'pointer-events-none opacity-50' : ''
+			}`}
+		>
 			{/* 1. Quick Preview hero */}
 			<section className="border-b border-slate-100 p-3.5">
 				<div className="mb-2 flex items-center justify-between gap-2">

@@ -158,6 +158,13 @@ export function ProjectDetailPage(props: {
 	const { snapshot } = detail
 	const selection = detail.selection
 
+	// Đang chuyển project: snapshot còn hiển thị là của project trước (hook cố
+	// ý giữ DOM để không nháy — use-project-detail) — đè mờ vùng nội dung + tạm
+	// treo tương tác cho tới khi snapshot của project này về (REST/SSE).
+	// currentPipeline cũng gate theo projectId: summary của project trước
+	// không được áp lên card rail của project sau.
+	const switching = snapshot != null && snapshot.projectId !== props.projectId
+
 	// "Artifact có trên disk" cho chip preview/download ở StageDetailCard — suy từ
 	// status stage sinh ra (done ⟺ đủ artifact out — invariant engine); artifact
 	// input upload có thật ⟺ inputFile resolve được (findInputArtifact, REST /pipeline)
@@ -176,11 +183,16 @@ export function ProjectDetailPage(props: {
 				projects={projects}
 				currentId={props.projectId}
 				// Summary live từ snapshot SSE — card rail của project đang mở đồng bộ
-				// trạng thái với phần detail (badge list tĩnh lúc mount không nhảy theo)
-				currentPipeline={snapshot ? summarizeSnapshot(snapshot) : null}
+				// trạng thái với phần detail (badge list tĩnh lúc mount không nhảy theo);
+				// đang chuyển project → null: summary snapshot vẫn là của project trước
+				currentPipeline={!switching && snapshot ? summarizeSnapshot(snapshot) : null}
 				onCreate={() => setCreating(true)}
 			/>
-			<div className="thin-scroll min-w-0 flex-1 overflow-y-auto bg-slate-50/70 px-5 py-4">
+			<div
+				className={`thin-scroll min-w-0 flex-1 overflow-y-auto bg-slate-50/70 px-5 py-4 transition-opacity duration-150 ${
+					switching ? 'pointer-events-none opacity-50' : ''
+				}`}
+			>
 				<div className="mx-auto max-w-[1100px] space-y-4">
 					<DetailHeader
 						project={project}
@@ -265,6 +277,7 @@ export function ProjectDetailPage(props: {
 					<RightPanel
 						projectId={props.projectId}
 						snapshot={snapshot}
+						dimmed={switching}
 						config={config}
 						metadataDuration={detail.metadata?.duration ?? null}
 						onNotify={notify}

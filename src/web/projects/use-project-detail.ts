@@ -69,18 +69,19 @@ export function useProjectDetail(
 	const startOrderRef = useRef(createStartOrder())
 
 	// REST load lần đầu / khi reload() — cùng lúc đó SSE vẫn nối (EventSource
-	// riêng per projectId, không phụ thuộc tick này). ĐỔI project → xoá sạch
-	// state (click của project trước không níu project mới); reload() CÙNG
-	// project → giữ snapshot/logs/progress hiện có, refetch ngầm thay thế khi
-	// xong (stale-while-revalidate) — không unmount DAG/card gây nháy màn hình.
+	// riêng per projectId, không phụ thuộc tick này). reload() CÙNG project →
+	// giữ snapshot/logs/progress hiện có, refetch ngầm thay thế khi xong.
+	// ĐỔI project → xoá logs/progress/selection (click của project trước không
+	// níu project mới) nhưng GIỮ snapshot/metadata: reset về null sẽ unmount
+	// DAG/card/RightPanel rồi mount lại khi fetch xong — nháy màn hình mỗi lần
+	// click rail. Snapshot cũ đè mờ (dim) ở page khi projectId không khớp cho
+	// tới khi snapshot mới về (stale-while-revalidate như nhánh reload).
 	const projectIdRef = useRef(projectId)
 	useEffect(() => {
 		let cancelled = false
 		const projectChanged = projectIdRef.current !== projectId
 		projectIdRef.current = projectId
 		if (projectChanged) {
-			setSnapshot(null)
-			setMetadata(null)
 			setLogs({})
 			setProgress({})
 			setExplicitSelection(null)
