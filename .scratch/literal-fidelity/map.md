@@ -21,6 +21,7 @@ translation.json (lớp **literal**) trung thành tuyệt đối với transcrip
 - [02 — Chính sách punctuation cho literal](issues/02-punctuation-policy.md): mapping 1:1 nghiêm ngặt (`，、`→`,`, `。`→`.`, `？`→`?`, `！`→`!`, `；`→`;`, `：`→`:`, `…`→`…`), sequence khớp 100%, cấm mark lạ, thiếu dấu cuối → không dấu cuối; do CODE áp khi ghép pieces.
 - [03 — Kỹ thuật enforce](issues/03-enforcement-technique.md): Option B split-first — code tách pieces không dấu, 1 call/segment origin-echo, code insert dấu + gate (count/echo/zero-mark), retry 3 → HALT `errors/translate.json`. Gỡ một phần quyết "không enforcement nội dung" trong parseLiteral.
 - [04 — Meaning drift](issues/04-meaning-drift-policy.md): prompt verbatim tường minh + origin-echo anchor; không AI-review gate — nghĩa nằm ngoài kiểm soát máy, chấp nhận.
+- [05 — Implement split-first translate + re-run 833893c4](issues/05-implement-split-first-rerun.md): shipped — pure `zh-clause-split` + translate stage split-first (origin-echo + gate zero-mark + code rejoin), 919 test pass; verify **124/124 segment sequence dấu khớp 1:1, 0 mark lạ** trên translation.json mới; seg-028/090/082 drift đã hết. Effort đóng — literal giờ fidelity by construction.
 
 ## Not yet specified
 

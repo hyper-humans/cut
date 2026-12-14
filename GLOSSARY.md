@@ -95,7 +95,7 @@ Tốc độ đọc phụ đề đo theo ký tự trên mỗi giây hiển thị;
 Window thời gian hiển thị/đọc của một **Cue**, neo word timestamps của **Chunk** nguồn (start word đầu, end word cuối cộng extension trong giới hạn config) — **textFinal** được viết để vừa window này thay vì align text vào audio.
 
 **literal / textFinal**:
-Hai lớp text của một **Segment**: literal là bản dịch trung thực (output Translate — checkpoint/re-run; xem để đánh giá trong review panel của step Translate nhưng không bao giờ lên phụ đề/lồng tiếng); textFinal là bản trau chuốt theo style + condensation (output Build subtitles) — thứ được hiển thị và đọc.
+Hai lớp text của một **Segment**: literal là bản dịch trung thực tuyệt đối với câu nguồn — dấu câu 1:1 theo bản gốc, không tự thêm đại từ/hình ảnh, không diễn giải lại (output Translate — checkpoint/re-run; xem để đánh giá trong review panel của step Translate nhưng không bao giờ lên phụ đề/lồng tiếng); textFinal là bản trau chuốt theo style + condensation (output Build subtitles) — thứ được hiển thị và đọc.
 
 **Write-to-fit**:
 Cách sinh **textFinal**: timing neo word timestamps của **Chunk** (word-anchored — không suy timing theo tỷ lệ ký tự khi có words), LLM được cho char budget (CPS × **Time budget** của chunk) và viết text vừa budget. Không align text dịch vào audio.
