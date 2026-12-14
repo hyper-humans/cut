@@ -1158,26 +1158,25 @@ export const REAL_LITERALS: Record<string, string> = {
 	"seg-011": "Còn ở phía bên kia, tình cảnh của ta và Ô Nha cũng chẳng khá hơn là bao, bề mặt Sinh Vật Chiến Giáp chi chít những vết nứt, từng mảng tổ chức đen kịt tuy vẫn không ngừng ngọ nguậy, nhưng vẫn luôn..."
 }
 
-// textFinal THẬT per segment từ polish lab (ticket 04 — run 5, prompt chốt:
-// .scratch/build-subtitles-refactor/polish-lab-report.json; provider DeepSeek
-// thật trên fixture golden này). Chunk thứ tự == chunks của chunker pipeline
-// (chunkZhSegment → mergeShortChunks → mechanical cho overCapNoPunct) — đối
-// chiếu bài timing golden + stage golden (ticket 07): chars = charLen NFC.
-// KHÔNG sửa tay — sinh từ report JSON. Ngoại lệ dub-quality 10: fragment merge
-// gộp cue trong seg-001 + seg-002 + seg-006 (lead-in "霎时间，"/"星源古墟之内，")
-// + seg-010 (flagged ≤ 22 giữ nguyên — bỏ mechanical split) + seg-011 (tail
-// "却始终……") — textFinal các cue cũ được NỐI BẰNG SPACE cho khớp layout mới
-// (text gộp deterministic, không viết tay nội dung).
+// textFinal per chunk — sinh từ polish lab report (ticket 04 — run 5,
+// .scratch/build-subtitles-refactor/polish-lab-report.json, provider DeepSeek
+// thật) MAP LẠI theo layout punct-faithful 2026-12-14 (1 clause = 1 cue, bỏ
+// fragment/lead-in merge của dub-quality 10): report texts của cue GỘP cũ
+// được TÁCH tại dấu câu vi khớp clause zh; mechanical pieces (seg-010 flagged
+// 20 chars) giữ nguyên mapping report. 1 text bị polish cũ NÉN BỎ ("要知道，"
+// — cue text không còn trong report) điền từ literal segment (REAL_LITERALS)
+// — ghi chú tay duy nhất ở seg-007. Đối chiếu bài timing golden + stage
+// golden: chars = charLen NFC.
 export const REAL_TEXT_FINALS: Record<string, string[]> = {
-	"seg-001": ["Tinh Nguy\u00ean C\u1ed5 Kh\u01b0, ta g\u1eb7p l\u1ea1i huynh \u0111\u1ec7 \u00d4 Nha th\u1ea5t l\u1ea1c,", "b\u1ecb ch\u1ee5c Chi\u1ebfn V\u01b0\u01a1ng T\u1ee9 T\u1ed9c tr\u1ea5n \u00e1p."],
-	"seg-002": ["Nguy c\u1ea5p, huynh \u0111\u1ec7 s\u00e1t c\u00e1nh chi\u1ebfn \u0111\u1ea5u, ph\u1ed1i h\u1ee3p kh\u00edt khao."],
-	"seg-003": ["Ta m\u1ed9t quy\u1ec1n ph\u00e1 ph\u00f2ng th\u1ee7 ba Chi\u1ebfn V\u01b0\u01a1ng \u00c1m T\u1ed9c,", "s\u00e1t chi\u00eau m\u1ea1nh nh\u1ea5t c\u1ee7a \u00d4 Nha \u0111\u00e3 th\u00e0nh h\u00ecnh."],
-	"seg-004": ["S\u00e1t \u00dd Quy Nh\u1ea5t."],
-	"seg-005": ["M\u1ed9t ki\u1ebfm ch\u00e9m \u0111\u1ee9t ba c\u00e1nh tay, t\u00ean n\u00e0y th\u1eadt \u0111\u1ed9c \u00e1c."],
-	"seg-006": ["Ch\u1edbp m\u1eaft, M\u1ecdi Chi\u1ebfn V\u01b0\u01a1ng nh\u00ecn v\u1ec1 ba b\u00f3ng c\u1ee5t tay,", "m\u1eb7t \u0111\u1ea7y v\u1ebb kh\u00f3 tin."],
-	"seg-007": ["Ba ng\u01b0\u1eddi h\u1ecd \u0111\u1ec1u Ph\u00e1p T\u1eafc Vi\u00ean M\u00e3n,", "Nh\u1ee5c Th\u00e2n V\u00f4 H\u00e0, B\u00e1n B\u1ed9 Tinh Ch\u1ee7,", "kh\u1eafp T\u1ee9 T\u1ed9c Chi\u1ebfn Tr\u01b0\u1eddng c\u0169ng l\u00e0 \u0111\u1ec9nh c\u1ea5p."],
-	"seg-008": ["Ch\u1ebft ti\u1ec7t!"],
-	"seg-009": ["\u00c1m T\u1ed9c \u0110\u1ec7 Nh\u1ea5t Chi\u1ebfn V\u01b0\u01a1ng b\u1ecbt vai ph\u1ea3i,", "m\u00e1u tr\u00e0o ra t\u1eeb ch\u1ed7 \u0111\u1ee9t tay."],
-	"seg-010": ["Hai Chi\u1ebfn V\u01b0\u01a1ng \u00c1m T\u1ed9c k\u1ebf b\u00ean c\u0169ng m\u1eb7t m\u00e0y v\u1eb7n v\u1eb9o,", "kh\u00ed t\u1ee9c v\u1ed1n h\u00f9ng h\u1eadu gi\u1edd \u0111\u00e3 h\u1ed7n lo\u1ea1n v\u00f4 c\u00f9ng."],
-	"seg-011": ["B\u00ean kia, ta v\u00e0 \u00d4 Nha c\u0169ng ch\u1eb3ng kh\u00e1 h\u01a1n,", "Sinh V\u1eadt Chi\u1ebfn Gi\u00e1p n\u1ee9t chi ch\u00edt,", "m\u1ea3ng \u0111en v\u1eabn ng\u1ecd ngu\u1eady, nh\u01b0ng\u2026"],
+	"seg-001": ["Tinh Nguyên Cổ Khư,", "ta gặp lại huynh đệ Ô Nha thất lạc,", "bị chục Chiến Vương Tứ Tộc trấn áp."],
+	"seg-002": ["Nguy cấp,", "huynh đệ sát cánh chiến đấu,", "phối hợp khít khao."],
+	"seg-003": ["Ta một quyền phá phòng thủ ba Chiến Vương Ám Tộc,", "sát chiêu mạnh nhất của Ô Nha đã thành hình."],
+	"seg-004": ["Sát Ý Quy Nhất."],
+	"seg-005": ["Một kiếm chém đứt ba cánh tay,", "tên này thật độc ác."],
+	"seg-006": ["Chớp mắt,", "Mọi Chiến Vương nhìn về ba bóng cụt tay,", "mặt đầy vẻ khó tin."],
+	"seg-007": ["Phải biết rằng,", "Ba người họ đều Pháp Tắc Viên Mãn,", "Nhục Thân Vô Hà, Bán Bộ Tinh Chủ,", "khắp Tứ Tộc Chiến Trường cũng là đỉnh cấp."],
+	"seg-008": ["Chết tiệt!"],
+	"seg-009": ["Ám Tộc Đệ Nhất Chiến Vương bịt vai phải,", "máu trào ra từ chỗ đứt tay."],
+	"seg-010": ["Hai Chiến Vương Ám Tộc kế bên cũng mặt mày vặn vẹo,", "khí tức vốn hùng hậu giờ", "đã hỗn loạn vô cùng."],
+	"seg-011": ["Bên kia,", "ta và Ô Nha cũng chẳng khá hơn,", "Sinh Vật Chiến Giáp nứt chi chít,", "mảng đen vẫn ngọ nguậy,", "nhưng…"],
 }

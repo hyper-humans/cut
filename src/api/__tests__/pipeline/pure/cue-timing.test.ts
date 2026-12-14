@@ -14,11 +14,10 @@ import { CUE_FLAGS } from '@api/pipeline/types'
 import { charLen, normalizeText } from '@api/pipeline/pure/line-split'
 import {
 	chunkZhSegment,
-	mergeShortChunks,
+	mergePunctOnlyChunks,
 	mechanicalSplitChunk,
 } from '@api/pipeline/pure/zh-chunk'
 
-import { FRAG_MERGED_MAX_CHARS } from '@api/pipeline/pure/zh-chunk'
 import { REAL_SEGMENTS, REAL_TEXT_FINALS } from '@api/__tests__/pipeline/pure/zh-chunk-fixture.test-helper'
 
 // Constraints timing — đúng DEFAULT_GLOBAL_CONFIG vi sau ticket 06
@@ -173,21 +172,16 @@ describe('golden timing — 11 segments thật + textFinal lab (08a61737)', () =
 	const VIDEO_DURATION = 60
 	const GAP = 2 / FPS
 
-	// Chunk pipeline như stage (không LLM — overCapNoPunct resolve mechanical,
-	// cùng lab ticket 04 → textFinals khớp chunks theo thứ tự)
+	// Chunk pipeline như stage (pivot punct-faithful — không LLM: overCapNoPunct
+	// resolve mechanical; punct-only merge; textFinals fixture khớp chunks theo
+	// thứ tự)
 	const inputs: Array<{ window: { start: number; end: number }; chars: number; segmentId: string; text: string }> = []
 	for (const seg of REAL_SEGMENTS) {
-		let chunks = mergeShortChunks(chunkZhSegment(seg, { maxCueDuration: 7, minCueDuration: 0.833, cps: 20 }), {
-			maxCueDuration: 7,
-			minCueDuration: 0.833,
-			cps: 20,
-		})
-		// mirror stage (dub-quality 10): flagged ≤ FRAG_MERGED_MAX_CHARS skip resolve
-		chunks = chunks.flatMap((c) =>
-			c.overCapNoPunct && charLen(c.text) > FRAG_MERGED_MAX_CHARS
-				? mechanicalSplitChunk(c, seg.words ?? [], { maxCueDuration: 7, minCueDuration: 0.833, cps: 20 })
-				: [c]
+		const CC = { maxCueDuration: 7, minCueDuration: 0.833, cps: 20 }
+		const resolved = chunkZhSegment(seg, CC).flatMap((c) =>
+			c.overCapNoPunct ? mechanicalSplitChunk(c, seg.words ?? [], CC) : [c]
 		)
+		const chunks = mergePunctOnlyChunks(resolved, CC)
 		const texts = REAL_TEXT_FINALS[seg.id]
 		expect(texts).toHaveLength(chunks.length) // lab textFinals khớp chunk layout
 		chunks.forEach((c, i) => {
@@ -201,8 +195,8 @@ describe('golden timing — 11 segments thật + textFinal lab (08a61737)', () =
 		CONSTRAINTS
 	)
 
-	test('20 cues toàn cục theo thứ tự translation.json (không sort)', () => {
-		expect(timed).toHaveLength(20)
+	test('29 cues toàn cục theo thứ tự translation.json (không sort — pivot punct-faithful)', () => {
+		expect(timed).toHaveLength(29)
 		for (let i = 1; i < inputs.length; i++) {
 			// word anchor: start cue = start word đầu chunk — giữ nguyên thứ tự
 			expect(timed[i].start).toBeCloseTo(inputs[i].window.start, 9)
@@ -229,7 +223,7 @@ describe('golden timing — 11 segments thật + textFinal lab (08a61737)', () =
 
 	test('CPS flags chỉ cue thật dày đặc (cps thực > 20); vùng 17–20 không flag', () => {
 		const flagged = timed.filter((c) => c.flags.includes('CPS_VIOLATION'))
-		expect(flagged).toHaveLength(2) // dub-quality 10: fragment merge khử 1 flag lab 04 (cps 2 cue gộp = trung bình trọng số)
+		expect(flagged).toHaveLength(5) // pivot punct-faithful: clause ngắn nói nhanh là flag THẬT (không merge khử nữa)
 		timed.forEach((cue, i) => {
 			const realCps = inputs[i].chars / Math.max(cue.end - cue.start, 0.001)
 			if (cue.flags.includes('CPS_VIOLATION')) expect(realCps).toBeGreaterThan(20)
@@ -240,18 +234,19 @@ describe('golden timing — 11 segments thật + textFinal lab (08a61737)', () =
 		expect(dense.some((c) => c.end - c.start > 0)).toBe(true)
 	})
 
-	test('cue ngắn sau clamp KHÔNG flag — fragment "nhưng…" 0.41s đã GỘP vào cue trước (dub-quality 10)', () => {
-		// cũ: cue cuối "nhưng…" 0.41s (user chốt chấp nhận) — fragment merge giờ
-		// nối tail "却始终……" vào "大片漆黑组织…" → cue cuối kéo dài tới videoDuration
+	test('cue mảnh sau clamp chấp nhận — "nhưng…" cue riêng đúng dấu câu (pivot punct-faithful)', () => {
+		// cue cuối "nhưng…" = clause tail "却始终……" — cue riêng (cũ: fragment
+		// merge nối vào cue trước, dub-quality 10 ĐÃ BỎ)
 		const last = timed.length - 1
-		expect(inputs[last].text).toBe('mảng đen vẫn ngọ nguậy, nhưng…')
-		expect(timed[last].start).toBeCloseTo(57.51, 2)
+		expect(inputs[last].text).toBe('nhưng…')
+		expect(timed[last].start).toBeCloseTo(59.59, 2)
 		expect(timed[last].end).toBe(60)
 		expect(timed[last].flags).toEqual([])
-		// 1 cue dưới minCueDuration sau clamp (fill pause) — không flag
+		// 7 cue dưới minCueDuration sau clamp (fill pause giữa clause — user chốt
+		// chấp nhận; chỉ có CPS hoặc không flag)
 		let underMin = 0
 		for (const cue of timed) if (cue.end - cue.start < CONSTRAINTS.minCueDuration - 1e-9) underMin++
-		expect(underMin).toBe(1)
+		expect(underMin).toBe(7)
 		for (const cue of timed) {
 			if (cue.end - cue.start < CONSTRAINTS.minCueDuration - 1e-9) {
 				expect(cue.flags.filter((f) => f !== 'CPS_VIOLATION')).toEqual([])
@@ -260,8 +255,10 @@ describe('golden timing — 11 segments thật + textFinal lab (08a61737)', () =
 	})
 
 	test('pause lớn hold đúng extMin — ranh giới seg-003→004→005 (gap 0.72s / 8.47s)', () => {
-		// seg-003 chunk cuối (cue #6): next start cách lớn → hold speechEnd + 0.5
+		// seg-003 chunk cuối ("Sát Ý Quy Nhất." là cue kế — cue #9): next start
+		// cách lớn → hold speechEnd + 0.5
 		const idxSeg4 = inputs.findIndex((c) => c.segmentId === 'seg-004')
+		expect(idxSeg4).toBe(8)
 		expect(timed[idxSeg4 - 1].end).toBeCloseTo(inputs[idxSeg4 - 1].window.end + 0.5, 9) // gap 0.72s — hold
 		expect(timed[idxSeg4].end).toBeCloseTo(inputs[idxSeg4].window.end + 0.5, 9) // gap 8.47s — hold
 		// seg-004→005: KHÔNG linger tới extensionMax (cue B treo 3.56s trên scene mới đã chết)

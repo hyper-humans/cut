@@ -20,22 +20,26 @@
 //             4.38 + buffer 3%. SỐ TUNE BẰNG GOLDEN TEST (ticket 08), không
 //             config key — cùng pattern Phụ lục A.
 //
-// Ranh giới greedy (OpenCreator-style; VL cắt comma qua spacy parser S+V —
-// không copy được vì cấm thêm dependency, điều kiện "cắt phải có nghĩa" chuyển
-// vào LLM split): quét tích lũy words theo duration cap; over-cap chars → đóng
-// tại punct gần nhất phía sau mà chunk đầu vẫn ≤ cap (tier nào cũng được —
-// `。！？…` `，；` `、：`). Không punct dùng được → trả NGUYÊN chunk kèm flag
-// overCapNoPunct: stage gọi LLM split (pattern [br] VL, map bằng word indices —
-// applyLlmSplit), fail → mechanicalSplitChunk. Không cắt theo word-gap (data
-// thật: 0 gap > 50ms). Không bao giờ cắt trong word — words là atom (median
-// 2 chars), số/abbrev nguyên word được protect theo cách đó.
+// Ranh giới cut — pivot punct-faithful 2026-12-14 (user feedback project
+// 833893c4): MỌI dấu câu là ranh giới cue CỨNG — clause (đoạn giữa 2 dấu câu)
+// = 1 chunk; "đã ngắt bằng dấu câu thì không gộp nó vào 1 cue" ("杀意归一。"
+// là cue riêng dù mảnh, dù clause trước + clause này vừa cap 19). Packing
+// nhiều clause lên 1 cue của chunker cũ (cap 19 + punct-preferred cut) ĐÃ BỎ
+// cùng lúc với fragment merge — cùng một vi phạm. Clause vượt caps (chars >
+// cap hoặc dur > maxCueDuration — không có punct bên trong để cắt) → trả
+// NGUYÊN kèm flag overCapNoPunct: stage gọi LLM split (pattern [br] VL, map
+// bằng word indices — applyLlmSplit), fail → mechanicalSplitChunk. Không cắt
+// theo word-gap (data thật: 0 gap > 50ms). Không bao giờ cắt trong word —
+// words là atom (median 2 chars), số/abbrev nguyên word được protect theo
+// cách đó.
 //
-// Merge chunk ngắn (OpenCreator-style — khác VL-strict vốn không merge duration
-// ở subtitle stage): duration < minCueDuration → merge sang chunk KẾ (chunk
-// cuối lùi về trước) khi merged vẫn thỏa caps; chunk punctuation-only merge về
-// chunk TRƯỚC (rule VL). Lý do không VL-strict: cap 18 tạo chunk cuối ngắn
-// thường xuyên + words gap 0 nên extension-end cue giữa segment đè ngay cue kế
-// (vi phạm anti-đè toàn cục — charting #3).
+// Punct-only merge — merge DUY NHẤT còn lại (rule VL `split_by_mark`: dòng chỉ
+// toàn dấu câu nối vào dòng trước, xảy ra trên CJK khi ASR tách dấu thành word
+// riêng "……"). Pivot 2026-12-14 (user feedback project 833893c4): cue tôn
+// trọng dấu câu — hai chunk đã ngắt bằng dấu câu KHÔNG bao giờ gộp lại 1 cue
+// ("杀意归一。" phải là cue riêng dù mảnh). Fragment/lead-in/duration merge của
+// dub-quality 10 ĐÃ BỎ — cue mảnh giữ nguyên: timing extension hiển thị ≥
+// minCueDuration + chống đè toàn cục (cue-timing) lo phần còn lại.
 //
 // Segment thiếu words[] → stage gọi synthesizeWords (cùng module — pattern VL
 // _2_asr fallback: cắt text theo punctuation thành tokens, timing proportional
@@ -62,21 +66,9 @@ export const MAX_ZH_CHARS_PER_CUE = 19
 // cps 20 = ngưỡng flag ⟹ fit ⟺ đọc kịp SDH; charting update post-ship 2026-12-13)
 export const CHAR_BUDGET_FACTOR = 1.0
 
-// Fragment merge (dub-quality 10 — pattern VL fill-to-line): chunk zh mảnh là
-// cue cụt ngữ nghĩa dù duration đạt minCueDuration ("可是现在。" 1.7s vẫn cụt —
-// ASR cắt theo pause). Hardcode Phụ lục A, không config.
-export const SHORT_CHUNK_CHARS = 8 // ≤ 8 ký tự zh (kể cả punctuation) = mảnh
-// Cap ghép mảnh với neighbor — MỘT cap cho mọi vị trí (lead-in đầu segment hay
-// mid/tail): 22/26 ban đầu còn chừa lại 3 fragment thật project 833893c4 (tổng
-// 24–27: "轰的一声，"+19, "而另一边，"+22, lead 21+tail 5). 28 zh ≈ 123 vi
-// pessimistic (ratio 4.38 term-dense) nhưng bản dịch cue này ngắn gọn hơn hẳn
-// và budget polish (cps × dur) re-enforce hiển thị thật.
-export const FRAG_MERGED_MAX_CHARS = 28
-
 const EPS = 1e-9
 
-// Tầng punct — dùng cho greedy cut eligibility + isPunctOnly (greedy đóng tại
-// punct gần nhất bất kể tier — ticket 03 spec điểm 3)
+// Tầng punct — dùng cho isPunctOnly (merge punct-only về chunk trước)
 const ZH_PUNCT = new Set(['。', '！', '？', '…', '，', '；', '、', '：'])
 
 // ── Shapes ──────────────────────────────────────────────────────────────────
@@ -145,7 +137,7 @@ function buildChunk(
 	}
 }
 
-// ── Chunker — greedy punct tiers + caps kép ─────────────────────────────────
+// ── Chunker — clause split tại mọi dấu câu + caps ───────────────────────────
 
 export function chunkZhSegment(segment: TranscriptSegment, constraints: ChunkConstraints): ZhChunk[] {
 	const words = segment.words ?? []
@@ -155,52 +147,20 @@ export function chunkZhSegment(segment: TranscriptSegment, constraints: ChunkCon
 	const chunks: ZhChunk[] = []
 	let i = 0
 	while (i < n) {
-		// j = word cuối kéo được theo duration cap (chars có thể vượt — punct đóng sau)
+		// Clause = i..j, j = word có punct đầu tiên (punct bám sau word) hoặc
+		// word cuối segment (tail không punct). Mỗi clause = 1 chunk — ranh giới
+		// dấu câu là ranh giới cue cứng (pivot punct-faithful 2026-12-14).
 		let j = i
-		while (j + 1 < n && windowDur(words, i, j + 1) <= constraints.maxCueDuration + EPS) j++
-		if (chunkChars(canvas, i, j) <= MAX_ZH_CHARS_PER_CUE) {
-			// Duration-bound giữa segment (speech chậm) mà chars vừa — kéo cut về
-			// punct gần nhất nếu cả 2 mảnh đều ≥ minCueDuration: tránh cắt giữa
-			// clause ở ranh giới 7s khi có comma hợp lệ gần đó. Segment hết (j = n−1)
-			// giữ nguyên — không fragment segment ngắn có punct dưới cap.
-			let close = j
-			if (j + 1 < n) {
-				for (let k = j - 1; k >= i; k--) {
-					if ((words[k].punctuation ?? '').length === 0) continue
-					if (
-						chunkChars(canvas, i, k) <= MAX_ZH_CHARS_PER_CUE &&
-						windowDur(words, i, k) >= constraints.minCueDuration - EPS &&
-						windowDur(words, k + 1, j) >= constraints.minCueDuration - EPS
-					) {
-						close = k
-						break
-					}
-				}
-			}
-			chunks.push(buildChunk(words, canvas, i, close, constraints, false))
-			i = close + 1
-			continue
-		}
-		// over-cap chars → punct gần nhất phía sau mà chunk đầu vẫn ≤ cap (duyệt
-		// từ trên xuống; chars(i..k) tăng theo k nên punct đầu đạt điều kiện là
-		// punct cuối dùng được)
-		let cut = -1
-		for (let k = j - 1; k >= i; k--) {
-			if ((words[k].punctuation ?? '').length === 0) continue
-			if (chunkChars(canvas, i, k) <= MAX_ZH_CHARS_PER_CUE) {
-				cut = k
-				break
-			}
-		}
-		if (cut >= 0) {
-			chunks.push(buildChunk(words, canvas, i, cut, constraints, false))
-			i = cut + 1
-		} else {
-			// không punct dùng được (punct đầu nằm sau cap boundary, hoặc word đơn
-			// unbreakable) — nguyên chunk + flag; stage resolve (LLM → mechanical)
-			chunks.push(buildChunk(words, canvas, i, j, constraints, true))
-			i = j + 1
-		}
+		while (j < n && (words[j].punctuation ?? '').length === 0) j++
+		if (j >= n) j = n - 1
+		// Clause vượt caps (chars > cap hoặc dur > maxCueDuration) — không có
+		// punct bên trong để cắt → flag nguyên clause; stage resolve (LLM split
+		// → mechanical)
+		const overCap =
+			chunkChars(canvas, i, j) > MAX_ZH_CHARS_PER_CUE ||
+			windowDur(words, i, j) > constraints.maxCueDuration + EPS
+		chunks.push(buildChunk(words, canvas, i, j, constraints, overCap))
+		i = j + 1
 	}
 	return chunks
 }
@@ -282,14 +242,7 @@ export function mechanicalSplitChunk(
 	return pieces
 }
 
-// ── Merge chunk ngắn ────────────────────────────────────────────────────────
-
-const isTiny = (chunk: ZhChunk, constraints: ChunkConstraints): boolean =>
-	chunk.window.end - chunk.window.start < constraints.minCueDuration - EPS
-
-// Chunk mảnh về chars — độc lập với duration (khác isTiny): cue cụt ngữ nghĩa
-// dù speech đủ chậm ("可是现在。" 1.7s vẫn cụt)
-const isShort = (chunk: ZhChunk): boolean => charLen(chunk.text) <= SHORT_CHUNK_CHARS
+// ── Punct-only merge — rule VL `split_by_mark` ──────────────────────────────
 
 const isPunctOnly = (text: string): boolean =>
 	[...text.normalize('NFC')].length > 0 && [...text.normalize('NFC')].every((ch) => ZH_PUNCT.has(ch))
@@ -308,52 +261,15 @@ function mergeTwo(a: ZhChunk, b: ZhChunk, constraints: ChunkConstraints): ZhChun
 
 const mergedOk = (a: ZhChunk, b: ZhChunk, constraints: ChunkConstraints): boolean => {
 	if (b.window.end - a.window.start > constraints.maxCueDuration + EPS) return false
-	const total = charLen(a.text) + charLen(b.text)
-	if (total <= MAX_ZH_CHARS_PER_CUE) return true
-	// Fragment slack (dub-quality 10): 1 trong 2 chunk mảnh (≤ SHORT_CHUNK_CHARS)
-	// được ghép tới FRAG_MERGED_MAX_CHARS. Merge không làm cps vượt quá trung
-	// bình trọng số theo duration của 2 chunk gốc, và budget merged = cps × dur
-	// (mergeTwo) re-enforce hiển thị.
-	return (
-		Math.min(charLen(a.text), charLen(b.text)) <= SHORT_CHUNK_CHARS &&
-		total <= FRAG_MERGED_MAX_CHARS
-	)
+	return charLen(a.text) + charLen(b.text) <= MAX_ZH_CHARS_PER_CUE
 }
 
-export function mergeShortChunks(chunks: readonly ZhChunk[], constraints: ChunkConstraints): ZhChunk[] {
+// Merge DUY NHẤT còn lại: chunk chỉ toàn dấu câu nối về chunk TRƯỚC — không
+// bao giờ gộp hai chunk đã ngắt bằng dấu câu (pivot punct-faithful 2026-12-14).
+export function mergePunctOnlyChunks(chunks: readonly ZhChunk[], constraints: ChunkConstraints): ZhChunk[] {
 	const result: ZhChunk[] = []
-	for (let idx = 0; idx < chunks.length; idx++) {
-		let c = chunks[idx]
-		// punctuation-only → merge về chunk TRƯỚC (rule VL "nối vào dòng trước")
-		while (isPunctOnly(c.text) && result.length > 0) {
-			const prev = result[result.length - 1]
-			if (!mergedOk(prev, c, constraints)) break
-			result[result.length - 1] = mergeTwo(prev, c, constraints)
-			c = result[result.length - 1]
-		}
-		// duration-tiny → merge sang KẾ (OpenCreator forward)
-		while (isTiny(c, constraints) && idx + 1 < chunks.length) {
-			const next = chunks[idx + 1]
-			if (!mergedOk(c, next, constraints)) break
-			c = mergeTwo(c, next, constraints)
-			idx++
-		}
-		// vẫn tiny (chunk cuối, hoặc merge kế thất bại vì caps) → lùi về trước
-		if (isTiny(c, constraints) && result.length > 0) {
-			const prev = result[result.length - 1]
-			if (mergedOk(prev, c, constraints)) {
-				result[result.length - 1] = mergeTwo(prev, c, constraints)
-				continue
-			}
-		}
-		// Fragment merge (dub-quality 10): chunk mảnh về chars → merge KẾ trước
-		// (đọc tiếp tự nhiên — VL fill-to-line), hết → lùi về TRƯỚC
-		while (isShort(c) && idx + 1 < chunks.length) {
-			if (!mergedOk(c, chunks[idx + 1], constraints)) break
-			c = mergeTwo(c, chunks[idx + 1], constraints)
-			idx++
-		}
-		if (isShort(c) && result.length > 0) {
+	for (const c of chunks) {
+		if (isPunctOnly(c.text) && result.length > 0) {
 			const prev = result[result.length - 1]
 			if (mergedOk(prev, c, constraints)) {
 				result[result.length - 1] = mergeTwo(prev, c, constraints)

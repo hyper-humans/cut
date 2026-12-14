@@ -4,7 +4,10 @@
 // | serialize.
 //   chunk     — split-first: chunker cắt timeline tiếng nguồn zh thành chunks
 //               cue-sized TRƯỚC khi polish (zh-chunk.ts — 1 chunk = 1 cue,
-//               ranh giới theo punct tiers + caps kép); segment thiếu words[]
+//               ranh giới theo punct tiers + caps kép; pivot punct-faithful
+//               2026-12-14: cue đã ngắt bằng dấu câu không bao giờ gộp lại —
+//               merge DUY NHẤT còn lại là punct-only về chunk trước, rule VL
+//               split_by_mark); segment thiếu words[]
 //               → synthesizeWords; chunk overCapNoPunct → LLM split
 //               (zh-split-prompt.ts — pattern [br] VL 2 phương án, map về bằng
 //               word indices qua applyLlmSplit), fail → mechanicalSplitChunk.
@@ -55,13 +58,11 @@ import {
   type PolishChunk,
 } from "../pure/polish-prompt";
 import { serializeViSrt } from "../pure/serialize-srt";
-import { groupTinySegments, mergeGroupSegments } from "../pure/segment-merge";
 import {
   applyLlmSplit,
   chunkZhSegment,
-  FRAG_MERGED_MAX_CHARS,
   mechanicalSplitChunk,
-  mergeShortChunks,
+  mergePunctOnlyChunks,
   synthesizeWords,
   type ChunkConstraints,
   type ZhChunk,
@@ -102,8 +103,9 @@ interface CueDraft {
 // 1 segment chuẩn bị build — chunk resolution xong trước polish
 interface SegmentBuild {
   segmentId: string;
-  // segment ảo sau tiny-segment merge (segment-merge — dub-quality 10): input
-  // chunking + nguồn words cho resolveOverCapChunk
+  // segment gốc transcript (1 build = 1 segment — pivot punct-faithful
+  // 2026-12-14 bỏ tiny-segment merge của dub-quality 10): input chunking +
+  // nguồn words cho resolveOverCapChunk
   source: TranscriptSegment;
   zhText: string; // nguyên văn — polish prompt + term hits
   literal: string; // đã NFC + collapse whitespace — draft cho polish
@@ -236,26 +238,19 @@ export const buildSubtitlesStage: StageExecutor = {
       }
       matched.push(match);
     }
-    // Tiny-segment merge (dub-quality 10 — segment-merge): ASR cắt theo pause
-    // ("杀意归一。" thành segment riêng) → cue mảnh mất ngữ cảnh. Merge trước
-    // khi chunk để chunker/timing thấy 1 segment liền; literal vi hợp nhất
-    // join space theo group.
+    // 1 build = 1 segment (thứ tự translation.json) — pivot punct-faithful
+    // 2026-12-14: tiny-segment merge của dub-quality 10 ĐÃ BỎ, segment mảnh
+    // ("该死！") là cue riêng đúng dấu câu.
     const literalById = new Map(
       translation.segments.map((s) => [s.segmentId, s.literal] as const),
     );
-    const groups = groupTinySegments(matched);
-    const builds: SegmentBuild[] = groups.map((group) => {
-      const source = mergeGroupSegments(group);
-      const window = speechWindow(source);
+    const builds: SegmentBuild[] = matched.map((segment) => {
+      const window = speechWindow(segment);
       return {
-        segmentId: group.segmentId,
-        source,
-        zhText: source.text,
-        literal: normalizeText(
-          group.segments
-            .map((s) => literalById.get(s.id) ?? "")
-            .join(" "),
-        ),
+        segmentId: segment.id,
+        source: segment,
+        zhText: segment.text,
+        literal: normalizeText(literalById.get(segment.id) ?? ""),
         timeBudget: Math.max(0, window.end - window.start),
         chunks: [],
         textFinals: [],
@@ -263,8 +258,8 @@ export const buildSubtitlesStage: StageExecutor = {
     });
 
     // Chunker + resolve overCapNoPunct cho từng build (thứ tự translation.json);
-    // merge chunk ngắn chạy SAU resolve (dub-quality 10): mảnh do LLM/mechanical
-    // split sinh ra cũng được ghép, không chỉ mảnh punct-cut ban đầu.
+    // punct-only merge chạy SAU resolve (rule VL — không ảnh hưởng layout vì
+    // split không sinh chunk punct-only).
     for (const build of builds) {
       // Segment thiếu words[] → synthesizeWords (pattern VL — spec 03 điểm 1)
       const words =
@@ -280,10 +275,7 @@ export const buildSubtitlesStage: StageExecutor = {
       const source = { ...build.source, words };
       const resolved: ZhChunk[] = [];
       for (const chunk of chunkZhSegment(source, chunkConstraints)) {
-        // Flagged chunk ≤ FRAG_MERGED_MAX_CHARS bỏ qua split (LLM/mechanical):
-        // fragment merge phía sau gộp nó với neighbor cùng ngưỡng — split trước
-        // rồi merge ngược lại là đốt call LLM cho cùng 1 layout.
-        if (chunk.overCapNoPunct && charLen(chunk.text) > FRAG_MERGED_MAX_CHARS) {
+        if (chunk.overCapNoPunct) {
           resolved.push(
             ...(await resolveOverCapChunk(
               chunk,
@@ -299,7 +291,7 @@ export const buildSubtitlesStage: StageExecutor = {
           resolved.push(chunk);
         }
       }
-      build.chunks = mergeShortChunks(resolved, chunkConstraints);
+      build.chunks = mergePunctOnlyChunks(resolved, chunkConstraints);
     }
 
     // ── Phase polish (iterate-until-fit — spec 04) ──────────────────────────
@@ -319,9 +311,9 @@ export const buildSubtitlesStage: StageExecutor = {
             const polishChunks: PolishChunk[] = build.chunks.map((c) => ({
               text: c.text,
               // Clamp budget ở ceiling display trừ headroom (2×maxCharsPerLine − 8
-              // = 76): chunk gộp fragment (dub-quality 10) có window dài → budget
-              // cps×dur vượt 84 → LLM viết theo budget → vỡ maxLines 2 (guard
-              // HALT). Chunk bị clamp nhận hardCeiling — giấy phép NÉN trong prompt
+              // = 76): chunk window dài (dur > 76/cps) có budget cps×dur vượt 84
+              // → LLM viết theo budget → vỡ maxLines 2 (guard HALT). Chunk bị
+              // clamp nhận hardCeiling — giấy phép NÉN trong prompt
               // (ngoại lệ duy nhất của quality-first "đừng đốt ý": 1 cue ≤ 84 đọc
               // được thắng cue flash mảnh và thắng phụ đề tràn màn hình).
               budgetVi: Math.min(c.charBudgetVi, maxCueChars - POLISH_BUDGET_HEADROOM),
