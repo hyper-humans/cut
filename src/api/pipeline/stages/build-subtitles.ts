@@ -175,7 +175,7 @@ export const buildSubtitlesStage: StageExecutor = {
       minCueDuration: constraints.minCueDuration,
       cps: constraints.cps,
     };
-    const maxCueChars = 2 * constraints.maxCharsPerLine; // ceiling 84 = 2×42 (Phụ lục A)
+    const maxCueChars = 2 * constraints.maxCharsPerLine; // ceiling cue = 2 dòng tối đa
 
     const translation = await readTranslation(ctx.projectId);
     if (!translation) {

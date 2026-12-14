@@ -274,14 +274,50 @@ describe('dub_tts executor', () => {
 		})
 	})
 
-	test('plan 0 units → manifest rỗng, không synth', async () => {
-		await writeDubPlan(PROJECT_ID, { units: [] })
-		const deps = fakeDeps(async () => wav22050())
-		await dubTtsStage.run(makeCtx(), deps)
-		expect(deps.state.voices).toEqual([])
-		const manifest = await readDubTtsManifest(PROJECT_ID)
-		expect(manifest!.units).toEqual([])
-	})
+		test('plan 0 units → manifest rỗng, không synth', async () => {
+			await writeDubPlan(PROJECT_ID, { units: [] })
+			const deps = fakeDeps(async () => wav22050())
+			await dubTtsStage.run(makeCtx(), deps)
+			expect(deps.state.voices).toEqual([])
+			const manifest = await readDubTtsManifest(PROJECT_ID)
+			expect(manifest!.units).toEqual([])
+		})
+
+		test('regression dub-sync: WAV Piper có 250ms silence đầu/đuôi → dub_tts cắt silence biên, realDur phản ánh sau cắt', async () => {
+			await writeDubPlan(PROJECT_ID, { units: [planOf3.units[0]] })
+			// Dựng WAV 22050Hz mono có 0.25s im lặng đầu + 0.3s tiếng + 0.25s im lặng đuôi (tổng 0.8s)
+			const sr = 22050
+			const pad = Math.round(0.25 * sr)
+			const tone = Math.round(0.3 * sr)
+			const total = pad + tone + pad
+			const dataSize = total * 2
+			const paddedWav = Buffer.alloc(44 + dataSize)
+			paddedWav.write('RIFF', 0)
+			paddedWav.writeUInt32LE(36 + dataSize, 4)
+			paddedWav.write('WAVE', 8)
+			paddedWav.write('fmt ', 12)
+			paddedWav.writeUInt32LE(16, 16)
+			paddedWav.writeUInt16LE(1, 20)
+			paddedWav.writeUInt16LE(1, 22)
+			paddedWav.writeUInt32LE(sr, 24)
+			paddedWav.writeUInt32LE(sr * 2, 28)
+			paddedWav.writeUInt16LE(2, 32)
+			paddedWav.writeUInt16LE(16, 34)
+			paddedWav.write('data', 36)
+			paddedWav.writeUInt32LE(dataSize, 40)
+			for (let i = 0; i < tone; i++) {
+				const sample = Math.round(0.4 * 32767 * Math.sin((2 * Math.PI * 300 * i) / sr))
+				paddedWav.writeInt16LE(sample, 44 + (pad + i) * 2)
+			}
+			const deps = fakeDeps(async () => paddedWav)
+			await dubTtsStage.run(makeCtx(), deps)
+
+			const manifest = await readDubTtsManifest(PROJECT_ID)
+			expect(manifest!.units).toHaveLength(1)
+			// 0.3s speech + 0.03s lead + 0.04s trail ≈ 0.37s (nhỏ hơn nhiều so với 0.80s chưa trim)
+			expect(manifest!.units[0].realDur).toBeLessThan(0.45)
+			expect(manifest!.units[0].realDur).toBeGreaterThan(0.32)
+		}, 30_000)
 
 	test('orphan wav cũ (hash lệch sau đổi voice/text) → dọn sạch, dir == manifest', async () => {
 		await writeDubPlan(PROJECT_ID, { units: [planOf3.units[0]] })

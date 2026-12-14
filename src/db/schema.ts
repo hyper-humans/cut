@@ -53,6 +53,10 @@ export interface SubtitleStyle {
 	fontSize: number
 	outline: number
 	blur: number
+	// MarginH — khoảng cách 2 cạnh trái/phải (force_style MarginL/MarginR, set
+	// CÙNG giá trị 2 bên). Vắng trong force_style → libass default 10 (~33px/bên
+	// 720p) — quá rộng theo user feedback 2026-12-14.
+	marginH: number
 	marginV: number
 	primaryColour: string
 	outlineColour: string

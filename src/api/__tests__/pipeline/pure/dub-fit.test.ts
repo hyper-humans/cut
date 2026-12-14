@@ -19,6 +19,7 @@ import {
 	delayMsOf,
 	duckRegionsOfReport,
 	fitChunk,
+	splitAndFitChunk,
 	type FitChunkConfig,
 	type FitLineInput,
 	type FitUnitInput
@@ -143,18 +144,22 @@ describe('fitChunk — speed (least-drift + deadline, ceil grid 0.05)', () => {
 		expect(r.lines[2].start).toBeLessThanOrEqual(3.88 + 0.3 + 0.001)
 	})
 
-	test('syncNeed vô hạn (cặp cue kề slot quá nhỏ) → cap tại acceptSpeed, KHÔNG FAST không truncate', () => {
+	test('syncNeed vô hạn (cặp cue kề slot quá nhỏ) → cap tại acceptSpeed, flag DRIFT (không FAST không truncate)', () => {
 		// 2 line kề: gap anchor 0.74s nhưng speech 2.6s/line — sync need
 		// 2.6/(0.74+0.3) = 2.5 bất khả thi → cap acceptSpeed 1.2 (v2.1 regression:
 		// chunk 2 project 08a6 từng bị đẩy 1.4 FAST + truncate dù chỉ cần ~1.05
-		// để fit); deadline roomy (room 7.71, tổng speech 5.2 → fitNeed 0.67)
+		// để fit); deadline roomy (room 7.71, tổng speech 5.2 → fitNeed 0.67).
+		// dub-sync: drift residual (+1.43s) phải ĐƯỢC BÁO qua flag DRIFT thay vì
+		// fit-report trơn trơn flags [] (blind spot cũ).
 		const r = chunkOf([
 			unitOf('u-001', 52.47, 55.4, [lineOf('u-001', 'cue-001', 52.47, 2.6)]),
 			unitOf('u-002', 55.4, 59.98, [lineOf('u-002', 'cue-002', 53.21, 2.6)])
 		])
 		expect(r.speed).toBe(1.2)
 		expect(r.fast).toBe(false)
-		expect(r.flags).toEqual([])
+		expect(r.flags).toEqual(['DRIFT'])
+		expect(r.lines[0].driftOver).toBe(false)
+		expect(r.lines[1].driftOver).toBe(true)
 		expect(r.lines[1].start).toBeCloseTo(52.47 + 2.6 / 1.2, 6) // xếp hàng sau line 1 — slot bất khả thi
 	})
 
@@ -283,7 +288,7 @@ describe('fitChunk — truncate từ cuối + OVER_WINDOW (creator Step5)', () =
 describe('duckRegionsOfReport — gộp region per chunk (dub-rhythm 05, chống pumping)', () => {
 	const reportUnit = (chunkIndex: number, lines: Array<{ start: number; end: number }>) => ({
 		chunkIndex,
-		lines: lines.map((l) => ({ cueId: 'c', start: l.start, end: l.end, realDur: 1, fittedDur: 1, truncated: false }))
+		lines: lines.map((l) => ({ cueId: 'c', start: l.start, end: l.end, realDur: 1, fittedDur: 1, truncated: false, driftOver: false }))
 	})
 
 	test('2 unit cùng chunk, lines có pause nhỏ giữa → 1 region liền [firstStart, lastEnd]', () => {
@@ -305,11 +310,101 @@ describe('duckRegionsOfReport — gộp region per chunk (dub-rhythm 05, chống
 		])
 	})
 
-	test('unit không line bỏ qua; rỗng → rỗng', () => {
-		expect(duckRegionsOfReport([{ chunkIndex: 0, lines: [] }])).toEqual([])
-		expect(duckRegionsOfReport([])).toEqual([])
+		test('unit không line bỏ qua; rỗng → rỗng', () => {
+			expect(duckRegionsOfReport([{ chunkIndex: 0, lines: [] }])).toEqual([])
+			expect(duckRegionsOfReport([])).toEqual([])
+		})
+
+		test('mergeGap > 0: sub-chunk cách nhau < mergeGap gộp thành 1 region (không pumping), gap ≥ mergeGap giữ tách', () => {
+			const regions = duckRegionsOfReport(
+				[
+					reportUnit(0, [{ start: 0.3, end: 1.2 }]),
+					reportUnit(1, [{ start: 1.4, end: 3.0 }]), // gap 0.2s < 1.5s → gộp
+					reportUnit(2, [{ start: 5.0, end: 6.0 }]) // gap 2.0s ≥ 1.5s → tách
+				],
+				1.5
+			)
+			expect(regions).toEqual([
+				{ start: 0.3, end: 3.0 },
+				{ start: 5.0, end: 6.0 }
+			])
+		})
 	})
-})
+
+	describe('splitAndFitChunk — tái cắt chunk liên tục khi drift vượt δ (dub-sync regression)', () => {
+		test('chunk ổn định (không drift > δ ở ≤ acceptSpeed) → giữ nguyên 1 chunk', () => {
+			const units = [
+				unitOf('u-001', 0, 2, [lineOf('u-001', 'cue-001', 0, 1.8)]),
+				unitOf('u-002', 2.2, 4.2, [lineOf('u-002', 'cue-002', 2.2, 1.9)])
+			]
+			const sub = splitAndFitChunk(units, CFG)
+			expect(sub).toHaveLength(1)
+			expect(sub[0].result.speed).toBe(1)
+		})
+
+		test('chunk dài không có gap 1.5s (calm + burst dày + calm) → cô lập burst, giảm drift và KHÔNG ép calm lên 1.2, không overlap', () => {
+			// Mô phỏng tối thiểu lỗi b7f26f1f: 5 unit liền nhau (gap 0.1s < chunkGap 1.5):
+			// u-001, u-002 thoáng (~0.9x); u-003, u-004 dày đặc (~1.36x → ở 1.2x snowball
+			// drift +0.55s > 0.3s sang u-005); u-005 thoáng trở lại. fitChunk đơn lẻ ép cả
+			// 5 unit lên 1.2x và để drift tràn sang u-005.
+			const units = [
+				unitOf('u-001', 0, 3.0, [lineOf('u-001', 'c1', 0, 2.7)]),
+				unitOf('u-002', 3.1, 6.1, [lineOf('u-002', 'c2', 3.1, 2.7)]),
+				unitOf('u-003', 6.2, 8.2, [lineOf('u-003', 'c3', 6.2, 2.85)]),
+				unitOf('u-004', 8.3, 10.3, [lineOf('u-004', 'c4', 8.3, 2.85)]),
+				unitOf('u-005', 10.4, 14.4, [lineOf('u-005', 'c5', 10.4, 3.2)])
+			]
+			const sub = splitAndFitChunk(units, CFG)
+			expect(sub.length).toBeGreaterThan(1)
+			// Calm prefix không bị kéo lên 1.2 vô nghĩa
+			expect(sub[0].result.speed).toBeLessThan(1.2)
+			// Toàn bộ lines: không overlap giữa các sub-chunk và drift giảm mạnh (≤ 0.3s)
+			const allLines = sub.flatMap((s) => s.result.lines)
+			const anchors = units.flatMap((u) => u.lines.map((l) => l.anchor))
+			expect(allLines).toHaveLength(5)
+			for (let i = 1; i < allLines.length; i++) {
+				expect(allLines[i].start).toBeGreaterThanOrEqual(allLines[i - 1].end - 1e-6)
+			}
+			for (let i = 0; i < allLines.length; i++) {
+				expect(allLines[i].start - anchors[i]).toBeLessThanOrEqual(0.3 + 1e-6)
+			}
+		})
+
+	test('1 unit duy nhất tràn drift → trả về 1 chunk, không đệ quy vô hạn', () => {
+		const units = [
+			unitOf('u-001', 0, 3, [
+				lineOf('u-001', 'c1', 0, 1.5),
+				lineOf('u-001', 'c2', 0.5, 1.5)
+			])
+		]
+		const sub = splitAndFitChunk(units, CFG)
+		expect(sub).toHaveLength(1)
+		expect(sub[0].units).toHaveLength(1)
+	})
+
+	test('regression dub-sync: drift residual sau mọi repair → flag DRIFT + driftOver per line (không im lặng)', () => {
+		// syncNeed vô hạn (slot bất khả thi) — cap acceptSpeed 1.2: line 2 xếp hàng
+		// sau line 1 → drift +1.43s > δ=0.3. Trước dub-sync fit-report TRÔN TRƠN
+		// (flags []) dù drift — blind spot. Bây giờ phải flag DRIFT + driftOver.
+		const r = chunkOf([
+			unitOf('u-001', 52.47, 55.4, [lineOf('u-001', 'cue-001', 52.47, 2.6)]),
+			unitOf('u-002', 55.4, 59.98, [lineOf('u-002', 'cue-002', 53.21, 2.6)])
+		])
+		expect(r.speed).toBe(1.2)
+		expect(r.flags).toContain('DRIFT')
+		expect(r.lines[0].driftOver).toBe(false) // line đầu tại anchor
+		expect(r.lines[1].driftOver).toBe(true)
+		expect(r.lines[1].start - 53.21).toBeGreaterThan(0.3)
+
+		// chunk sạch (drift ≤ δ mọi line) → KHÔNG flag DRIFT
+		const clean = chunkOf([
+			unitOf('u-001', 0, 1, [lineOf('u-001', 'cue-001', 0, 1.1)]),
+			unitOf('u-002', 1.5, 2.5, [lineOf('u-002', 'cue-002', 1.5, 1.1)])
+		])
+		expect(clean.flags).not.toContain('DRIFT')
+		expect(clean.lines.every((l) => !l.driftOver)).toBe(true)
+	})
+	})
 
 describe('delayMsOf + buildFitMixFilter — golden string', () => {
 	test('delayMs = round(start × 1000)', () => {

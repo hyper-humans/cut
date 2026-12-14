@@ -142,7 +142,10 @@ export const DEFAULT_GLOBAL_CONFIG: GlobalConfig = {
 	subtitles: {
 		constraints: {
 			vi: {
-				maxCharsPerLine: 42,
+				// 64 — product call user 2026-12-14: cue dài gộp 1 dòng (chủ động đi
+				// lệch chuẩn Netflix VN TTSG 42 như cps phía dưới). libass auto-wrap
+				// (WrapStyle 0) là safety net khi dòng quá rộng so với marginH.
+				maxCharsPerLine: 64,
 				// budget polish + ceiling — pivot quality-first 07b (post-ship feedback:
 				// user chốt chất lượng > fit, chấp nhận giọng đọc nhanh hơn). 20 = ngưỡng
 				// flag cpsFlagThreshold ⟹ fit budget ⟺ đọc kịp SDH. Ghi đè chuẩn Netflix
@@ -157,13 +160,16 @@ export const DEFAULT_GLOBAL_CONFIG: GlobalConfig = {
 		},
 		style: {
 			fontName: '',
-			fontSize: 20,
+			fontSize: 17,
 			outline: 1,
 			blur: 1,
-			// MarginV 8 (PlayRes 288 → ~20px cách đáy 720p, ~30px 1080p) — sát biên
-			// dưới theo user feedback 2026-12-14 (12 = ~30px/720p vẫn thấy xa);
-			// fontSize 20 (~50px/720p) — nhỏ lại 1 chút so với 24.
-			marginV: 8,
+			// marginH → MarginL/MarginR force_style (2 bên cùng giá trị). Libass
+			// default 10 khi không set (~33px/bên 720p, ~50px 1080p) — quá rộng.
+			// MarginV 4 (PlayRes 288 → ~10px cách đáy 720p, ~15px 1080p) — vòng 2
+			// user feedback 2026-12-14 (8 = ~20px/720p vẫn chưa đủ sát); fontSize 17
+			// (~43px/720p) — nhỏ tiếp so với 20.
+			marginH: 4,
+			marginV: 4,
 			primaryColour: '&H00FFFFFF',
 			outlineColour: '&H00000000',
 			// Backdrop blur — nền mờ phía sau cue (sigma gblur). 12 = mờ rõ vẫn còn
@@ -178,12 +184,10 @@ export const DEFAULT_GLOBAL_CONFIG: GlobalConfig = {
 		// được không cần can thiệp"; chunkGap = creator tolerance (cut_off boundary);
 		// absorbRatio/gapFloor bỏ — absorb 1 chiều thay bằng anchor placement
 		dubFit: { chunkGap: 1.5, speedTolerance: 0.2, acceptSpeed: 1.2, maxSpeed: 1.4 },
-	// backgroundVolume 0.25 → 0.5 (dub-quality 10 — user feedback 2026-12-14
-	// project 833893c4: BGM vùng nói quá nhỏ so với lồng tiếng). Đo demucs stems
-	// project đó: vocal −13.0 / background −17.6 LUFS; mux_dub cân bằng background
-	// theo gain vocal (giữ tỉ lệ nguồn) + duck 0.5 → vùng nói ≈ −11 dB dưới giọng
-	// (trước −14.6), gap ≈ −4.6 dB nguyên trạng, pumping ±12 dB còn ±6 dB.
-	mux: { volumeVocal: 1.0, backgroundVolume: 0.5 }
+		// backgroundVolume 0.5 → 0.35 (dub-sync 2026-12-14 — project b7f26f1f: ở 0.5
+		// vùng SFX lớn đè giọng dub xuống SNR < 0 dB; 0.35 duck sâu ~9 dB trong vùng
+		// nói trong khi gap ngoài vùng nói vẫn mở full 1.0 giữ nguyên SFX/nhạc nền).
+		mux: { volumeVocal: 1.0, backgroundVolume: 0.35 }
 }
 
 // Default source/target language (pipeline-step-spec §3: sourceLanguage (zh),
@@ -468,6 +472,7 @@ const styleSchema = t.Object({
 	fontSize: t.Optional(t.Number({ minimum: 1 })),
 	outline: t.Optional(t.Number({ minimum: 0 })),
 	blur: t.Optional(t.Number({ minimum: 0 })),
+	marginH: t.Optional(t.Number({ minimum: 0 })),
 	marginV: t.Optional(t.Number({ minimum: 0 })),
 	primaryColour: t.Optional(t.String()),
 	outlineColour: t.Optional(t.String()),
@@ -804,7 +809,7 @@ export function validateGlobalConfigPatch(raw: unknown): ValidateResult<Record<s
 							if (sk === 'fontName' || sk === 'primaryColour' || sk === 'outlineColour') {
 								const e = checkString(`subtitles.style.${sk}`, sv, 0)
 								if (e) return { ok: false, error: e }
-							} else if (sk === 'fontSize' || sk === 'outline' || sk === 'blur' || sk === 'marginV' || sk === 'backdropBlur') {
+							} else if (sk === 'fontSize' || sk === 'outline' || sk === 'blur' || sk === 'marginH' || sk === 'marginV' || sk === 'backdropBlur') {
 								const min = sk === 'fontSize' ? 1 : 0
 								// backdropBlur cap 25 — sigma quá lớn là mờ nát khung hình
 								const max = sk === 'backdropBlur' ? 25 : Number.POSITIVE_INFINITY

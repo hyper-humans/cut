@@ -40,6 +40,7 @@ export interface PlacedLine {
 	realDur: number
 	fittedDur: number // realDur / speed; truncated → keep sau cắt (tối thiểu 10ms)
 	truncated: boolean
+	driftOver: boolean // start trễ quá δ sau anchor sau mọi repair (dub-sync)
 }
 
 export interface ChunkFitResult {
@@ -98,7 +99,16 @@ function placeLines(chunk: readonly FitUnitInput[], speed: number): PlacedLine[]
 		for (const line of unit.lines) {
 			const start = Math.max(prevEnd, line.anchor)
 			const fittedDur = line.realDur / speed
-			placed.push({ unitId: line.unitId, cueId: line.cueId, start, end: start + fittedDur, realDur: line.realDur, fittedDur, truncated: false })
+			placed.push({
+				unitId: line.unitId,
+				cueId: line.cueId,
+				start,
+				end: start + fittedDur,
+				realDur: line.realDur,
+				fittedDur,
+				truncated: false,
+				driftOver: false
+			})
 			prevEnd = start + fittedDur
 		}
 	}
@@ -124,10 +134,14 @@ function placeLines(chunk: readonly FitUnitInput[], speed: number): PlacedLine[]
 // tối đa δ (và không overlap line trước, không âm); phần không absorb được →
 // truncate TỪ CUỐI (fade 50ms executor) + OVER_WINDOW. FAST khi speed >
 // acceptSpeed.
-export function fitChunk(chunk: readonly FitUnitInput[], config: FitChunkConfig): ChunkFitResult {
+export function fitChunk(
+	chunk: readonly FitUnitInput[],
+	config: FitChunkConfig,
+	deadlineOverride?: number
+): ChunkFitResult {
 	const lines = chunk.flatMap((u) => u.lines)
 	const n = lines.length
-	const deadline = chunkDeadline(chunk, config)
+	const deadline = deadlineOverride ?? chunkDeadline(chunk, config)
 	const chunkRealDur = lines.reduce((s, l) => s + l.realDur, 0)
 	const firstAnchor = lines[0].anchor
 
@@ -204,7 +218,81 @@ export function fitChunk(chunk: readonly FitUnitInput[], config: FitChunkConfig)
 		}
 	}
 
+	// DRIFT — line vẫn trễ quá δ sau mọi repair (dub-sync): chunk dày đặc mà
+	// syncNeed vượt acceptSpeed thì drift là hành vi đã biết — báo trong report
+	// thay vì im lặng (blind spot cũ: fit-report sạch dù drift +2.5s)
+	let anyDrift = false
+	for (let i = 0; i < n; i++) {
+		placed[i].driftOver = placed[i].start - lines[i].anchor > DRIFT_TOLERANCE_SECONDS + EPS
+		if (placed[i].driftOver) anyDrift = true
+	}
+	if (anyDrift) flags.push('DRIFT')
+
 	return { speed, fast, flags, lines: placed }
+}
+
+// ── splitAndFitChunk — tái cắt chunk liên tục khi drift vượt δ (dub-sync) ────
+// Video narration dày đặc có thể không có gap ≥ chunkGap (1.5s) suốt nhiều phút
+// → 1 chunk khổng lồ: 1 đoạn ngắn dày đẩy cả chunk lên acceptSpeed (1.2) trong
+// khi fitNeed bị pha loãng trên toàn cục → drift tích luỹ nhiều giây. Khi fitChunk
+// ra maxDrift > δ trên chunk > 1 unit: tách tại biên unit bắt đầu sóng drift
+// (cô lập phần thoáng trước đó) hoặc sau đỉnh drift (ép cục dày có deadline riêng
+// không vượt anchor chunk sau — zero overlap). Chunk đã đạt drift ≤ δ giữ nguyên.
+export interface FittedSubChunk {
+	units: FitUnitInput[]
+	result: ChunkFitResult
+}
+
+export function splitAndFitChunk(
+	chunk: readonly FitUnitInput[],
+	config: FitChunkConfig,
+	outerDeadline?: number
+): FittedSubChunk[] {
+	if (chunk.length === 0) return []
+	const deadline = outerDeadline ?? chunkDeadline(chunk, config)
+	const result = fitChunk(chunk, config, deadline)
+	if (chunk.length <= 1) return [{ units: [...chunk], result }]
+
+	const lines = chunk.flatMap((u) => u.lines)
+	let maxDrift = 0
+	let peakLineIdx = -1
+	for (let i = 0; i < result.lines.length; i++) {
+		const drift = result.lines[i].start - lines[i].anchor
+		if (drift > maxDrift) {
+			maxDrift = drift
+			peakLineIdx = i
+		}
+	}
+	if (maxDrift <= DRIFT_TOLERANCE_SECONDS + EPS || peakLineIdx < 0) {
+		return [{ units: [...chunk], result }]
+	}
+
+	const lineToUnit: number[] = []
+	chunk.forEach((unit, ui) => {
+		for (let i = 0; i < unit.lines.length; i++) lineToUnit.push(ui)
+	})
+
+	let waveStartLineIdx = peakLineIdx
+	while (waveStartLineIdx > 0 && result.lines[waveStartLineIdx].start - lines[waveStartLineIdx].anchor > EPS) {
+		waveStartLineIdx--
+	}
+	const waveStartUnit = lineToUnit[waveStartLineIdx]
+	const peakUnit = lineToUnit[peakLineIdx]
+
+	const splitUnit =
+		waveStartUnit > 0
+			? waveStartUnit
+			: peakUnit + 1 < chunk.length
+				? peakUnit + 1
+				: Math.floor(chunk.length / 2)
+
+	const left = chunk.slice(0, splitUnit)
+	const right = chunk.slice(splitUnit)
+	const nextAnchor = right[0].lines[0].anchor
+	const leftFloor = left[0].lines[0].anchor + MIN_KEEP_SECONDS
+	const leftDeadline = Math.max(leftFloor, Math.min(chunkDeadline(left, config), nextAnchor))
+
+	return [...splitAndFitChunk(left, config, leftDeadline), ...splitAndFitChunk(right, config, deadline)]
 }
 
 // ── Placement — delay ms integer cho adelay ─────────────────────────────────
@@ -215,11 +303,13 @@ export function delayMsOf(windowStart: number): number {
 
 // Gộp placed line intervals theo chunkIndex — 1 region duck PER CHUNK
 // (dub-rhythm 05): pause 0.15–0.3s giữa các line trong chunk là hơi thở, duck
-// per line làm background pumping (to–nhỏ từng câu). Report = nguồn duy nhất;
-// unit không có line bỏ qua. (dub-quality 09: trong vùng = backgroundVolume,
-// ngoài vùng = full 1.0.)
+// per line làm background pumping (to–nhỏ từng câu). Khi truyền mergeGap > 0
+// (chunkGap của mux_dub): gộp cả các sub-chunk tái cắt cho sync cách nhau <
+// mergeGap thành 1 region liền mạch — giữ nền không bơm ở nhịp thở. Report =
+// nguồn duy nhất; unit không có line bỏ qua.
 export function duckRegionsOfReport(
-	units: ReadonlyArray<Pick<DubFitReportEntry, 'chunkIndex' | 'lines'>>
+	units: ReadonlyArray<Pick<DubFitReportEntry, 'chunkIndex' | 'lines'>>,
+	mergeGap = 0
 ): DuckRegion[] {
 	const byChunk = new Map<number, DuckRegion>()
 	units.forEach((unit, idx) => {
@@ -234,7 +324,21 @@ export function duckRegionsOfReport(
 			}
 		}
 	})
-	return [...byChunk.values()]
+	const regions = [...byChunk.values()]
+	if (mergeGap <= 0 || regions.length <= 1) return regions
+
+	regions.sort((a, b) => a.start - b.start)
+	const merged: DuckRegion[] = [{ ...regions[0] }]
+	for (let i = 1; i < regions.length; i++) {
+		const prev = merged[merged.length - 1]
+		const cur = regions[i]
+		if (cur.start - prev.end < mergeGap - EPS) {
+			prev.end = Math.max(prev.end, cur.end)
+		} else {
+			merged.push({ ...cur })
+		}
+	}
+	return merged
 }
 
 // ── Duck theo vùng speech (dub-quality 09 — dùng chung mux_dub) ──────────────

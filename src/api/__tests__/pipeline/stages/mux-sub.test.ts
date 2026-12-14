@@ -94,14 +94,14 @@ describe('buildForceStyle — golden', () => {
 		const s = buildForceStyle(STYLE) // default fontName ''
 		expect(s.startsWith('FontName=')).toBe(false)
 		expect(s).toBe(
-			'FontSize=20,Outline=1,Blur=1,MarginV=8,Alignment=2,Shadow=0,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000'
+			'FontSize=17,Outline=1,Blur=1,MarginL=4,MarginR=4,MarginV=4,Alignment=2,Shadow=0,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000'
 		)
 	})
 
 	test('font non-empty → FontName đầu tiên', () => {
 		const s = buildForceStyle({ ...STYLE, fontName: 'DejaVu Sans' })
 		expect(s).toBe(
-			'FontName=DejaVu Sans,FontSize=20,Outline=1,Blur=1,MarginV=8,Alignment=2,Shadow=0,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000'
+			'FontName=DejaVu Sans,FontSize=17,Outline=1,Blur=1,MarginL=4,MarginR=4,MarginV=4,Alignment=2,Shadow=0,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000'
 		)
 	})
 
@@ -111,8 +111,10 @@ describe('buildForceStyle — golden', () => {
 		expect(s).toContain('Shadow=0')
 	})
 
-	test('giá trị style custom đi thẳng vào (MarginV, màu)', () => {
-		const s = buildForceStyle({ ...STYLE, marginV: 45, primaryColour: '&H0000FF00', outlineColour: '&H00123456' })
+	test('giá trị style custom đi thẳng vào (MarginH→L/R, MarginV, màu)', () => {
+		const s = buildForceStyle({ ...STYLE, marginH: 7, marginV: 45, primaryColour: '&H0000FF00', outlineColour: '&H00123456' })
+		expect(s).toContain('MarginL=7')
+		expect(s).toContain('MarginR=7')
 		expect(s).toContain('MarginV=45')
 		expect(s).toContain('PrimaryColour=&H0000FF00')
 		expect(s).toContain('OutlineColour=&H00123456')
@@ -129,13 +131,13 @@ describe('buildForceStyle — golden', () => {
 describe('buildSubtitlesVf — golden', () => {
 	test('subtitles=<file>:force_style=<quoted>', () => {
 		expect(buildSubtitlesVf('vi.srt', STYLE)).toBe(
-			"subtitles=vi.srt:force_style='FontSize=20,Outline=1,Blur=1,MarginV=8,Alignment=2,Shadow=0,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000'"
+			"subtitles=vi.srt:force_style='FontSize=17,Outline=1,Blur=1,MarginL=4,MarginR=4,MarginV=4,Alignment=2,Shadow=0,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000'"
 		)
 	})
 
 	test('font non-empty vào cùng chuỗi quoted', () => {
 		expect(buildSubtitlesVf('vi.srt', { ...STYLE, fontName: 'Arial' })).toBe(
-			"subtitles=vi.srt:force_style='FontName=Arial,FontSize=20,Outline=1,Blur=1,MarginV=8,Alignment=2,Shadow=0,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000'"
+			"subtitles=vi.srt:force_style='FontName=Arial,FontSize=17,Outline=1,Blur=1,MarginL=4,MarginR=4,MarginV=4,Alignment=2,Shadow=0,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000'"
 		)
 	})
 })
@@ -158,7 +160,7 @@ describe('buildMuxSubArgs — golden encode params', () => {
 			'-map', '0:v:0',
 			'-map', '1:a:0',
 			'-vf',
-			"subtitles=vi.srt:force_style='FontSize=20,Outline=1,Blur=1,MarginV=8,Alignment=2,Shadow=0,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000'",
+			"subtitles=vi.srt:force_style='FontSize=17,Outline=1,Blur=1,MarginL=4,MarginR=4,MarginV=4,Alignment=2,Shadow=0,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000'",
 			'-c:v', 'libx264',
 			'-crf', '18',
 			'-preset', 'medium',
@@ -180,12 +182,12 @@ describe('buildMuxSubArgs — golden encode params', () => {
 describe('buildBackdropBoxStyle — golden', () => {
 	test('hộp trắng opaque BorderStyle=4, cùng FontSize/MarginV/Alignment với text, Outline = padding', () => {
 		expect(buildBackdropBoxStyle(STYLE)).toBe(
-			'FontSize=20,Outline=8,BorderStyle=4,Shadow=0,Alignment=2,MarginV=8,PrimaryColour=&H00FFFFFF,OutlineColour=&H00FFFFFF,BackColour=&H00FFFFFF'
+			'FontSize=17,Outline=8,BorderStyle=4,Shadow=0,Alignment=2,MarginL=4,MarginR=4,MarginV=4,PrimaryColour=&H00FFFFFF,OutlineColour=&H00FFFFFF,BackColour=&H00FFFFFF'
 		)
 	})
 
 	test('font non-empty vào đầu chuỗi (cùng escape với text pass)', () => {
-		expect(buildBackdropBoxStyle({ ...STYLE, fontName: 'Arial' }).startsWith('FontName=Arial,FontSize=20')).toBe(true)
+		expect(buildBackdropBoxStyle({ ...STYLE, fontName: 'Arial' }).startsWith('FontName=Arial,FontSize=17')).toBe(true)
 	})
 })
 
@@ -195,10 +197,10 @@ describe('buildBackdropFilterChain — golden', () => {
 			"[0:v]split=3[bdb1][bdb2][bdb3];" +
 			"[bdb1]gblur=sigma=12[bdbblur];" +
 			"[bdb2]drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill," +
-			"subtitles=vi.srt:force_style='FontSize=20,Outline=8,BorderStyle=4,Shadow=0,Alignment=2,MarginV=8,PrimaryColour=&H00FFFFFF,OutlineColour=&H00FFFFFF,BackColour=&H00FFFFFF'," +
+			"subtitles=vi.srt:force_style='FontSize=17,Outline=8,BorderStyle=4,Shadow=0,Alignment=2,MarginL=4,MarginR=4,MarginV=4,PrimaryColour=&H00FFFFFF,OutlineColour=&H00FFFFFF,BackColour=&H00FFFFFF'," +
 			"extractplanes=y,lut='if(gt(val,128),255,0)',boxblur=8[bdbmask];" +
 			"[bdb3][bdbblur][bdbmask]maskedmerge," +
-			"subtitles=vi.srt:force_style='FontSize=20,Outline=1,Blur=1,MarginV=8,Alignment=2,Shadow=0,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000'[vout]"
+			"subtitles=vi.srt:force_style='FontSize=17,Outline=1,Blur=1,MarginL=4,MarginR=4,MarginV=4,Alignment=2,Shadow=0,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000'[vout]"
 		)
 	})
 })

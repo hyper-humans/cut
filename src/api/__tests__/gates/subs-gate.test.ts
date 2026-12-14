@@ -291,7 +291,7 @@ describe('PATCH /api/projects/:id/cues/:cueId — chỉ text', () => {
 
 	test('sửa text → cue.text + lines/cps re-derive + textFinal segment cha re-ghép + vi.srt regenerate', async () => {
 		const pid = await projectWithSubs('awaiting-review')
-		const newText = 'Tiểu Mỹ một mình bước vào chốn giang hồ tăm tối đầy sóng gió' // 62 > 42 → 2 dòng
+		const newText = 'Tiểu Mỹ một mình bước vào chốn giang hồ tăm tối đầy sóng gió và hiểm nguy chờ đợi' // > 64 → 2 dòng
 		const res = await patchCue(pid, 'cue-001', { text: newText })
 		expect(res.status).toBe(200)
 		const body = (await res.json()) as {
@@ -301,7 +301,7 @@ describe('PATCH /api/projects/:id/cues/:cueId — chỉ text', () => {
 		expect(body.cue.id).toBe('cue-001')
 		expect(body.cue.text).toBe(newText)
 		expect(body.cue.lines).toHaveLength(2) // re-split render-ready
-		for (const line of body.cue.lines) expect([...line].length).toBeLessThanOrEqual(42)
+		for (const line of body.cue.lines) expect([...line].length).toBeLessThanOrEqual(64)
 		expect(body.cue.lines.join(' ')).toBe(newText)
 		// timing không đổi → cps recompute trên duration cũ
 		expect(body.cue.start).toBe(CUE_001.start)
@@ -319,8 +319,8 @@ describe('PATCH /api/projects/:id/cues/:cueId — chỉ text', () => {
 		// vi.srt regenerate chứa text mới (không còn stale)
 		const srt = await readFile(path.join(dirOf(pid), 'vi.srt'), 'utf8')
 		expect(srt).not.toContain('STALE')
-		// text mới 62 chars > 42 → 2 dòng trong srt
-		expect(srt).toContain('Tiểu Mỹ một mình bước vào chốn\r\ngiang hồ tăm tối đầy sóng gió')
+		// text mới > 64 chars → 2 dòng trong srt (cắt tại gap tier 2 — "và" connector)
+		expect(srt).toContain('Tiểu Mỹ một mình bước vào chốn giang hồ tăm tối đầy sóng gió\r\nvà hiểm nguy chờ đợi')
 		expect(srt).toContain(CUE_002.text)
 	})
 

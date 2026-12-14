@@ -21,7 +21,14 @@ import {
 	wavDurationSeconds,
 	writeDubFitReport
 } from '../artifacts'
-import { buildFitMixFilter, chunkifyUnits, delayMsOf, fitChunk, type ChunkFitResult, type FitChunkConfig, type FitUnitInput } from '../pure/dub-fit'
+import {
+	buildFitMixFilter,
+	chunkifyUnits,
+	delayMsOf,
+	splitAndFitChunk,
+	type FitChunkConfig,
+	type FitUnitInput
+} from '../pure/dub-fit'
 import type { StageExecutor, StageContext } from '../engine'
 import { ensureExit, runFfmpeg, stageError } from '../spawn'
 import type { DubFitLineEntry, DubFitReport, DubFitReportEntry } from '../types'
@@ -140,51 +147,53 @@ export async function runDubFit(ctx: StageContext): Promise<void> {
 	// Placed line per unit — dựng entry report sau khi chunk xong
 	const linesByUnit = new Map<string, DubFitLineEntry[]>()
 
-	try {
-		const chunks = chunkifyUnits(fitUnits, config.chunkGap)
-		for (let chunkIndex = 0; chunkIndex < chunks.length; chunkIndex++) {
-			const result: ChunkFitResult = fitChunk(chunks[chunkIndex], config)
-			ctx.publishLog(
-				`dub_fit: chunk ${chunkIndex + 1}/${chunks.length} speed=${result.speed}${result.fast ? ' (FAST > accept)' : ''}${result.flags.includes('TRUNCATED') ? ' truncated-tail' : ''}`
-			)
+		try {
+			const chunks = chunkifyUnits(fitUnits, config.chunkGap).flatMap((chunk) => splitAndFitChunk(chunk, config))
+			for (let chunkIndex = 0; chunkIndex < chunks.length; chunkIndex++) {
+				const { units: chunkUnits, result } = chunks[chunkIndex]
+				ctx.publishLog(
+					`dub_fit: chunk ${chunkIndex + 1}/${chunks.length} speed=${result.speed}${result.fast ? ' (FAST > accept)' : ''}${result.flags.includes('TRUNCATED') ? ' truncated-tail' : ''}`
+				)
 
-			for (const placed of result.lines) {
-				const unit = plan.units.find((u) => u.unitId === placed.unitId)!
-				const lineIndex = unit.lines.findIndex((l) => l.cueId === placed.cueId)
-				const entry = entryByLine.get(`${placed.unitId}:${lineIndex}`)!
-				const srcWav = path.join(dubTtsDir(ctx.projectId), entry.file)
+				for (const placed of result.lines) {
+					const unit = plan.units.find((u) => u.unitId === placed.unitId)!
+					const lineIndex = unit.lines.findIndex((l) => l.cueId === placed.cueId)
+					const entry = entryByLine.get(`${placed.unitId}:${lineIndex}`)!
+					const srcWav = path.join(dubTtsDir(ctx.projectId), entry.file)
 
-				let fittedDur: number
-				let mixPath: string
-				if (result.speed > 1.0 || placed.truncated) {
-					await mkdir(tempDir, { recursive: true })
-					mixPath = path.join(tempDir, `${placed.unitId}-${lineIndex + 1}.wav`)
-					fittedDur = await processLine(srcWav, mixPath, result.speed, placed.truncated ? placed.fittedDur : null, io)
-				} else {
-					mixPath = srcWav // fit bằng chính realDur — mix chỉ adelay
-					fittedDur = entry.realDur // đã đo từ wav thật ở dub_tts
+					let fittedDur: number
+					let mixPath: string
+					if (result.speed > 1.0 || placed.truncated) {
+						await mkdir(tempDir, { recursive: true })
+						mixPath = path.join(tempDir, `${placed.unitId}-${lineIndex + 1}.wav`)
+						fittedDur = await processLine(srcWav, mixPath, result.speed, placed.truncated ? placed.fittedDur : null, io)
+					} else {
+						mixPath = srcWav // fit bằng chính realDur — mix chỉ adelay
+						fittedDur = entry.realDur // đã đo từ wav thật ở dub_tts
+					}
+					mixFiles.push({ delayMs: delayMsOf(placed.start), path: mixPath })
+					const lineEntry: DubFitLineEntry = {
+						cueId: placed.cueId,
+						start: placed.start,
+						end: placed.start + fittedDur,
+						realDur: entry.realDur,
+						fittedDur,
+						truncated: placed.truncated,
+						driftOver: placed.driftOver
+					}
+					const unitLines = linesByUnit.get(placed.unitId) ?? []
+					unitLines.push(lineEntry)
+					linesByUnit.set(placed.unitId, unitLines)
 				}
-				mixFiles.push({ delayMs: delayMsOf(placed.start), path: mixPath })
-				const lineEntry: DubFitLineEntry = {
-					cueId: placed.cueId,
-					start: placed.start,
-					end: placed.start + fittedDur,
-					realDur: entry.realDur,
-					fittedDur,
-					truncated: placed.truncated
-				}
-				const unitLines = linesByUnit.get(placed.unitId) ?? []
-				unitLines.push(lineEntry)
-				linesByUnit.set(placed.unitId, unitLines)
-			}
 
 			// Report entry per unit của chunk — speed/fast là quyết định chunk;
-			// flags: FAST chung chunk + TRUNCATED (unit nào có line cắt) +
+			// flags: FAST chung chunk + TRUNCATED/DRIFT (unit nào có line dính) +
 			// OVER_WINDOW (chunk-level — gán mọi unit của chunk)
-			for (const unit of chunks[chunkIndex]) {
+			for (const unit of chunkUnits) {
 				const unitLines = linesByUnit.get(unit.unitId) ?? []
 				const flags = new Set(result.flags)
 				if (!unitLines.some((l) => l.truncated)) flags.delete('TRUNCATED')
+				if (!unitLines.some((l) => l.driftOver)) flags.delete('DRIFT')
 				reportEntries.push({
 					unitId: unit.unitId,
 					chunkIndex,

@@ -132,7 +132,8 @@ describe('integration dub chain plan → tts → fit (Piper thật)', () => {
 		expect(manifest!.units).toHaveLength(3) // PER LINE — 3 cue = 3 line
 		for (const entry of manifest!.units) {
 			expect(entry.file).toMatch(/^u-00[12]-[12]-[0-9a-f]{8}\.wav$/)
-			expect(entry.realDur).toBeGreaterThan(0.3) // giọng đọc thật
+			// giọng đọc thật sau trim silence biên (dub-sync): text 1 ký tự + margin trim
+			expect(entry.realDur).toBeGreaterThan(0.15)
 			expect(entry.voice).toBe(VOICE)
 		}
 

@@ -184,7 +184,9 @@ export interface DubPlan {
 // Flags dub_fit — mềm (không halt; HALT chỉ khi ffmpeg fail sinh file).
 // ABSORBED bỏ ở dub-rhythm 02 — absorb 1 chiều thay bằng anchor placement;
 // FAST = speed vượt acceptSpeed (creator grade 1 — warn, không halt).
-export type DubFitFlag = 'FAST' | 'TRUNCATED' | 'OVER_WINDOW'
+// DRIFT = line vẫn trễ quá δ=0.3s sau mọi repair (dub-sync: chunk dày đặc
+// không tách được ở speed ≤ accept — residual phải báo thay vì im lặng).
+export type DubFitFlag = 'FAST' | 'TRUNCATED' | 'OVER_WINDOW' | 'DRIFT'
 
 // 1 line đã đặt trên timeline — placed interval là nguồn duck regions mux_dub
 // (dub-rhythm 03)
@@ -195,6 +197,7 @@ export interface DubFitLineEntry {
 	realDur: number // đo từ wav thật (manifest)
 	fittedDur: number // đo từ wav thật sau speed/truncate
 	truncated: boolean
+	driftOver: boolean // start trễ quá δ sau cue.start sau mọi repair (dub-sync)
 }
 
 // 1 dòng fit-report per unit — speed/fast là quyết định CỦA CHUNK chứa unit

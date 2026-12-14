@@ -371,10 +371,10 @@ describe("buildSubtitlesStage — prompt polish batch 1 segment = 1 call", () =>
     expect(calls[0].system).toContain("expressiveness");
     expect(calls[0].user).toContain("MANDATE REORDER"); // literal có thể sai thứ tự từ
     expect(calls[0].user).toContain("Nguyên văn tiếng Chinese đã cắt thành 1 chunk");
-    // budget 96 clamp (ceiling 84 − headroom 8) + hardCeiling — giấy phép NÉN
-    // cho chunk window dài (LLM viết 92/96 → vỡ 2 dòng)
-    expect(calls[0].user).toContain("[1] (≤ 76 ký tự — CHẶN CỨNG HIỂN THỊ: nén còn ≤ budget (được bỏ modifier/chi tiết phụ, GIỮ trục chủ–vị–ý + thuật ngữ)) 小美去了江湖");
-    expect(calls[0].user).toContain("CHẶN CỨNG HIỂN THỊ: giới hạn 2 dòng phụ đề là rào cứng kỹ thuật");
+    // budget 96 không clamp (ceiling 128 − headroom 8 = 120 > 96) → KHÔNG
+    // hardCeiling — chunk window 4.8s ngắn hơn ngưỡng vỡ 2 dòng
+    expect(calls[0].user).toContain("[1] (≤ 96 ký tự) 小美去了江湖");
+    expect(calls[0].user).not.toContain("CHẶN CỨNG HIỂN THỊ");
     expect(calls[0].user).toContain("Tiểu Mỹ đến giang hồ"); // literal
     expect(calls[0].user).toContain("giọng hài hước"); // stylePrompt
     expect(calls[0].user).toContain("- 小美 = Tiểu Mỹ"); // termbase hits
@@ -452,13 +452,13 @@ describe("buildSubtitlesStage — iterate-until-fit (tối đa 3 attempt)", () =
     expect(artifact.cues[0].text).toBe(`${"từ".repeat(20)} ${"từ".repeat(20)}`);
   });
 
-  test("textFinal > ceiling 84 (2×maxCharsPerLine) → stage error phase polish (không im lặng cue 3 dòng)", async () => {
-    const huge = "từ".repeat(45); // 90 > 84
+  test("textFinal > ceiling 128 (2×maxCharsPerLine) → stage error phase polish (không im lặng cue 3 dòng)", async () => {
+    const huge = "từ".repeat(65); // 130 > 128
     replies = [chunksOf(huge), chunksOf(huge), chunksOf(huge)];
     const ctx = await makeCtx({ stylePrompt: "x" });
     const error = await buildSubtitlesStage.run(ctx).catch((e: unknown) => e);
     expect(phaseOf(error)).toBe("polish");
-    expect((error as Error).message).toContain("vượt ceiling 84");
+    expect((error as Error).message).toContain("vượt ceiling 128");
     await readFile(path.join(dirOf(), "subtitles.json")).then(
       () => expect.unreachable(),
       () => undefined,
@@ -765,10 +765,10 @@ describe("stage golden — 11 segments thật + textFinal lab (08a61737)", () =>
       expect(cps).toBeGreaterThan(20);
     }
 
-    // lines render-ready ≤ 2 dòng ≤ 42 chars
+    // lines render-ready ≤ 2 dòng ≤ maxCharsPerLine (64)
     for (const cue of artifact.cues) {
       expect(cue.lines.length).toBeLessThanOrEqual(2);
-      for (const line of cue.lines) expect(charLen(line)).toBeLessThanOrEqual(42);
+      for (const line of cue.lines) expect(charLen(line)).toBeLessThanOrEqual(64);
     }
 
     // vi.srt: 29 blocks

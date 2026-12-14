@@ -23,7 +23,8 @@ import {
 	lineWavFileName,
 	piperDataDir,
 	piperModelsDir,
-	silenceWavBytes
+	silenceWavBytes,
+	trimWavEdgeSilence
 } from '../pure/dub-tts'
 import type { StageExecutor, StageContext } from '../engine'
 import { ensureExit, runFfmpeg, stageError } from '../spawn'
@@ -205,10 +206,15 @@ export async function runDubTts(ctx: StageContext, deps: DubTtsDeps = piperDeps)
 				'ffmpeg (normalize dub)',
 				{ onSpawn: (pid) => void ctx.setPid(pid) }
 			)
-			await ctx.setPid(null)
-			ensureExit('synthesize', 'ffmpeg (normalize dub)', res, { unitId: t.unitId, lineIndex: t.lineIndex })
+				await ctx.setPid(null)
+				ensureExit('synthesize', 'ffmpeg (normalize dub)', res, { unitId: t.unitId, lineIndex: t.lineIndex })
 
-			const realDur = await wavDurationSeconds(t.absPath)
+				// Cắt silence đầu/đuôi Piper bake sẵn (~200ms/biên) trước khi đo realDur
+				const normalized = Buffer.from(await Bun.file(t.absPath).arrayBuffer())
+				const trimmed = trimWavEdgeSilence(normalized)
+				if (trimmed !== normalized) await Bun.write(t.absPath, trimmed)
+
+				const realDur = await wavDurationSeconds(t.absPath)
 			ctx.publishLog(
 				`dub_tts: ${tag} synth ok realDur=${realDur !== null ? `${realDur.toFixed(2)}s` : '?'} (${t.file})`
 			)

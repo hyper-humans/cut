@@ -15,17 +15,18 @@ import * as path from 'node:path'
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 
 import { DEFAULT_GLOBAL_CONFIG, resolveProjectConfig, type ResolvedProjectConfig, type SubtitleStyle } from '@api/config/global-config'
-import {
-	backgroundWavPath,
-	dubMp4Path,
-	dubVocalFittedPath,
-	metadataPath,
-	mutedMp4Path,
-	readDubFitReport,
-	subMp4Path,
-	viSrtPath,
-	writeDubFitReport
-} from '@api/pipeline/artifacts'
+	import {
+		backgroundWavPath,
+		dubMp4Path,
+		dubVocalFittedPath,
+		metadataPath,
+		mutedMp4Path,
+		readDubFitReport,
+		subMp4Path,
+		viSrtPath,
+		vocalWavPath,
+		writeDubFitReport
+	} from '@api/pipeline/artifacts'
 import { buildDuckVolumeExpr } from '@api/pipeline/pure/dub-fit'
 import { runSpawn } from '@api/pipeline/spawn'
 import { probeMediaJson } from '@api/pipeline/stages/demux'
@@ -103,7 +104,7 @@ const FIT_REPORT: DubFitReport = {
 			speed: 1,
 			fast: false,
 			flags: [],
-			lines: [{ cueId: 'cue-001', start: 0.3, end: 1.2, realDur: 0.9, fittedDur: 0.9, truncated: false }]
+			lines: [{ cueId: 'cue-001', start: 0.3, end: 1.2, realDur: 0.9, fittedDur: 0.9, truncated: false, driftOver: false }]
 		}
 	]
 }
@@ -330,7 +331,7 @@ describe('buildMuxDubArgs — golden combo outputs.subtitles ON/OFF', () => {
 			'-map', '0:v:0',
 			'-map', '[aout]',
 			'-vf',
-			"subtitles=vi.srt:force_style='FontSize=20,Outline=1,Blur=1,MarginV=8,Alignment=2,Shadow=0,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000'",
+			"subtitles=vi.srt:force_style='FontSize=17,Outline=1,Blur=1,MarginL=4,MarginR=4,MarginV=4,Alignment=2,Shadow=0,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000'",
 			'-c:v', 'libx264',
 			'-crf', '18',
 			'-preset', 'medium',
@@ -511,17 +512,34 @@ describe('mux_dub executor (ffmpeg thật)', () => {
 		expect(await Bun.file(dubMp4Path(PROJECT_ID)).exists()).toBe(false)
 	}, 60_000)
 
-	test('câm + encode fail → detail.fallback true, measured null', async () => {
-		await seedDubInputs({ silenceVocal: true })
-		await Bun.write(backgroundWavPath(PROJECT_ID), 'not-a-wav')
-		let thrown: unknown = null
-		try {
+		test('câm + encode fail → detail.fallback true, measured null', async () => {
+			await seedDubInputs({ silenceVocal: true })
+			await Bun.write(backgroundWavPath(PROJECT_ID), 'not-a-wav')
+			let thrown: unknown = null
+			try {
+				await muxDubStage.run(makeCtx())
+			} catch (e) {
+				thrown = e
+			}
+			expect(thrown).toMatchObject({ phase: 'encode' })
+			expect((thrown as Error & { detail?: Record<string, unknown> }).detail?.fallback).toBe(true)
+			expect((thrown as Error & { detail?: Record<string, unknown> }).detail?.measured).toBeNull()
+		}, 60_000)
+
+		test('regression dub-sync: balance background đo theo vocal.wav gốc (không đo TTS vocal-fitted)', async () => {
+			// vocal.wav gốc to (amplitude 0.3 → ~-13 LUFS), TTS vocal-fitted nhỏ hơn nhiều
+			// (amplitude 0.05 → ~-29 LUFS): giữ tỉ lệ separation gốc phải GIẢM background (~-3 dB),
+			// KHÔNG boost background theo TTS vocal (+12 dB làm SFX nuốt tiếng dub)
+			await seedDubInputs({ vocalAmplitude: 0.05 })
+			await Bun.write(
+				vocalWavPath(PROJECT_ID),
+				makeSineWav({ sampleRate: 44100, channels: 2, seconds: 2, frequency: 440, amplitude: 0.3 })
+			)
 			await muxDubStage.run(makeCtx())
-		} catch (e) {
-			thrown = e
-		}
-		expect(thrown).toMatchObject({ phase: 'encode' })
-		expect((thrown as Error & { detail?: Record<string, unknown> }).detail?.fallback).toBe(true)
-		expect((thrown as Error & { detail?: Record<string, unknown> }).detail?.measured).toBeNull()
-	}, 60_000)
-})
+			const balLog = logs.find((l) => l.includes('mux_dub: background balance'))
+			expect(balLog).toBeDefined()
+			const m = balLog!.match(/background balance ([-\d.]+) dB/)
+			expect(m).not.toBeNull()
+			expect(Number(m![1])).toBeLessThan(0)
+		}, 60_000)
+	})

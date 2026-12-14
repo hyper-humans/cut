@@ -54,6 +54,10 @@ export function buildForceStyle(style: SubtitleStyle): string {
 	parts.push(`FontSize=${formatNum(style.fontSize)}`)
 	parts.push(`Outline=${formatNum(style.outline)}`)
 	parts.push(`Blur=${formatNum(style.blur)}`)
+	// Margins theo thứ tự canonical ASS style line: L, R, V (L/R cùng giá trị
+	// marginH — 2 bên đều nhau).
+	parts.push(`MarginL=${formatNum(style.marginH)}`)
+	parts.push(`MarginR=${formatNum(style.marginH)}`)
 	parts.push(`MarginV=${formatNum(style.marginV)}`)
 	parts.push('Alignment=2')
 	parts.push('Shadow=0')
@@ -87,7 +91,7 @@ export const BACKDROP_BOX_PAD = 8
 // Feather mép mask (px boxblur sau threshold) — mép khối mờ dần mềm
 export const BACKDROP_FEATHER = 8
 
-// force_style pass HỘP: cùng FontName/FontSize/MarginV/Alignment với pass text
+// force_style pass HỘP: cùng FontName/FontSize/Margins/Alignment với pass text
 // để hộp ôm đúng layout (wrap khớp từng dòng); màu TRẮNG OPAQUE cứng (luma mask
 // — màu text config không vào đây); Outline = padding hộp; Shadow=0, Blur bỏ.
 export function buildBackdropBoxStyle(style: SubtitleStyle): string {
@@ -98,6 +102,8 @@ export function buildBackdropBoxStyle(style: SubtitleStyle): string {
 	parts.push('BorderStyle=4')
 	parts.push('Shadow=0')
 	parts.push('Alignment=2')
+	parts.push(`MarginL=${formatNum(style.marginH)}`)
+	parts.push(`MarginR=${formatNum(style.marginH)}`)
 	parts.push(`MarginV=${formatNum(style.marginV)}`)
 	parts.push('PrimaryColour=&H00FFFFFF')
 	parts.push('OutlineColour=&H00FFFFFF')

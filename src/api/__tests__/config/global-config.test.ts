@@ -60,11 +60,12 @@ describe('getGlobalConfig', () => {
 		])
 		expect(cfg.extractTerms.tokenBudget).toBe(8000)
 		expect(cfg.extractTerms.charsPerToken).toBe(3.5)
-		expect(cfg.subtitles.constraints.vi.maxCharsPerLine).toBe(42)
+		expect(cfg.subtitles.constraints.vi.maxCharsPerLine).toBe(64)
 		expect(cfg.subtitles.constraints.vi.cps).toBe(20) // pivot quality-first 07b — budget = ngưỡng flag
 		expect(cfg.subtitles.constraints.vi.cpsFlagThreshold).toBe(20)
 		expect(cfg.subtitles.constraints.vi.minCueDuration).toBe(0.833)
-		expect(cfg.subtitles.style.fontSize).toBe(20)
+		expect(cfg.subtitles.style.fontSize).toBe(17)
+		expect(cfg.subtitles.style.marginV).toBe(4)
 		expect(cfg.dubPlan.minUnitDur).toBe(1.0)
 		expect(cfg.dubPlan.maxMergeGap).toBe(0.8)
 		expect(cfg.dubPlan.cpsTTS.vi).toBe(13)
@@ -72,8 +73,8 @@ describe('getGlobalConfig', () => {
 		expect(cfg.dubFit.speedTolerance).toBe(0.2)
 		expect(cfg.dubFit.acceptSpeed).toBe(1.2) // creator accept — band chất lượng
 		expect(cfg.dubFit.maxSpeed).toBe(1.4)
-		expect(cfg.mux.volumeVocal).toBe(1.0)
-		expect(cfg.mux.backgroundVolume).toBe(0.5) // dub-quality 10: 0.25 đè BGM quá nhỏ so với lồng tiếng
+			expect(cfg.mux.volumeVocal).toBe(1.0)
+			expect(cfg.mux.backgroundVolume).toBe(0.35) // dub-sync: 0.5 để SFX lớn đè giọng (SNR < 0dB); 0.35 duck sâu ~9dB vùng nói
 	})
 
 	test('legacy normalize: row shape cũ (entry.model, transcribe.model/apiKey, tts.defaultVoice) → shape mới lúc đọc', async () => {
@@ -155,7 +156,7 @@ describe('saveGlobalConfig', () => {
 		const cfg = await getGlobalConfig()
 		expect(cfg.demux.maxDuration).toBe(200) // lần sau đè lần trước
 		expect(cfg.mux.volumeVocal).toBe(0.5) // merge cross-section giữ nhau
-		expect(cfg.mux.backgroundVolume).toBe(0.5) // key không đụng → default (dub-quality 10)
+		expect(cfg.mux.backgroundVolume).toBe(0.35) // key không đụng → default (dub-sync)
 
 		// Chỉ đúng 1 row singleton trong DB
 		const rows = await db.select().from(appConfig)
@@ -215,9 +216,9 @@ describe('resolveProjectConfig — ticket 05: CHỈ project row, credentials t�
 		expect(resolved.stylePrompt).toBeNull()
 		expect(resolved.outputs).toEqual({ subtitles: true, dub: true })
 		expect(resolved.volumeVocal).toBe(1.0) // KHÔNG 2.0 từ global
-		expect(resolved.backgroundVolume).toBe(0.5) // dub-quality 10
+		expect(resolved.backgroundVolume).toBe(0.35) // KHÔNG 0.5 từ global (dub-sync)
 		expect(resolved.separate.model).toBe('htdemucs') // KHÔNG 'from-global'
-		expect(resolved.subtitles.style.fontSize).toBe(20) // KHÔNG 99
+		expect(resolved.subtitles.style.fontSize).toBe(17) // KHÔNG 99
 	})
 
 	test('config null → sections resolve đủ theo defaults (worked example)', async () => {

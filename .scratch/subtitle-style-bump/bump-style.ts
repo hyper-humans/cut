@@ -1,17 +1,17 @@
 // Bump subtitles.style của 1 project ĐÃ materialize (ticket 05) — global
 // default mới không chảy vào row cũ nên sửa thẳng row. Reversible: giá trị cũ
 // in ra trước khi ghi. Chạy từ repo root:
-//   bun .scratch/subtitle-style-bump/bump-style.ts <projectId> [fontSize=20] [marginV=8]
+//   bun .scratch/subtitle-style-bump/bump-style.ts <projectId> [fontSize=17] [marginV=4]
 import { eq } from 'drizzle-orm'
 
 import { db } from '../../src/db'
 import { projects } from '../../src/db/schema'
 
 const projectId = process.argv[2]
-const fontSize = Number(process.argv[3] ?? 20)
-const marginV = Number(process.argv[4] ?? 8)
+const fontSize = Number(process.argv[3] ?? 17)
+const marginV = Number(process.argv[4] ?? 4)
 if (!projectId || !Number.isFinite(fontSize) || !Number.isFinite(marginV)) {
-	console.error('dùng: bun .scratch/subtitle-style-bump/bump-style.ts <projectId> [fontSize=20] [marginV=8]')
+	console.error('dùng: bun .scratch/subtitle-style-bump/bump-style.ts <projectId> [fontSize=17] [marginV=4]')
 	process.exit(1)
 }
 

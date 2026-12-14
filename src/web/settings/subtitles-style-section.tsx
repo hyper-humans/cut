@@ -18,6 +18,7 @@ type StyleForm = {
 	fontSize: string
 	outline: string
 	blur: string
+	marginH: string
 	marginV: string
 	backdropBlur: string
 	primaryColour: string
@@ -33,6 +34,7 @@ function toForm(style: SubtitleStyleData): StyleForm {
 		fontSize: String(style.fontSize),
 		outline: String(style.outline),
 		blur: String(style.blur),
+		marginH: String(style.marginH),
 		marginV: String(style.marginV),
 		backdropBlur: String(style.backdropBlur),
 		primaryColour: style.primaryColour,
@@ -51,10 +53,11 @@ function parseForm(form: StyleForm): SubtitleStyleData | null {
 	const fontSize = num('fontSize', 1)
 	const outline = num('outline', 0)
 	const blur = num('blur', 0)
+	const marginH = num('marginH', 0)
 	const marginV = num('marginV', 0)
 	const backdropBlur = num('backdropBlur', 0, 25)
 	const coloursOk = ASS_COLOUR_RE.test(form.primaryColour.trim()) && ASS_COLOUR_RE.test(form.outlineColour.trim())
-	if (fontSize === null || outline === null || blur === null || marginV === null || backdropBlur === null || !coloursOk) {
+	if (fontSize === null || outline === null || blur === null || marginH === null || marginV === null || backdropBlur === null || !coloursOk) {
 		return null
 	}
 	return {
@@ -62,6 +65,7 @@ function parseForm(form: StyleForm): SubtitleStyleData | null {
 		fontSize,
 		outline,
 		blur,
+		marginH,
 		marginV,
 		backdropBlur,
 		primaryColour: form.primaryColour.trim().toUpperCase(),
@@ -80,6 +84,7 @@ function problemsOf(form: StyleForm): string[] {
 	num('fontSize', 'FontSize', 1)
 	num('outline', 'Outline', 0)
 	num('blur', 'Blur', 0)
+	num('marginH', 'MarginH', 0)
 	num('marginV', 'MarginV', 0)
 	num('backdropBlur', 'Backdrop blur', 0, 25)
 	if (!ASS_COLOUR_RE.test(form.primaryColour.trim())) problems.push('PrimaryColour phải là &H + 8 hex (vd &H00FFFFFF)')
@@ -180,6 +185,9 @@ export function SubtitlesStyleSection(props: {
 				</Field>
 				<Field label="Blur cạnh chữ" hint="Làm mềm viền glyph">
 					<Input type="number" min={0} value={form.blur} onChange={(e) => set('blur', e.target.value)} />
+				</Field>
+				<Field label="MarginH" hint="Cách 2 cạnh trái/phải">
+					<Input type="number" min={0} value={form.marginH} onChange={(e) => set('marginH', e.target.value)} />
 				</Field>
 				<Field label="MarginV" hint="Cách đáy màn hình">
 					<Input type="number" min={0} value={form.marginV} onChange={(e) => set('marginV', e.target.value)} />

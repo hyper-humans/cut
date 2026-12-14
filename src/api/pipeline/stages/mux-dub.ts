@@ -25,7 +25,8 @@ import {
 	readDubFitReport,
 	readMetadata,
 	subMp4Path,
-	viSrtPath
+	viSrtPath,
+	vocalWavPath
 } from '../artifacts'
 import type { SubtitleStyle } from '../../config/global-config'
 import type { StageContext, StageExecutor } from '../engine'
@@ -175,16 +176,17 @@ async function backgroundDuckExprOf(ctx: StageContext): Promise<string | null> {
 	if (!report) {
 		throw stageError('encode', 'dub/fit-report.json không đọc được — dub_fit phải done trước', { stageId: 'mux_dub' })
 	}
-	const regions = duckRegionsOfReport(report.units)
+	// Gộp sub-chunk tái cắt cho sync cách nhau < chunkGap thành 1 region duck
+	// liền mạch — chỉ mở background full ở khoảng nghỉ thật ≥ chunkGap
+	const regions = duckRegionsOfReport(report.units, ctx.config.dubFit.chunkGap)
 	return buildDuckVolumeExpr(regions, ctx.config.backgroundVolume)
 }
 
-// ── Background balance (dub-quality 10 — pattern VL normalize_dub_audio) ────
-// Đo integrated LUFS của background.wav, tính gain ĐÚNG bằng gain loudnorm áp
-// lên vocal (target − measured vocal) rồi áp tĩnh lên background: giữ nguyên
-// mối quan hệ to/nhạc của separation dưới vocal đã chuẩn hóa (stem background
-// thường lệch vocal vài dB tùy video — không cân bằng thì BGM vùng nói bị đè
-// quá nhỏ so với giọng, user feedback project 833893c4 2026-12-14).
+// ── Background balance (dub-quality 10 + dub-sync fix) ───────────────────────
+// Đo integrated LUFS của vocal.wav GỐC (demucs stem — KHÔNG đo TTS vocal-fitted
+// vốn thường nhỏ hơn vocal gốc 4–5 dB → boost ngược làm SFX nuốt tiếng dub) và
+// background.wav; tính gain = LOUDNORM_I − vocal gốc rồi áp tĩnh lên background
+// để giữ nguyên tỉ lệ giọng/nhạc của separation dưới vocal −16 LUFS.
 const BALANCE_GAIN_LIMIT_DB = 12 // clamp ±12 dB — measured bất thường vẫn an toàn
 
 export function balanceGainDbOf(vocalInputI: string | null, bgInputI: string | null): number {
@@ -194,9 +196,9 @@ export function balanceGainDbOf(vocalInputI: string | null, bgInputI: string | n
 	return Math.round(clamped * 1000) / 1000
 }
 
-// Measure background.wav — không đọc được (thiếu/rác/ffmpeg fail) → null
-// (balance gain 0, hành vi cũ). Không HALT: background measure chỉ tối ưu.
-async function measureBackgroundInputI(ctx: StageContext, path: string): Promise<string | null> {
+// Measure integrated LUFS 1 stem (vocal.wav / background.wav) — thiếu/rác/fail
+// → null (balance gain 0, hành vi cũ). Không HALT: balance chỉ tối ưu.
+async function measureStemInputI(ctx: StageContext, path: string, label: string): Promise<string | null> {
 	if (!(await Bun.file(path).exists())) return null
 	try {
 		const res = await runFfmpeg(
@@ -207,13 +209,13 @@ async function measureBackgroundInputI(ctx: StageContext, path: string): Promise
 				'-f', 'null', '-'
 			],
 			'measure',
-			'ffmpeg (mux_dub measure background)',
+			`ffmpeg (mux_dub measure ${label})`,
 			{ onStderrLine: (line) => ctx.publishLog(line), captureStderr: true }
 		)
 		return parseLoudnormMeasurements(res.stderrFull ?? '')?.inputI ?? null
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error)
-		ctx.publishLog(`mux_dub: background measure fail — balance gain 0 (${message})`)
+		ctx.publishLog(`mux_dub: ${label} measure fail — balance gain 0 (${message})`)
 		return null
 	}
 }
@@ -253,13 +255,14 @@ export const muxDubStage: StageExecutor = {
 		const fallback = measured === null
 		if (fallback) ctx.publishLog('mux_dub: loudnorm measured invalid (file câm?) — fallback 1-pass dynamic')
 
-		// Balance gain cho background — trước encode, sau vocal measure (cần
-		// measured.inputI của vocal)
-		const bgInputI = await measureBackgroundInputI(ctx, backgroundWavPath(ctx.projectId))
-		const balanceGainDb = balanceGainDbOf(measured?.inputI ?? null, bgInputI)
+		// Balance gain cho background — đo vocal.wav gốc + background.wav để giữ tỉ
+		// lệ separation gốc dưới vocal −16 LUFS (không dùng measured TTS vocal-fitted)
+		const origVocalInputI = await measureStemInputI(ctx, vocalWavPath(ctx.projectId), 'vocal')
+		const bgInputI = await measureStemInputI(ctx, backgroundWavPath(ctx.projectId), 'background')
+		const balanceGainDb = balanceGainDbOf(origVocalInputI, bgInputI)
 		if (balanceGainDb !== 0) {
 			ctx.publishLog(
-				`mux_dub: background balance ${balanceGainDb} dB — vocal ${measured?.inputI} → ${LOUDNORM_I} LUFS, bg ${bgInputI} LUFS giữ tỉ lệ nguồn`
+				`mux_dub: background balance ${balanceGainDb} dB — vocal gốc ${origVocalInputI} → ${LOUDNORM_I} LUFS, bg ${bgInputI} LUFS giữ tỉ lệ nguồn`
 			)
 		}
 

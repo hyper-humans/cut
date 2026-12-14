@@ -328,7 +328,7 @@ describe('POST /api/projects — config materialize từ global lúc tạo (tick
 			outputs: { subtitles: true, dub: true },
 			review: { extractTerms: true, buildSubtitles: true },
 			volumeVocal: 1.0,
-			backgroundVolume: 0.5, // dub-quality 10 — CODE default lúc materialize
+			backgroundVolume: 0.35, // dub-sync — CODE default lúc materialize
 			demux: { maxDuration: 14400 },
 			separate: { model: 'htdemucs', device: 'auto' },
 			transcribe: { pollIntervalMs: 3000, timeoutMs: 7200000 },
@@ -336,7 +336,7 @@ describe('POST /api/projects — config materialize từ global lúc tạo (tick
 			subtitles: {
 				constraints: {
 					vi: {
-						maxCharsPerLine: 42,
+						maxCharsPerLine: 64,
 						cps: 20,
 						cpsFlagThreshold: 20,
 						minCueDuration: 0.833,
@@ -347,10 +347,11 @@ describe('POST /api/projects — config materialize từ global lúc tạo (tick
 				},
 				style: {
 					fontName: '',
-					fontSize: 20,
+					fontSize: 17,
 					outline: 1,
 					blur: 1,
-					marginV: 8,
+					marginH: 4,
+					marginV: 4,
 					primaryColour: '&H00FFFFFF',
 					outlineColour: '&H00000000',
 					backdropBlur: 12
