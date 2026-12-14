@@ -330,7 +330,7 @@ describe('buildMuxDubArgs — golden combo outputs.subtitles ON/OFF', () => {
 			'-map', '0:v:0',
 			'-map', '[aout]',
 			'-vf',
-			"subtitles=vi.srt:force_style='FontSize=24,Outline=1,Blur=1,MarginV=12,Alignment=2,Shadow=0,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000'",
+			"subtitles=vi.srt:force_style='FontSize=20,Outline=1,Blur=1,MarginV=8,Alignment=2,Shadow=0,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000'",
 			'-c:v', 'libx264',
 			'-crf', '18',
 			'-preset', 'medium',

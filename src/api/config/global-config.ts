@@ -157,12 +157,13 @@ export const DEFAULT_GLOBAL_CONFIG: GlobalConfig = {
 		},
 		style: {
 			fontName: '',
-			fontSize: 24,
+			fontSize: 20,
 			outline: 1,
 			blur: 1,
-			// MarginV 12 (PlayRes 288 → ~30px cách đáy 720p, ~45px 1080p) — sát biên
-			// dưới theo user feedback 2026-12-14 (30 = ~75px/720p trông hơi cao).
-			marginV: 12,
+			// MarginV 8 (PlayRes 288 → ~20px cách đáy 720p, ~30px 1080p) — sát biên
+			// dưới theo user feedback 2026-12-14 (12 = ~30px/720p vẫn thấy xa);
+			// fontSize 20 (~50px/720p) — nhỏ lại 1 chút so với 24.
+			marginV: 8,
 			primaryColour: '&H00FFFFFF',
 			outlineColour: '&H00000000',
 			// Backdrop blur — nền mờ phía sau cue (sigma gblur). 12 = mờ rõ vẫn còn

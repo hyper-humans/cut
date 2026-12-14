@@ -347,10 +347,10 @@ describe('POST /api/projects — config materialize từ global lúc tạo (tick
 				},
 				style: {
 					fontName: '',
-					fontSize: 24,
+					fontSize: 20,
 					outline: 1,
 					blur: 1,
-					marginV: 12,
+					marginV: 8,
 					primaryColour: '&H00FFFFFF',
 					outlineColour: '&H00000000',
 					backdropBlur: 12

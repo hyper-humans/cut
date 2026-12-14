@@ -64,7 +64,7 @@ describe('getGlobalConfig', () => {
 		expect(cfg.subtitles.constraints.vi.cps).toBe(20) // pivot quality-first 07b — budget = ngưỡng flag
 		expect(cfg.subtitles.constraints.vi.cpsFlagThreshold).toBe(20)
 		expect(cfg.subtitles.constraints.vi.minCueDuration).toBe(0.833)
-		expect(cfg.subtitles.style.fontSize).toBe(24)
+		expect(cfg.subtitles.style.fontSize).toBe(20)
 		expect(cfg.dubPlan.minUnitDur).toBe(1.0)
 		expect(cfg.dubPlan.maxMergeGap).toBe(0.8)
 		expect(cfg.dubPlan.cpsTTS.vi).toBe(13)
@@ -217,7 +217,7 @@ describe('resolveProjectConfig — ticket 05: CHỈ project row, credentials t�
 		expect(resolved.volumeVocal).toBe(1.0) // KHÔNG 2.0 từ global
 		expect(resolved.backgroundVolume).toBe(0.5) // dub-quality 10
 		expect(resolved.separate.model).toBe('htdemucs') // KHÔNG 'from-global'
-		expect(resolved.subtitles.style.fontSize).toBe(24) // KHÔNG 99
+		expect(resolved.subtitles.style.fontSize).toBe(20) // KHÔNG 99
 	})
 
 	test('config null → sections resolve đủ theo defaults (worked example)', async () => {
