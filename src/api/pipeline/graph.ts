@@ -123,13 +123,15 @@ const STAGE_INPUTS: Record<StageId, string[]> = {
 	// (words + text cho chunker/timing), terms (hits polish prompt), theme
 	// (inject mọi polish/split call), metadata (fps + videoDuration cho timing)
 	build_subtitles: ['translation.json', 'transcript.json', 'terms.json', 'theme.json', 'metadata.json'],
-	mux_sub: ['muted.mp4', 'vi.srt'],
-	dub_plan: ['subtitles.json'],
+	mux_sub: ['muted.mp4', 'original.wav', 'vi.srt'], // original.wav là audio nguồn burn (§4.7)
+	// §4.8: subtitles approved + transcript (word timestamps cho speech window)
+	dub_plan: ['subtitles.json', 'transcript.json'],
 	dub_tts: ['dub/plan.json'],
-	dub_fit: ['dub/tts/manifest.json', 'dub/plan.json'],
-	// dub-quality 09: mux_dub nhận plan + fit-report để duck background theo
-	// vùng speech unit (trong vùng = backgroundVolume, ngoài vùng full 1.0)
-	mux_dub: ['<video nguồn>', 'dub/vocal-fitted.wav', 'background.wav', 'dub/plan.json', 'dub/fit-report.json', 'vi.srt'] // video nguồn: sub.mp4 khi outputs.subtitles, muted.mp4 khi tắt
+	dub_fit: ['dub/tts/manifest.json', 'dub/plan.json', 'metadata.json'], // metadata duration video (§4.10)
+	// dub-rhythm 03/05: duck regions từ fit-report DUY NHẤT (plan không còn đọc);
+	// vi.srt chỉ combo outputs.subtitles OFF (tự burn). metadata.json đọc mềm cho
+	// % progress (vắng → 0) — không liệt kê.
+	mux_dub: ['<video nguồn>', 'dub/vocal-fitted.wav', 'background.wav', 'dub/fit-report.json', 'vi.srt'] // video nguồn: sub.mp4 khi outputs.subtitles, muted.mp4 khi tắt
 }
 
 export function stageOutputs(stage: StageId): string[] {

@@ -54,21 +54,24 @@ export const STAGES: StageMeta[] = [
 		id: 'build_subtitles',
 		label: 'Build subtitles',
 		desc: 'Viết Cue (write-to-fit) → subtitles.json + vi.srt',
-		inputs: ['translation.json', 'theme.json'], // Theme inject mọi polish call
+		// build-subtitles-refactor 07: đủ bộ input đóng băng (5 file) — khớp
+		// graph.ts STAGE_INPUTS (transcript cho chunker/timing, terms cho hits,
+		// metadata cho fps + videoDuration)
+		inputs: ['translation.json', 'transcript.json', 'terms.json', 'theme.json', 'metadata.json'],
 		outputs: ['subtitles.json', 'vi.srt']
 	},
 	{
 		id: 'mux_sub',
 		label: 'Mux sub',
 		desc: 'Burn-in phụ đề vào video → sub.mp4',
-		inputs: ['muted.mp4', 'vi.srt'],
+		inputs: ['muted.mp4', 'original.wav', 'vi.srt'], // original.wav là audio nguồn burn
 		outputs: ['sub.mp4']
 	},
 	{
 		id: 'dub_plan',
 		label: 'Dub plan',
 		desc: 'Gộp segment → Dub unit + kế hoạch TTS',
-		inputs: ['subtitles.json'],
+		inputs: ['subtitles.json', 'transcript.json'], // transcript cho word timestamps
 		outputs: ['dub/plan.json']
 	},
 	{
@@ -82,14 +85,16 @@ export const STAGES: StageMeta[] = [
 		id: 'dub_fit',
 		label: 'Dub fit',
 		desc: 'Fit giọng TTS vào window timing gốc',
-		inputs: ['dub/tts/manifest.json', 'dub/plan.json'],
+		inputs: ['dub/tts/manifest.json', 'dub/plan.json', 'metadata.json'], // metadata duration video
 		outputs: ['dub/vocal-fitted.wav', 'dub/fit-report.json']
 	},
 	{
 		id: 'mux_dub',
 		label: 'Mux dub',
 		desc: 'Trộn vocal fitted + background → dub.mp4',
-		inputs: ['video nguồn', 'dub/vocal-fitted.wav', 'background.wav', 'vi.srt'],
+		// dub-rhythm 03/05: duck từ fit-report DUY NHẤT (không plan) — khớp graph.ts
+		// STAGE_INPUTS; vi.srt chỉ combo outputs.subtitles OFF (tự burn)
+		inputs: ['video nguồn', 'dub/vocal-fitted.wav', 'background.wav', 'dub/fit-report.json', 'vi.srt'],
 		outputs: ['dub.mp4']
 	}
 ]
