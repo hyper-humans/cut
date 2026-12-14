@@ -175,14 +175,26 @@ export async function getProjectConfig(id: string) {
 }
 export type ProjectConfig = Awaited<ReturnType<typeof getProjectConfig>>
 
-// PATCH /api/projects/:id/config — v1 chỉ outputs toggles (map quyết 5);
-// server merge sâu từng sub-key + evaluate lại (UI phản ánh qua SSE).
+// PATCH /api/projects/:id/config — outputs toggles + lựa chọn provider/model/
+// ASR/voice (global-config reshape). Server validate existence (providerName/
+// asrProviderName/modelName phải tồn tại trong global) → merge + evaluate lại
+// (UI phản ánh qua SSE). Lỗi 400 cần message server → trả {ok, message?}.
+export type ProjectConfigPatch = {
+	outputs?: { subtitles?: boolean; dub?: boolean }
+	providerName?: string | null
+	modelName?: string | null
+	asrProviderName?: string | null
+	voice?: string | null
+}
+
 export async function patchProjectConfig(
 	id: string,
-	patch: { outputs?: { subtitles?: boolean; dub?: boolean } }
-): Promise<'ok' | 'error'> {
-	const { status } = await client.api.projects({ id }).config.patch(patch)
-	return status === 200 ? 'ok' : 'error'
+	patch: ProjectConfigPatch
+): Promise<{ ok: true } | { ok: false; message: string }> {
+	const { status, error } = await client.api.projects({ id }).config.patch(patch)
+	if (status === 200) return { ok: true }
+	const message = (error as { value?: { error?: string } } | null)?.value?.error
+	return { ok: false, message: message ?? 'Đổi config thất bại — thử lại sau.' }
 }
 
 // ── POST /api/projects — XHR duy nhất (conventions exemption: upload progress) ──

@@ -321,15 +321,17 @@ describe('POST /api/projects — config materialize từ global lúc tạo (tick
 			sourceLanguage: 'zh',
 			targetLanguage: 'vi',
 			providerName: null,
+			modelName: null,
+			asrProviderName: 'DashScope',
 			voice: 'hub:doanhdoanh-vietnamese-vi-nmh19xx',
 			stylePrompt: null,
 			outputs: { subtitles: true, dub: true },
 			review: { extractTerms: true, buildSubtitles: true },
 			volumeVocal: 1.0,
-			backgroundVolume: 0.25,
+			backgroundVolume: 0.5, // dub-quality 10 — CODE default lúc materialize
 			demux: { maxDuration: 14400 },
 			separate: { model: 'htdemucs', device: 'auto' },
-			transcribe: { model: 'qwen-audio-3.1-asr-flash-filetrans', pollIntervalMs: 3000, timeoutMs: 7200000 },
+			transcribe: { pollIntervalMs: 3000, timeoutMs: 7200000 },
 			extractTerms: { tokenBudget: 8000, charsPerToken: 3.5 },
 			subtitles: {
 				constraints: {
@@ -348,9 +350,10 @@ describe('POST /api/projects — config materialize từ global lúc tạo (tick
 					fontSize: 24,
 					outline: 1,
 					blur: 1,
-					marginV: 30,
+					marginV: 12,
 					primaryColour: '&H00FFFFFF',
-					outlineColour: '&H00000000'
+					outlineColour: '&H00000000',
+					backdropBlur: 12
 				}
 			},
 			dubPlan: { minUnitDur: 1.0, maxMergeGap: 0.8, cpsTTS: { vi: 13 } },
@@ -362,16 +365,21 @@ describe('POST /api/projects — config materialize từ global lúc tạo (tick
 		await saveGlobalConfig({
 			demux: { maxDuration: 600 },
 			separate: { model: 'custom-sep-model' },
-			transcribe: { model: 'asr-model-x', apiKey: 'sk-secret-do-not-materialize', pollIntervalMs: 1500, timeoutMs: 900000 },
+			asrProviders: {
+				entries: [{ name: 'asr-a', kind: 'dashscope', apiKey: 'sk-secret-do-not-materialize', model: 'asr-model-x' }],
+				defaultName: 'asr-a'
+			},
+			transcribe: { pollIntervalMs: 1500, timeoutMs: 900000 },
 			llmProviders: {
-				entries: [{ name: 'prov-a', baseUrl: 'https://x/v1', apiKey: 'k-provider', model: 'm', concurrency: 2 }],
-				defaultName: 'prov-a'
+				entries: [{ name: 'prov-a', baseUrl: 'https://x/v1', apiKey: 'k-provider', models: ['m-a', 'm-b'], concurrency: 2 }],
+				defaultName: 'prov-a',
+				defaultModel: 'm-a'
 			},
 			extractTerms: { tokenBudget: 5000 },
 			subtitles: { style: { fontSize: 30 }, constraints: { vi: { cps: 19 } } },
 			dubPlan: { cpsTTS: { vi: 15 } },
 			dubFit: { maxSpeed: 1.9 },
-			tts: { defaultVoice: 'hub:custom-voice' },
+			voices: { defaultVoice: 'hub:custom-voice' },
 			mux: { volumeVocal: 0.7, backgroundVolume: 0.33 }
 		})
 
@@ -381,6 +389,8 @@ describe('POST /api/projects — config materialize từ global lúc tạo (tick
 		expect(config.sourceLanguage).toBe('zh')
 		expect(config.targetLanguage).toBe('vi')
 		expect(config.providerName).toBe('prov-a') // defaultName chốt lúc tạo
+		expect(config.modelName).toBe('m-a') // defaultModel chốt lúc tạo
+		expect(config.asrProviderName).toBe('asr-a') // defaultName ASR chốt lúc tạo
 		expect(config.voice).toBe('hub:custom-voice')
 		expect(config.stylePrompt).toBeNull()
 		expect(config.outputs).toEqual({ subtitles: true, dub: true })
@@ -394,8 +404,8 @@ describe('POST /api/projects — config materialize từ global lúc tạo (tick
 		expect((config.subtitles as { style: { fontSize: number } }).style.fontSize).toBe(30)
 		expect((config.subtitles as { constraints: { vi: { cps: number } } }).constraints.vi.cps).toBe(19)
 
-		// transcribe materialize KHÔNG apiKey — credential toàn cục, chỉ đọc lúc chạy
-		expect(config.transcribe).toEqual({ model: 'asr-model-x', pollIntervalMs: 1500, timeoutMs: 900000 })
+		// transcribe materialize KHÔNG apiKey/model — credential + model ASR toàn cục
+		expect(config.transcribe).toEqual({ pollIntervalMs: 1500, timeoutMs: 900000 })
 		const raw = JSON.stringify(config)
 		expect(raw).not.toContain('sk-secret-do-not-materialize')
 		expect(raw).not.toContain('k-provider')

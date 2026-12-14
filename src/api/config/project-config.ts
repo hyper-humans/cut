@@ -31,6 +31,8 @@ export function validateProjectConfigPatch(raw: unknown): PatchResult {
 				value[key] = v
 				break
 			case 'providerName':
+			case 'modelName':
+			case 'asrProviderName':
 			case 'voice':
 				if (v !== null && (typeof v !== 'string' || v.length === 0)) {
 					return { ok: false, error: `${key} phải là string không rỗng hoặc null` }
@@ -91,10 +93,11 @@ export function mergeProjectConfig(
 // Snapshot ĐẦY ĐỦ defaults pipeline từ global config TẠI THỜI ĐIỂM TẠO lên
 // project row. Từ đó pipeline resolve CHỈ từ project row — đổi global sau đó
 // không đụng project nào đã tồn tại (chỉ project MỚI nhận defaults mới).
-// CHỈ TRỪ credentials: `transcribe.apiKey` và `llmProviders.entries` không bao
-// giờ lên project (key resolution vẫn đọc global lúc chạy); `providerName`
-// materialize = defaultName của global lúc tạo (lựa chọn chốt lúc tạo — null
-// khi global chưa có default).
+// CHỈ TRỪ credentials: `asrProviders.entries` và `llmProviders.entries` không
+// bao giờ lên project (key resolution vẫn đọc global lúc chạy); các lựa chọn
+// materialize = defaults của global lúc tạo (lựa chọn chốt lúc tạo — null khi
+// global chưa có default): providerName/defaultName, modelName/defaultModel,
+// asrProviderName/defaultName ASR, voice/defaultVoice.
 // Review flags do form tạo project gửi lên (header) — không nằm global config
 // (mỗi project một lựa chọn, chốt lúc tạo; PATCH /config cố tình không nhận).
 export interface MaterializeReviewOverrides {
@@ -110,7 +113,9 @@ export function materializeProjectConfig(
 		sourceLanguage: DEFAULT_SOURCE_LANGUAGE,
 		targetLanguage: DEFAULT_TARGET_LANGUAGE,
 		providerName: global.llmProviders.defaultName,
-		voice: global.tts.defaultVoice,
+		modelName: global.llmProviders.defaultModel,
+		asrProviderName: global.asrProviders.defaultName,
+		voice: global.voices.defaultVoice,
 		stylePrompt: null,
 		outputs: { subtitles: true, dub: true },
 		// Thiếu override → true (phải duyệt) — mặc định an toàn của pipeline
@@ -122,9 +127,9 @@ export function materializeProjectConfig(
 		backgroundVolume: global.mux.backgroundVolume,
 		demux: structuredClone(global.demux),
 		separate: structuredClone(global.separate),
-		// apiKey bị loại CỐ Ý — credential toàn cục, không materialize xuống project
+		// apiKey/model bị loại CỐ Ý — credential + model ASR global-only, tra từ
+		// asrProviders lúc stage chạy
 		transcribe: {
-			model: global.transcribe.model,
 			pollIntervalMs: global.transcribe.pollIntervalMs,
 			timeoutMs: global.transcribe.timeoutMs
 		},

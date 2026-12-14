@@ -29,7 +29,8 @@ import {
 import { buildDuckVolumeExpr } from '@api/pipeline/pure/dub-fit'
 import { runSpawn } from '@api/pipeline/spawn'
 import { probeMediaJson } from '@api/pipeline/stages/demux'
-import { buildMixFilterComplex, buildMuxDubArgs, muxDubStage, parseLoudnormMeasurements, type LoudnormMeasured } from '@api/pipeline/stages/mux-dub'
+import { balanceGainDbOf, buildMixFilterComplex, buildMuxDubArgs, muxDubStage, parseLoudnormMeasurements, type LoudnormMeasured } from '@api/pipeline/stages/mux-dub'
+import { buildBackdropFilterChain } from '@api/pipeline/stages/mux-sub'
 import { makeSineWav } from '@api/__tests__/pipeline/wav-fixture.test-helper'
 import type { StageContext } from '@api/pipeline/engine'
 import type { DubFitReport, MetadataFile } from '@api/pipeline/types'
@@ -213,43 +214,72 @@ describe('parseLoudnormMeasurements — parse khối JSON trong stderr thật', 
 
 // ── buildMixFilterComplex — golden 3 biến thể ────────────────────────────────
 
-describe('buildMixFilterComplex — golden (linear measured | fallback dynamic | bg duck)', () => {
+describe('buildMixFilterComplex — golden (linear measured | fallback dynamic | bg duck + balance)', () => {
 	test('measured → loudnorm linear với measured values, volume SAU loudnorm', () => {
-		expect(buildMixFilterComplex({ measured: MEASURED, volumeVocal: 1, backgroundVolume: 0.25, bgDuckExpr: null })).toBe(
+		expect(
+			buildMixFilterComplex({ measured: MEASURED, volumeVocal: 1, backgroundVolume: 0.25, bgBalanceGainDb: -3, bgDuckExpr: null })
+		).toBe(
 			'[1:a]aresample=48000,loudnorm=I=-16:TP=-1.5:LRA=11:measured_I=-21.75:measured_TP=-18.06:measured_LRA=0.00:measured_thresh=-31.75:offset=0.05:linear=true,aresample=48000,volume=1[voc];' +
-				'[2:a]aresample=48000,volume=0.25[bg];' +
+				'[2:a]aresample=48000,volume=-3dB,volume=0.25[bg];' +
 				'[voc][bg]amix=inputs=2:normalize=0,alimiter=limit=0.8912509381337456:level=disabled[aout]'
 		)
 	})
 
 	test('measured null → fallback 1-pass dynamic (không measured_*/linear)', () => {
-		expect(buildMixFilterComplex({ measured: null, volumeVocal: 1.5, backgroundVolume: 0.4, bgDuckExpr: null })).toBe(
+		expect(
+			buildMixFilterComplex({ measured: null, volumeVocal: 1.5, backgroundVolume: 0.4, bgBalanceGainDb: 0, bgDuckExpr: null })
+		).toBe(
 			'[1:a]aresample=48000,loudnorm=I=-16:TP=-1.5:LRA=11,aresample=48000,volume=1.5[voc];' +
-				'[2:a]aresample=48000,volume=0.4[bg];' +
+				'[2:a]aresample=48000,volume=0dB,volume=0.4[bg];' +
 				'[voc][bg]amix=inputs=2:normalize=0,alimiter=limit=0.8912509381337456:level=disabled[aout]'
 		)
 	})
 
 	test('bgDuckExpr → volume expression thay static volume (duck theo vùng — dub-quality 09)', () => {
 		const expr = buildDuckVolumeExpr([{ start: 0.3, end: 1.2 }], 0.25)
-		expect(buildMixFilterComplex({ measured: MEASURED, volumeVocal: 1, backgroundVolume: 0.25, bgDuckExpr: expr })).toBe(
+		expect(
+			buildMixFilterComplex({ measured: MEASURED, volumeVocal: 1, backgroundVolume: 0.25, bgBalanceGainDb: -3, bgDuckExpr: expr })
+		).toBe(
 			'[1:a]aresample=48000,loudnorm=I=-16:TP=-1.5:LRA=11:measured_I=-21.75:measured_TP=-18.06:measured_LRA=0.00:measured_thresh=-31.75:offset=0.05:linear=true,aresample=48000,volume=1[voc];' +
-				"[2:a]aresample=48000,volume='1-(1-0.25)*min(1,clip((t-0.25)/0.05,0,1)*clip((1.25-t)/0.05,0,1))':eval=frame[bg];" +
+				"[2:a]aresample=48000,volume=-3dB,volume='1-(1-0.25)*min(1,clip((t-0.25)/0.05,0,1)*clip((1.25-t)/0.05,0,1))':eval=frame[bg];" +
 				'[voc][bg]amix=inputs=2:normalize=0,alimiter=limit=0.8912509381337456:level=disabled[aout]'
 		)
 	})
 
 	test('alimiter -1 dBFS level=disabled: limit = 10^(-1/20) = 0.8912509381337456', () => {
-		const f = buildMixFilterComplex({ measured: null, volumeVocal: 1, backgroundVolume: 0.25, bgDuckExpr: null })
+		const f = buildMixFilterComplex({ measured: null, volumeVocal: 1, backgroundVolume: 0.25, bgBalanceGainDb: 0, bgDuckExpr: null })
 		expect(f).toContain('alimiter=limit=0.8912509381337456:level=disabled')
 		expect(f).toContain('amix=inputs=2:normalize=0')
+	})
+})
+
+// ── balanceGainDbOf — cân bằng background theo vocal (dub-quality 10) ────────
+
+describe('balanceGainDbOf — gain = LOUDNORM_I − measured vocal, clamp ±12, thiếu đo → 0', () => {
+	test('vocal −13.0 → gain −3 (đúng offset loudnorm áp lên vocal — giữ tỉ lệ nguồn)', () => {
+		expect(balanceGainDbOf('-13.0', '-17.6')).toBe(-3)
+	})
+
+	test('vocal không đo được (fallback dynamic) → 0; background không đo được → 0', () => {
+		expect(balanceGainDbOf(null, '-17.6')).toBe(0)
+		expect(balanceGainDbOf('-13.0', null)).toBe(0)
+		expect(balanceGainDbOf(null, null)).toBe(0)
+	})
+
+	test('clamp ±12 dB — measured bất thường vẫn an toàn', () => {
+		expect(balanceGainDbOf('-40.0', '-10.0')).toBe(12) // −16−(−40) = +24 → +12
+		expect(balanceGainDbOf('-1.0', '-10.0')).toBe(-12) // −16−(−1) = −15 → −12
+	})
+
+	test('làm tròn 3 chữ số thập phân', () => {
+		expect(balanceGainDbOf('-13.0014', '-17.6')).toBe(-2.999)
 	})
 })
 
 // ── buildMuxDubArgs — golden 2 combos ────────────────────────────────────────
 
 describe('buildMuxDubArgs — golden combo outputs.subtitles ON/OFF', () => {
-	const mix = buildMixFilterComplex({ measured: MEASURED, volumeVocal: 1, backgroundVolume: 0.25, bgDuckExpr: null })
+	const mix = buildMixFilterComplex({ measured: MEASURED, volumeVocal: 1, backgroundVolume: 0.25, bgBalanceGainDb: -3, bgDuckExpr: null })
 
 	test('combo ON: -c:v copy từ sub.mp4 — KHÔNG -vf, không re-encode', () => {
 		expect(
@@ -288,7 +318,7 @@ describe('buildMuxDubArgs — golden combo outputs.subtitles ON/OFF', () => {
 			vocalPath: '/p/dub/vocal-fitted.wav',
 			backgroundPath: '/p/background.wav',
 			srtName: 'vi.srt',
-			style: STYLE,
+			style: { ...STYLE, backdropBlur: 0 },
 			mixFilter: mix,
 			outPath: '/p/dub.mp4'
 		})
@@ -300,12 +330,45 @@ describe('buildMuxDubArgs — golden combo outputs.subtitles ON/OFF', () => {
 			'-map', '0:v:0',
 			'-map', '[aout]',
 			'-vf',
-			"subtitles=vi.srt:force_style='FontSize=24,Outline=1,Blur=1,MarginV=30,Alignment=2,Shadow=0,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000'",
+			"subtitles=vi.srt:force_style='FontSize=24,Outline=1,Blur=1,MarginV=12,Alignment=2,Shadow=0,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000'",
 			'-c:v', 'libx264',
 			'-crf', '18',
 			'-preset', 'medium',
 			'-pix_fmt', 'yuv420p',
 			'-filter_complex', mix,
+			'-movflags', '+faststart',
+			'-c:a', 'aac',
+			'-profile:a', 'aac_low',
+			'-b:a', '192k',
+			'-ar', '48000',
+			'-ac', '2',
+			'-progress', 'pipe:1',
+			'/p/dub.mp4'
+		])
+	})
+
+	test('combo OFF + backdrop blur bật: video chain gộp filter_complex với audio mix, map [vout] + [aout]', () => {
+		const args = buildMuxDubArgs({
+			videoSourcePath: '/p/muted.mp4',
+			vocalPath: '/p/dub/vocal-fitted.wav',
+			backgroundPath: '/p/background.wav',
+			srtName: 'vi.srt',
+			style: STYLE, // backdropBlur 12 (default)
+			mixFilter: mix,
+			outPath: '/p/dub.mp4'
+		})
+		expect(args).toEqual([
+			'-y',
+			'-i', '/p/muted.mp4',
+			'-i', '/p/dub/vocal-fitted.wav',
+			'-i', '/p/background.wav',
+			'-filter_complex', `${buildBackdropFilterChain('vi.srt', STYLE)};${mix}`,
+			'-map', '[vout]',
+			'-map', '[aout]',
+			'-c:v', 'libx264',
+			'-crf', '18',
+			'-preset', 'medium',
+			'-pix_fmt', 'yuv420p',
 			'-movflags', '+faststart',
 			'-c:a', 'aac',
 			'-profile:a', 'aac_low',

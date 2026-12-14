@@ -1,13 +1,14 @@
 // LLM adapter dùng chung cho cả effort (extract_terms, translate, polish —
 // ticket 04): gọi OpenAI-compatible /chat/completions qua fetch (Bun) — KHÔNG
-// SDK per-provider. Entry lấy từ global config `llmProviders` theo providerName
-// của project (src/api/config/global-config.ts). JSON output qua
+// SDK per-provider. ResolvedProvider nhận từ ctx.config.provider — entry LLM
+// resolve từ global config `llmProviders` theo providerName + modelName của
+// project (src/api/config/global-config.ts). JSON output qua
 // response_format json_object + parser robust (strip code fence khi provider
 // bỏ qua response_format). Retry trong run: tối đa 3 attempt (transient network
 // + JSON hỏng) với backoff ngắn — khác auto-retry stage (spec pipeline-step-spec
 // nguyên tắc 8 + §4.4/§4.5). Concurrency limiter hand-rolled (semaphore theo
-// entry.concurrency — không thêm dependency).
-import type { ProviderEntry } from '../../config/global-config'
+// provider.concurrency — không thêm dependency).
+import type { ResolvedProvider } from '../../config/global-config'
 
 // ── Hằng số retry (Phụ lục A pipeline-step-spec — hardcode, không config) ───
 
@@ -128,7 +129,7 @@ function parseUsage(usage: ChatResponse['usage']): LlmUsage | undefined {
 }
 
 async function chatCompletion(
-	entry: ProviderEntry,
+	entry: ResolvedProvider,
 	system: string | undefined,
 	user: string
 ): Promise<{ content: string; usage?: LlmUsage }> {
@@ -174,7 +175,7 @@ async function chatCompletion(
 
 // ── callLlmJson — retry loop trong run + log per call ───────────────────────
 
-export async function callLlmJson<T>(entry: ProviderEntry, opts: CallLlmJsonOptions<T>): Promise<LlmCallResult<T>> {
+export async function callLlmJson<T>(entry: ResolvedProvider, opts: CallLlmJsonOptions<T>): Promise<LlmCallResult<T>> {
 	const maxAttempts = opts.maxAttempts ?? LLM_MAX_ATTEMPTS
 	const sleep = opts.sleep ?? defaultSleep
 	let lastError: unknown

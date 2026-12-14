@@ -2,8 +2,9 @@
 // spec ticket 03): greedy punct tiers + caps kép (duration ≤ maxCueDuration,
 // chars ≤ MAX_ZH_CHARS_PER_CUE 19 — tuned từ 18 bằng golden test này: 18
 // chặn mất cắt comma 19 chars của seg-006), merge chunk ngắn (tiny forward,
-// chunk cuối backward, punct-only backward), LLM split bằng word indices,
-// mechanical fallback proportional word-boundary, pullback punct khi
+// chunk cuối backward, punct-only backward + fragment merge theo chars —
+// dub-quality 10: chunk ≤ 8 chars nối neighbor tới 22), LLM split bằng word
+// indices, mechanical fallback proportional word-boundary, pullback punct khi
 // duration-bound giữa segment. Golden test chạy trên data THẬT project
 // 08a61737 (zh-chunk-fixture.test-helper — 11 segments, 173 words).
 //
@@ -19,6 +20,7 @@ import { describe, expect, test } from 'bun:test'
 import type { ChunkConstraints, ZhChunk } from '@api/pipeline/pure/zh-chunk'
 import {
 	CHAR_BUDGET_FACTOR,
+	FRAG_MERGED_MAX_CHARS,
 	MAX_ZH_CHARS_PER_CUE,
 	applyLlmSplit,
 	chunkZhSegment,
@@ -87,7 +89,10 @@ function expectInvariants(chunks: ZhChunk[], words: TranscriptWord[], cons = CON
 		const dur = c.window.end - c.window.start
 		expect(dur).toBeLessThanOrEqual(cons.maxCueDuration + 1e-9)
 		const chars = [...c.text].length
-		if (chars > MAX_ZH_CHARS_PER_CUE) expect(c.overCapNoPunct).toBe(true)
+		// Fragment slack (dub-quality 10): merge mảnh cho phép chunk không flag
+		// tới FRAG_MERGED_MAX_CHARS; vượt ngưỡng đó chỉ có thể là overCapNoPunct
+		// chưa resolve
+		if (chars > FRAG_MERGED_MAX_CHARS) expect(c.overCapNoPunct).toBe(true)
 		expect(c.window.start).toBe(words[c.wordRange[0]].start)
 		expect(c.window.end).toBe(words[c.wordRange[1]].end)
 		const expectedBudget = Math.floor(cons.cps * dur * CHAR_BUDGET_FACTOR)
@@ -127,12 +132,15 @@ describe('chunkZhSegment — caps + greedy', () => {
 	})
 
 	test('comma tại đúng cap 19 vẫn dùng được (regression seg-006 — cap tuned 18→19)', () => {
-		// 18 chars + ，= 19 chars ≤ cap → cut tại comma, KHÔNG flag
+		// 18 chars + ，= 19 chars ≤ cap → cut tại comma, KHÔNG flag (chunker raw);
+		// tail '好啊。' 3 chars là short fragment → merge ngược (dub-quality 10)
 		const { words, text } = unitWords('一二三四五六七八九十一二三四五六七八，好啊。')
-		const chunks = chunk(words, text)
-		expect(chunks[0]!.text).toBe('一二三四五六七八九十一二三四五六七八，')
-		expect(chunks[0]!.overCapNoPunct).toBe(false)
-		expect(chunks[0]!.text.length).toBe(19)
+		const raw = chunkZhSegment(segOf('seg-t', words, text), CONS)
+		expect(raw[0]!.text).toBe('一二三四五六七八九十一二三四五六七八，')
+		expect(raw[0]!.overCapNoPunct).toBe(false)
+		expect(raw[0]!.text.length).toBe(19)
+		const chunks = mergeShortChunks(raw, CONS)
+		expect(chunks.map((c) => c.text)).toEqual(['一二三四五六七八九十一二三四五六七八，好啊。'])
 		expectInvariants(chunks, words)
 	})
 
@@ -290,17 +298,52 @@ describe('mergeShortChunks', () => {
 		expectInvariants(chunks, words)
 	})
 
-	test('tiny CUỐI merge lùi về TRƯỚC; merged vượt cap → giữ nguyên tiny', () => {
-		// 15 chars + tiny 5 chars (…… = 2 codepoints) = 20 > 19 → unmergeable
+	test('tiny CUỐI merge lùi về TRƯỚC qua fragment slack (20 chars ≤ FRAG_MERGED_MAX_CHARS)', () => {
+		// 15 chars + tiny 5 chars (…… = 2 codepoints) = 20 > cap 19 nhưng ≤ 22
+		// (dub-quality 10) → cue cụt "却始终……" được nối về câu trước
 		const words: TranscriptWord[] = [
 			{ text: '大片漆黑组织虽然还在不断蠕动', start: 0, end: 2.25, punctuation: '，', confidence: 1 },
 			{ text: '却始终', start: 2.25, end: 2.7, punctuation: '……', confidence: 1 },
 		]
 		const chunks = chunk(words, '大片漆黑组织虽然还在不断蠕动，却始终……')
-		const last = chunks[chunks.length - 1]!
-		expect(last.text).toBe('却始终……')
-		expect(last.window.end - last.window.start).toBeLessThan(CONS.minCueDuration)
+		expect(chunks.map((c) => c.text)).toEqual(['大片漆黑组织虽然还在不断蠕动，却始终……'])
+		expect(chunks[0]!.overCapNoPunct).toBe(false)
 		expectInvariants(chunks, words)
+	})
+
+	test('mảnh (lead-in lẫn mid-segment) + neighbor 19 = 23 → MERGE (cap 28, dub-quality 10 vòng 3)', () => {
+		// Lead-in (chunk đầu): 4 + 19 = 23 ≤ 28 → nối (cue flash hết)
+		const leadWords = [
+			...unitWords('霎时间，', { step: 0.175 }).words,
+			...unitWords('一二三四五六七八九十一二三四五六七八，', { step: 0.2 }).words.map((w) => ({
+				...w,
+				start: w.start + 0.7,
+				end: w.end + 0.7,
+			})),
+		]
+		const leadChunks = chunk(leadWords, '霎时间，一二三四五六七八九十一二三四五六七八，')
+		expect(leadChunks.map((c) => c.text)).toEqual(['霎时间，一二三四五六七八九十一二三四五六七八，'])
+		expectInvariants(leadChunks, leadWords)
+		// Mid-segment (sau chunk 19): 19 + 4 = 23 ≤ 28 → cũng nối
+		const midWords = [
+			...unitWords('一二三四五六七八九十一二三四五六七八，', { step: 0.2 }).words,
+			...unitWords('霎时间，', { step: 0.175 }).words.map((w) => ({
+				...w,
+				start: w.start + 3.8,
+				end: w.end + 3.8,
+			})),
+		]
+		const midChunks = chunk(midWords, '一二三四五六七八九十一二三四五六七八，霎时间，')
+		expect(midChunks.map((c) => c.text)).toEqual(['一二三四五六七八九十一二三四五六七八，霎时间，'])
+		expectInvariants(midChunks, midWords)
+		// Vượt cap: 20 + 9 = 29 > 28 → không ghép
+		const overWords = [
+			...unitWords('一二三四五六七八九十一二三四五六七', { step: 0.2 }).words,
+			...unitWords('八，', { step: 0.175 }).words.map((w) => ({ ...w, start: w.start + 3.6, end: w.end + 3.6 })),
+		]
+		const overChunks = chunk(overWords, '一二三四五六七八九十一二三四五六七')
+		expect(overChunks).toHaveLength(1)
+		expectInvariants(overChunks, overWords)
 	})
 
 	test('punctuation-only chunk merge về TRƯỚC (rule VL)', () => {
@@ -352,14 +395,12 @@ describe('synthesizeWords — pattern VL, timing proportional theo ký tự', ()
 	})
 
 	test('chunker chạy trên synthesized words → cuts tại punct + invariants giữ trọn', () => {
-		// 22 chars không words[] — chunker phải cắt tại comma 19 chars như words thật
+		// 22 chars không words[] — chunker cắt tại comma 19 chars như words thật;
+		// tail '好啊。' 3 chars merge ngược qua fragment slack (dub-quality 10)
 		const seg = segOfText('一二三四五六七八九十一二三四五六七八，好啊。', 0, 2.2)
 		const words = synthesizeWords(seg)
 		const chunks = mergeShortChunks(chunkZhSegment({ ...seg, words }, CONS), CONS)
-		expect(chunks.map((c) => c.text)).toEqual([
-			'一二三四五六七八九十一二三四五六七八，',
-			'好啊。',
-		])
+		expect(chunks.map((c) => c.text)).toEqual(['一二三四五六七八九十一二三四五六七八，好啊。'])
 		expectInvariants(chunks, words)
 	})
 
@@ -387,32 +428,31 @@ describe('golden — 11 segments thật (08a61737)', () => {
 		}
 	})
 
-	test('số cue per segment khớp golden (tổng 24)', () => {
+	test('số cue per segment khớp golden (tổng 20 — dub-quality 10: fragment + lead-in merge)', () => {
 		expect(counts).toEqual({
-			'seg-001': 3,
-			'seg-002': 2,
+			'seg-001': 2, // lead-in merge: "星源古墟之内，" + 17 chars = 24 ≤ FRAG_MERGED_MAX_CHARS
+			'seg-002': 1, // fragment merge: "危急关头，" + 16 chars = 21 ≤ FRAG_MERGED_MAX_CHARS
 			'seg-003': 2,
 			'seg-004': 1,
 			'seg-005': 1,
-			'seg-006': 3,
+			'seg-006': 2, // lead-in merge: "霎时间，" + 19 chars = 23 ≤ FRAG_MERGED_MAX_CHARS
 			'seg-007': 3,
 			'seg-008': 1,
 			'seg-009': 2,
 			'seg-010': 2,
-			'seg-011': 4,
+			'seg-011': 3, // fragment merge: tail "却始终……" + 15 chars = 20
 		})
 	})
 
-	test('re-tune minCueDuration 0.833 (ticket 06): `霎时间，` 0.72s giờ là tiny unmergeable — giữ nguyên, timing extension cứu', () => {
+	test('lead-in merge (dub-quality 10): `霎时间，` 0.72s giờ NỐI với clause kế — hết cue flash', () => {
 		const seg6 = all.find(({ seg }) => seg.id === 'seg-006')!
+		expect(seg6.chunks.map((c) => c.text)).toEqual([
+			'霎时间，所有战王的目光纷纷落向那三道断臂身影，', // 4 + 19 = 23 ≤ FRAG_LEAD_IN_MAX_CHARS 26
+			'脸上写满了难以置信。',
+		])
 		const first = seg6.chunks[0]!
-		expect(first.text).toBe('霎时间，')
 		const dur = first.window.end - first.window.start
-		expect(dur).toBeCloseTo(0.72, 5)
-		expect(dur).toBeLessThan(CONS17.minCueDuration) // tiny theo 0.833 (đủ tại 0.625 cũ)
-		// unmergeable: forward merge `霎时间，所有战王的目光纷纷落向那三道断臂身影，`
-		// = 23 chars > cap 19 — chunk giữ nguyên, ticket 05 clamp toàn cục cứu cue ngắn
-		expect(charLen(first.text) + 19).toBeGreaterThan(MAX_ZH_CHARS_PER_CUE)
+		expect(dur).toBeGreaterThan(CONS17.minCueDuration) // window trải qua lead-in — không còn cue 0.72s
 	})
 
 	test('invariants giữ trọn trên toàn bộ segments thật', () => {
@@ -426,22 +466,32 @@ describe('golden — 11 segments thật (08a61737)', () => {
 		expect(flagged[0]!.c.text).toBe('原本雄浑至极的气息此刻已然变得紊乱不堪。')
 	})
 
-	test('seg-006 cắt tại comma 19 chars (regression cap 18→19)', () => {
-		const { chunks } = all.find(({ seg }) => seg.id === 'seg-001')!
-		expect(chunks[0]!.text).toBe('星源古墟之内，')
+	test('seg-006 cắt tại comma 19 chars (regression cap 18→19) rồi lead-in merge nối', () => {
+		// Chunker RAW vẫn cắt tại comma 4 chars (punct gần nhất từ phải với chunk
+		// đầu ≤ cap) — fragment merge lead-in nối về sau
 		const seg6 = all.find(({ seg }) => seg.id === 'seg-006')!
-		expect(seg6.chunks.map((c) => c.text)).toEqual([
-			'霎时间，',
-			'所有战王的目光纷纷落向那三道断臂身影，',
+		const raw = chunkZhSegment(seg6.seg, CONS17)
+		expect(raw[0]!.text).toBe('霎时间，')
+		expect(mergeShortChunks(raw, CONS17).map((c) => c.text)).toEqual([
+			'霎时间，所有战王的目光纷纷落向那三道断臂身影，',
 			'脸上写满了难以置信。',
 		])
+		const { chunks } = all.find(({ seg }) => seg.id === 'seg-001')!
+		expect(chunks[0]!.text).toBe('星源古墟之内，我与失散许久的好兄弟乌鸦终于重逢，') // lead-in 24 chars
 	})
 
-	test('expected vi (ratio 4.38 đo được) ≤ 84 cho mọi chunk không flag — không residual', () => {
+	test('expected vi (ratio 4.38 đo được) ≤ 84 cho chunk thường — slack merge được ngoại lệ (budget re-enforce)', () => {
 		for (const { chunks } of all) {
 			for (const c of chunks) {
 				if (c.overCapNoPunct) continue
 				const zh = [...c.text.replace(/[，。！？、；：…]/g, '')].length
+				if (charLen(c.text) > MAX_ZH_CHARS_PER_CUE) {
+					// fragment/lead-in merge (dub-quality 10): hiển thị thật phụ thuộc
+					// budget = cps × dur — bản dịch những cue này ngắn gọn hơn ratio
+					// pessimistic 4.38 (term-dense)
+					expect(charLen(c.text)).toBeLessThanOrEqual(FRAG_MERGED_MAX_CHARS)
+					continue
+				}
 				expect(Math.round(zh * 4.38)).toBeLessThanOrEqual(84)
 			}
 		}

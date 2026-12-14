@@ -105,9 +105,21 @@ function makeDeps(): TranscribeDeps {
 	}
 }
 
-function globalOf(overrides: Partial<GlobalConfig['transcribe']> = {}): GlobalConfig {
+function globalOf(opts: { apiKey?: string } = {}): GlobalConfig {
 	const global = structuredClone(DEFAULT_GLOBAL_CONFIG)
-	global.transcribe = { ...global.transcribe, apiKey: 'sk-test', ...overrides }
+	// Reshape global-config: credential ASR nằm trong asrProviders.entries —
+	// entry DashScope seeded default key rỗng, test nhập key qua đây
+	global.asrProviders = {
+		entries: [
+			{
+				name: 'DashScope',
+				kind: 'dashscope',
+				apiKey: opts.apiKey ?? 'sk-test',
+				model: DEFAULT_GLOBAL_CONFIG.asrProviders.entries[0]?.model ?? 'qwen-audio-3.1-asr-flash-filetrans'
+			}
+		],
+		defaultName: 'DashScope'
+	}
 	return global
 }
 

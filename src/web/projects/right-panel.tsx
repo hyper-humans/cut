@@ -1,14 +1,17 @@
 // RightPanel phải của detail page (ticket pipeline-ui 06 — như reference qua
 // prototype variant A): Quick Preview hero (Sub/Dub switcher + play modal —
 // không seek v1), Deliverables list (trạng thái suy từ stage status + config
-// outputs), Project Config (structured + { } Raw; outputs toggles sửa được —
-// PATCH config → engine evaluate lại, UI phản ánh qua SSE).
-import { useState } from 'react'
+// outputs), Project Config (structured + { } Raw; outputs toggles + lựa chọn
+// provider/model/ASR/voice sửa được — PATCH config → engine evaluate lại, UI
+// phản ánh qua SSE).
+import { useEffect, useState } from 'react'
 
-import type { PipelineDetail, ProjectConfig } from './api-client'
+import type { PipelineDetail, ProjectConfig, ProjectConfigPatch } from './api-client'
 import { patchProjectConfig } from './api-client'
 import { Modal } from '../components/ui/modal'
+import { Select } from '../components/ui/select'
 import { formatDuration } from '../shared/format'
+import { getGlobalConfig, type GlobalConfigData } from '../shared/global-config'
 
 // URL bytes qua /media (conventions: <img>/<video> load trực tiếp, không treaty)
 const mediaUrl = (projectId: string, file: string) => `/media/projects/${projectId}/${file}`
@@ -26,10 +29,36 @@ export function RightPanel(props: {
 	const [hero, setHero] = useState<HeroKind>('sub')
 	const [playing, setPlaying] = useState<string | null>(null)
 	const [rawConfig, setRawConfig] = useState(false)
-	const [toggling, setToggling] = useState(false)
+	const [patching, setPatching] = useState(false)
+	// Global config — nguồn options cho selects (entries LLM/ASR + voices).
+	// Reload sau mỗi PATCH (options có thể vừa đổi trên /settings).
+	const [globalConfig, setGlobalConfig] = useState<GlobalConfigData | null>(null)
+
+	useEffect(() => {
+		let cancelled = false
+		getGlobalConfig()
+			.then((data) => {
+				if (!cancelled) setGlobalConfig(data)
+			})
+			.catch(() => {
+				// Global config load hỏng — selects ẩn option (hiển thị giá trị hiện
+				// tại thôi); không chặn phần còn lại của panel
+			})
+		return () => {
+			cancelled = true
+		}
+	}, [props.config])
 
 	const stageDone = (stageId: string) => props.snapshot.stages.find((s) => s.stageId === stageId)?.status === 'done'
 	const outputs = props.config?.outputs ?? { subtitles: true, dub: true }
+
+	// models của provider entry hiện tại — tra global theo providerName (resolved
+	// provider chỉ mang 1 model đã chọn, không đủ làm options)
+	const providerEntryModels: string[] = (() => {
+		const name = props.config?.providerName
+		if (!globalConfig || !name) return []
+		return globalConfig.llmProviders.entries.find((e) => e.name === name)?.models ?? []
+	})()
 
 	// Deliverables: tên file cố định trên disk — trạng thái suy từ stage
 	// (mux_sub → sub.mp4, mux_dub → dub.mp4, build_subtitles → vi.srt) + config
@@ -71,17 +100,22 @@ export function RightPanel(props: {
 			: 'Video output chưa tạo'
 
 	const handleToggleOutput = async (key: 'subtitles' | 'dub') => {
-		if (toggling) return
-		setToggling(true)
-		const result = await patchProjectConfig(props.projectId, { outputs: { [key]: !outputs[key] } })
-		setToggling(false)
-		if (result === 'ok') {
-			props.onNotify(
-				`outputs.${key} → ${!outputs[key]} — engine evaluate lại đồ thị (SSE sẽ phản ánh trên DAG).`
-			)
+		await handlePatch({ outputs: { [key]: !outputs[key] } }, `outputs.${key} → ${!outputs[key]}`)
+	}
+
+	// Patch chung — 1 PATCH per thay đổi; thành công → notify + reload config
+	// (selects phản ánh từ props.config mới); lỗi → notify message của server
+	// (providerName/modelName lạ → 400 tường minh).
+	const handlePatch = async (patch: ProjectConfigPatch, description: string) => {
+		if (patching) return
+		setPatching(true)
+		const result = await patchProjectConfig(props.projectId, patch)
+		setPatching(false)
+		if (result.ok) {
+			props.onNotify(`${description} — engine evaluate lại đồ thị (SSE phản ánh trên DAG).`)
 			props.onConfigChanged()
 		} else {
-			props.onNotify('Đổi config thất bại — thử lại sau.')
+			props.onNotify(result.message)
 		}
 	}
 
@@ -218,11 +252,45 @@ export function RightPanel(props: {
 					{!rawConfig ? (
 						<div className="space-y-2.5 text-xs">
 							<ConfigRow label="Ngôn ngữ" value={`${props.config.sourceLanguage} → ${props.config.targetLanguage}`} />
-							<ConfigRow
-								label="Provider entry"
-								value={props.config.provider ? `${props.config.providerName} · ${props.config.provider.model}` : (props.config.providerName ?? '—')}
+							{/* Lựa chọn provider/model/ASR/voice — PATCH ngay khi đổi (provider
+								đổi kèm reset modelName null → resolve defaultModel/models[0]) */}
+							<ConfigSelectRow
+								label="LLM provider"
+								value={props.config.providerName ?? ''}
+								options={(globalConfig?.llmProviders.entries ?? []).map((e) => ({ value: e.name, label: e.name }))}
+								currentLabel={props.config.provider ? `${props.config.providerName} · ${props.config.provider.model}` : (props.config.providerName ?? '—')}
+								disabled={patching}
+								onChange={(value) =>
+									void handlePatch(
+										{ providerName: value === '' ? null : value, modelName: null },
+										value === '' ? 'providerName → null (default)' : `providerName → ${value} (modelName reset default)`
+									)
+								}
 							/>
-							<ConfigRow label="Giọng dub" value={props.config.voice} />
+							<ConfigSelectRow
+								label="Model"
+								value={props.config.modelName ?? ''}
+								options={providerEntryModels.map((m) => ({ value: m, label: m }))}
+								currentLabel={props.config.provider?.model ?? props.config.modelName ?? '— (model đầu của entry)'}
+								disabled={patching}
+								onChange={(value) => void handlePatch({ modelName: value === '' ? null : value }, value === '' ? 'modelName → null (default)' : `modelName → ${value}`)}
+							/>
+							<ConfigSelectRow
+								label="ASR provider"
+								value={props.config.asrProviderName ?? ''}
+								options={(globalConfig?.asrProviders.entries ?? []).map((e) => ({ value: e.name, label: `${e.name} (${e.kind})` }))}
+								currentLabel={props.config.asrProviderName ?? '— (default)'}
+								disabled={patching}
+								onChange={(value) => void handlePatch({ asrProviderName: value === '' ? null : value }, value === '' ? 'asrProviderName → null (default)' : `asrProviderName → ${value}`)}
+							/>
+							<ConfigSelectRow
+								label="Giọng dub"
+								value={props.config.voice}
+								options={(globalConfig?.voices.entries ?? []).map((v) => ({ value: v.id, label: v.name }))}
+								currentLabel={props.config.voice}
+								disabled={patching}
+								onChange={(value) => void handlePatch({ voice: value === '' ? null : value }, `voice → ${value === '' ? 'null (default)' : value}`)}
+							/>
 							{props.config.stylePrompt && <ConfigRow label="stylePrompt" value={props.config.stylePrompt} />}
 							<ConfigRow label="Volumes" value={`vocal ${props.config.volumeVocal} · bg ${props.config.backgroundVolume}`} />
 							<div className="flex items-center justify-between gap-2 border-t border-slate-100 pt-2.5">
@@ -232,7 +300,7 @@ export function RightPanel(props: {
 										<button
 											key={key}
 											type="button"
-											disabled={toggling}
+											disabled={patching}
 											onClick={() => handleToggleOutput(key)}
 											className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[12px] font-medium transition ${
 												outputs[key]
@@ -246,7 +314,7 @@ export function RightPanel(props: {
 								</div>
 							</div>
 							<p className="text-[12px] text-slate-400">
-								Outputs toggles sửa được (map quyết 5) — tắt subtitles → mux_sub + vi.srt skipped ngay trên DAG.
+								Provider/model/ASR/voice + outputs sửa được — PATCH → engine evaluate lại (SSE phản ánh trên DAG).
 							</p>
 						</div>
 					) : (
@@ -280,6 +348,40 @@ function ConfigRow(props: { label: string; value: string }) {
 			<span className="min-w-0 truncate text-right font-mono text-[12px] text-slate-800" title={props.value}>
 				{props.value}
 			</span>
+		</div>
+	)
+}
+
+// Row select sửa-nhanh: label trái + select phải (primitive ui/select — compact
+// mono cho giá trị kỹ thuật). Khi giá trị hiện tại không nằm trong options
+// (entry bị xoá khỏi global / legacy) — option disabled hiển thị giá trị thật
+// thay vì im lặng nhảy về option đầu.
+function ConfigSelectRow(props: {
+	label: string
+	value: string
+	options: ReadonlyArray<{ value: string; label: string }>
+	currentLabel: string
+	disabled: boolean
+	onChange: (value: string) => void
+}) {
+	const known = props.options.some((o) => o.value === props.value)
+	return (
+		<div className="flex items-center justify-between gap-2">
+			<span className="shrink-0 whitespace-nowrap text-slate-500">{props.label}</span>
+			<Select
+				value={props.value}
+				disabled={props.disabled}
+				onChange={(event) => props.onChange(event.target.value)}
+				className="min-w-0 max-w-[200px] py-1 font-mono text-[12px]"
+			>
+				{!known && <option value={props.value}>{props.currentLabel}</option>}
+				<option value="">— default —</option>
+				{props.options.map((o) => (
+					<option key={o.value} value={o.value}>
+						{o.label}
+					</option>
+				))}
+			</Select>
 		</div>
 	)
 }

@@ -2,7 +2,7 @@
 // thật. Retry/backoff dùng sleep inject (seam) để deterministic.
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test'
 
-import type { ProviderEntry } from '@api/config/global-config'
+import type { ResolvedProvider } from '@api/config/global-config'
 import { callLlmJson, createConcurrencyLimiter, LLM_MAX_ATTEMPTS, LlmCallError, parseJsonLoose } from '@api/pipeline/providers/llm'
 
 // ── Mock LLM server (OpenAI-compatible /chat/completions) ───────────────────
@@ -57,7 +57,7 @@ const chat = (content: string, usage?: Record<string, number>) => ({
 	...(usage ? { usage } : {})
 })
 
-const entry = (over: Partial<ProviderEntry> = {}): ProviderEntry => ({
+const entry = (over: Partial<ResolvedProvider> = {}): ResolvedProvider => ({
 	name: 'mock',
 	baseUrl,
 	apiKey: 'test-key',

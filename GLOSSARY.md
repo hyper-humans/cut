@@ -76,6 +76,10 @@ Nguyên tắc: một bộ **Cue** duy nhất là timeline + text cho mọi outpu
 Cách phụ đề xuất hiện trong output video: **Cue** được render thẳng vào khung hình lúc Mux — cả bản sub lẫn bản dub đều burn-in; file mp4 không có soft track (file vi.srt chỉ là sidecar).
 _Avoid_: hardsub, hardcode (khi nói phụ đề trong pipeline — dùng burn-in)
 
+**Backdrop blur**:
+Hiệu ứng nền mờ phía sau chữ **Cue** lúc **Burn-in**: vùng video nằm sau khung chữ được làm mờ — khối ôm sát text, đổi size theo số dòng của từng cue, chỉ hiện khi cue đang hiển thị (hết cue nền trở lại nét); chữ vẫn render nét đè lên trên. Mức mờ (sigma) là một trường của style burn-in trong **Global config**; 0 = tắt. Không nhầm với blur cạnh chữ (làm mềm viền glyph — trường style khác).
+_Avoid_: background blur, box blur chữ (khi nói hiệu ứng này — dùng backdrop blur)
+
 **Dub unit**:
 Nhóm lines giọng đọc trên cùng speech window: 1 **Segment** làm cơ sở, gộp unit quá ngắn với neighbor. Không còn là đơn vị synth từ dub-rhythm — **Dub line** là.
 _Avoid_: dub segment
@@ -102,13 +106,21 @@ Vòng lặp trau chuốt của stage Build subtitles trong **Split-first**: LLM 
 _Avoid_: write-to-fit một lần (khi nói vòng trau chuốt mới), retry cắt từ bằng code, ép fit bằng cách cắt từ chức năng/cụt từ ghép (pivot 07b cấm)
 
 **Global config**:
-Cấu hình system-wide của pipeline: thresholds/ngưỡng thuật toán, model/tool defaults, secrets (API keys), styling burn-in, danh sách ngôn ngữ nguồn/đích + giọng đọc khả dụng. Ticket 05 (pipeline-run-controls): global config chỉ là **default template** — lúc tạo **Project**, config được materialize đầy đủ từ global defaults lên project row; đổi global sau đó KHÔNG ảnh hưởng project nào đã tồn tại (chỉ project mới nhận defaults mới). Riêng secrets (API keys) là credentials toàn cục — không materialize, resolve lúc **Stage** chạy. Env chỉ chứa infra deploy — params pipeline không nằm env.
+Cấu hình system-wide của pipeline: thresholds/ngưỡng thuật toán, model/tool defaults, secrets (API keys), styling burn-in, danh sách ngôn ngữ nguồn/đích + giọng đọc khả dụng. Gồm 3 section providers: `llmProviders` (entries LLM + defaultName/defaultModel), `asrProviders` (entries ASR + defaultName — mỗi `kind` 1 **ASR adapter** code riêng), `voices` (danh sách **Voice entry** + defaultVoice). Ticket 05 (pipeline-run-controls): global config chỉ là **default template** — lúc tạo **Project**, config được materialize đầy đủ từ global defaults lên project row; đổi global sau đó KHÔNG ảnh hưởng project nào đã tồn tại (chỉ project mới nhận defaults mới). Riêng secrets (API keys) là credentials toàn cục — không materialize, resolve lúc **Stage** chạy. Env chỉ chứa infra deploy — params pipeline không nằm env. Row jsonb shape cũ (entry `model` string, `transcribe.model/apiKey`, `tts.defaultVoice`) tự normalize về shape mới lúc đọc — không migration.
 _Avoid_: env config, hardcode (khi nói nguồn params pipeline); config sweep (đã xoá — không còn evaluate toàn project khi đổi global)
 
 **Project config**:
-Cấu hình riêng mỗi **Project**, đổi theo video/nguồn: sourceLanguage/targetLanguage, providerName, voice, stylePrompt, output checkboxes, volumes + toàn bộ section pipeline (demux/separate/transcribe/extractTerms/subtitles/dubPlan/dubFit) — materialized ĐẦY ĐỦ từ **Global config** lúc tạo. Pipeline resolve config CHỈ từ project row (field thiếu trên row legacy → default CODE); PATCH project config (v1: outputs toggles) chỉ recompute `skipped` — re-run tay là con đường chạy lại duy nhất.
+Cấu hình riêng mỗi **Project**, đổi theo video/nguồn: sourceLanguage/targetLanguage, providerName/modelName, asrProviderName, voice, stylePrompt, output checkboxes, volumes + toàn bộ section pipeline (demux/separate/transcribe/extractTerms/subtitles/dubPlan/dubFit) — materialized ĐẦY ĐỦ từ **Global config** lúc tạo. Pipeline resolve config CHỈ từ project row (field thiếu trên row legacy → default CODE); PATCH project config (outputs toggles + provider/model/ASR/voice) chỉ recompute `skipped` — re-run tay là con đường chạy lại duy nhất.
 _Avoid_: override global (khi nói quan hệ project → global); merge global lúc đọc (đã bỏ — resolve không fallback live global)
 
 **Provider entry**:
-Một LLM provider trong **Global config**: `{name, baseUrl, apiKey, model, concurrency}`; một entry được gắn default. **Project** materialize providerName (defaultName) lúc tạo — entry credential tra từ global theo tên lúc Stage chạy; mọi LLM call của pipeline (extract terms, translate, polish) đi qua entry đó.
+Một LLM provider trong **Global config**: `{name, baseUrl, apiKey, models: string[], concurrency}` — 1 entry = 1 base_url + N models cùng account; một entry được gắn default (defaultName + defaultModel). **Project** materialize providerName/modelName (defaults của global) lúc tạo — entry credential tra từ global theo tên lúc Stage chạy, resolve trả **ResolvedProvider** (entry + model đã chọn: modelName tường minh → defaultModel nếu entry chứa → models[0]); mọi LLM call của pipeline (extract terms, translate, polish) đi qua resolved đó.
 _Avoid_: LLM config (khi nói entry cụ thể)
+
+**ASR adapter**:
+Code adapter cho 1 ASR provider, đăng ký trong registry `ASR_ADAPTERS` theo `kind` (providers/asr.ts) — interface trọn vòng đời: upload file (Litterbox/Tmpfiles cho DashScope), submit task, poll status, download result, normalize JSON provider → **Transcript** canonical. Mỗi provider mới PHẢI viết adapter mới + thêm kind vào `AsrProviderKind` — config DB chỉ lưu credentials/tham số (`{name, kind, apiKey, model, gateway?}`), không thể thêm provider chỉ bằng thêm entry (shape API khác nhau giữa các provider). Stage transcribe resolve entry từ `asrProviders` theo asrProviderName của **Project** (defaultName khi null) rồi dispatch theo kind.
+_Avoid_: thêm ASR provider bằng config (không đủ — thiếu adapter code)
+
+**Voice entry**:
+Một giọng Piper trong **Global config** `voices`: `{name, id}` — `id` là voice reference pipertts chấp nhận (`hub:<slug>`, rhasspy id, bare slug, đường dẫn `.onnx`); `defaultVoice` chọn default cho **Project** mới. Voice model (cặp file `.onnx` + `.onnx.json`) KHÔNG nằm trong config/repo: lần đầu synth pipertts tự tải về OS cache (`~/Library/Caches/hypercut/piper` — `piperModelsDir()`), các lần sau load từ cache; phonemizer data ngôn ngữ đặc biệt (pinyin/UniDic/TLTK…) cũng tự tải 1 lần về `piper-data`. Tra cứu catalog PiperHub qua `GET /api/config/piper-voices` (chỉ đọc metadata index — không tải model).
+_Avoid_: quản file voice trong app (pipertts tự quản), voice id viết tay trong code

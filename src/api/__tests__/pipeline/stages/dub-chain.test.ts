@@ -26,7 +26,7 @@ import type { StageContext } from '@api/pipeline/engine'
 import type { MetadataFile, SubtitlesFile, Transcript } from '@api/pipeline/types'
 
 const PROJECT_ID = '55555555-5555-4555-8555-555555555555'
-const VOICE = DEFAULT_GLOBAL_CONFIG.tts.defaultVoice
+const VOICE = DEFAULT_GLOBAL_CONFIG.voices.defaultVoice
 
 // Fixture resolve thật (ticket 05 — sections đầy đủ từ CODE defaults)
 const CONFIG: ResolvedProjectConfig = {

@@ -16,13 +16,20 @@ export function AppHeader() {
 				</Link>
 				<nav className="flex items-center gap-2 text-sm">
 					{/* Active state tinh tế: đậm màu thay vì đổi nền (activeProps đè
-						className khi route /files đang mở) */}
+						className khi route đang mở) */}
 					<Link
 						to="/files"
 						className="text-slate-500 transition-colors hover:text-slate-900"
 						activeProps={{ className: 'font-medium text-indigo-600' }}
 					>
 						Files
+					</Link>
+					<Link
+						to="/settings"
+						className="text-slate-500 transition-colors hover:text-slate-900"
+						activeProps={{ className: 'font-medium text-indigo-600' }}
+					>
+						Cài đặt
 					</Link>
 				</nav>
 			</div>

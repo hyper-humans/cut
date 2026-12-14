@@ -12,7 +12,7 @@ import { DEFAULT_GLOBAL_CONFIG, resolveProjectConfig, type ResolvedProjectConfig
 import { metadataPath, mutedMp4Path, originalWavPath, subMp4Path, viSrtPath } from '@api/pipeline/artifacts'
 import { runSpawn } from '@api/pipeline/spawn'
 import { probeMediaJson } from '@api/pipeline/stages/demux'
-import { buildForceStyle, buildMuxSubArgs, buildSubtitlesVf, muxSubStage } from '@api/pipeline/stages/mux-sub'
+import { buildBackdropBoxStyle, buildBackdropFilterChain, buildForceStyle, buildMuxSubArgs, buildSubtitlesVf, muxSubStage } from '@api/pipeline/stages/mux-sub'
 import type { StageContext } from '@api/pipeline/engine'
 import type { MetadataFile } from '@api/pipeline/types'
 
@@ -94,14 +94,14 @@ describe('buildForceStyle — golden', () => {
 		const s = buildForceStyle(STYLE) // default fontName ''
 		expect(s.startsWith('FontName=')).toBe(false)
 		expect(s).toBe(
-			'FontSize=24,Outline=1,Blur=1,MarginV=30,Alignment=2,Shadow=0,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000'
+			'FontSize=24,Outline=1,Blur=1,MarginV=12,Alignment=2,Shadow=0,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000'
 		)
 	})
 
 	test('font non-empty → FontName đầu tiên', () => {
 		const s = buildForceStyle({ ...STYLE, fontName: 'DejaVu Sans' })
 		expect(s).toBe(
-			'FontName=DejaVu Sans,FontSize=24,Outline=1,Blur=1,MarginV=30,Alignment=2,Shadow=0,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000'
+			'FontName=DejaVu Sans,FontSize=24,Outline=1,Blur=1,MarginV=12,Alignment=2,Shadow=0,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000'
 		)
 	})
 
@@ -129,13 +129,13 @@ describe('buildForceStyle — golden', () => {
 describe('buildSubtitlesVf — golden', () => {
 	test('subtitles=<file>:force_style=<quoted>', () => {
 		expect(buildSubtitlesVf('vi.srt', STYLE)).toBe(
-			"subtitles=vi.srt:force_style='FontSize=24,Outline=1,Blur=1,MarginV=30,Alignment=2,Shadow=0,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000'"
+			"subtitles=vi.srt:force_style='FontSize=24,Outline=1,Blur=1,MarginV=12,Alignment=2,Shadow=0,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000'"
 		)
 	})
 
 	test('font non-empty vào cùng chuỗi quoted', () => {
 		expect(buildSubtitlesVf('vi.srt', { ...STYLE, fontName: 'Arial' })).toBe(
-			"subtitles=vi.srt:force_style='FontName=Arial,FontSize=24,Outline=1,Blur=1,MarginV=30,Alignment=2,Shadow=0,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000'"
+			"subtitles=vi.srt:force_style='FontName=Arial,FontSize=24,Outline=1,Blur=1,MarginV=12,Alignment=2,Shadow=0,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000'"
 		)
 	})
 })
@@ -143,12 +143,12 @@ describe('buildSubtitlesVf — golden', () => {
 // ── buildMuxSubArgs — encode params hằng số Phụ lục A ────────────────────────
 
 describe('buildMuxSubArgs — golden encode params', () => {
-	test('đúng literal toàn bộ: 2 input + map + vf + libx264 CRF18 medium yuv420p + faststart + AAC LC 192k 48k stereo + -progress', () => {
+	test('backdropBlur 0 → path -vf cũ nguyên literal: 2 input + map + vf + libx264 CRF18 medium yuv420p + faststart + AAC LC 192k 48k stereo + -progress', () => {
 		const args = buildMuxSubArgs({
 			mutedPath: '/p/muted.mp4',
 			wavPath: '/p/original.wav',
 			srtName: 'vi.srt',
-			style: STYLE,
+			style: { ...STYLE, backdropBlur: 0 },
 			outPath: '/p/sub.mp4'
 		})
 		expect(args).toEqual([
@@ -158,7 +158,67 @@ describe('buildMuxSubArgs — golden encode params', () => {
 			'-map', '0:v:0',
 			'-map', '1:a:0',
 			'-vf',
-			"subtitles=vi.srt:force_style='FontSize=24,Outline=1,Blur=1,MarginV=30,Alignment=2,Shadow=0,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000'",
+			"subtitles=vi.srt:force_style='FontSize=24,Outline=1,Blur=1,MarginV=12,Alignment=2,Shadow=0,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000'",
+			'-c:v', 'libx264',
+			'-crf', '18',
+			'-preset', 'medium',
+			'-pix_fmt', 'yuv420p',
+			'-movflags', '+faststart',
+			'-c:a', 'aac',
+			'-profile:a', 'aac_low',
+			'-b:a', '192k',
+			'-ar', '48000',
+			'-ac', '2',
+			'-progress', 'pipe:1',
+			'/p/sub.mp4'
+		])
+	})
+})
+
+// ── Backdrop blur — builders (mask BorderStyle=4 + maskedmerge) ──────────────
+
+describe('buildBackdropBoxStyle — golden', () => {
+	test('hộp trắng opaque BorderStyle=4, cùng FontSize/MarginV/Alignment với text, Outline = padding', () => {
+		expect(buildBackdropBoxStyle(STYLE)).toBe(
+			'FontSize=24,Outline=8,BorderStyle=4,Shadow=0,Alignment=2,MarginV=12,PrimaryColour=&H00FFFFFF,OutlineColour=&H00FFFFFF,BackColour=&H00FFFFFF'
+		)
+	})
+
+	test('font non-empty vào đầu chuỗi (cùng escape với text pass)', () => {
+		expect(buildBackdropBoxStyle({ ...STYLE, fontName: 'Arial' }).startsWith('FontName=Arial,FontSize=24')).toBe(true)
+	})
+})
+
+describe('buildBackdropFilterChain — golden', () => {
+	test('graph 3 nhánh: split → gblur + mask (đen + subs hộp trắng → threshold → feather) → maskedmerge + subs text', () => {
+		expect(buildBackdropFilterChain('vi.srt', STYLE)).toBe(
+			"[0:v]split=3[bdb1][bdb2][bdb3];" +
+			"[bdb1]gblur=sigma=12[bdbblur];" +
+			"[bdb2]drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill," +
+			"subtitles=vi.srt:force_style='FontSize=24,Outline=8,BorderStyle=4,Shadow=0,Alignment=2,MarginV=12,PrimaryColour=&H00FFFFFF,OutlineColour=&H00FFFFFF,BackColour=&H00FFFFFF'," +
+			"extractplanes=y,lut='if(gt(val,128),255,0)',boxblur=8[bdbmask];" +
+			"[bdb3][bdbblur][bdbmask]maskedmerge," +
+			"subtitles=vi.srt:force_style='FontSize=24,Outline=1,Blur=1,MarginV=12,Alignment=2,Shadow=0,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000'[vout]"
+		)
+	})
+})
+
+describe('buildMuxSubArgs — backdrop blur bật → filter_complex', () => {
+	test('sigma > 0: 2 input + filter_complex + map [vout] + libx264 CRF18 medium yuv420p + faststart + AAC (không -vf)', () => {
+		const args = buildMuxSubArgs({
+			mutedPath: '/p/muted.mp4',
+			wavPath: '/p/original.wav',
+			srtName: 'vi.srt',
+			style: STYLE, // backdropBlur 12 (default)
+			outPath: '/p/sub.mp4'
+		})
+		expect(args).toEqual([
+			'-y',
+			'-i', '/p/muted.mp4',
+			'-i', '/p/original.wav',
+			'-filter_complex', buildBackdropFilterChain('vi.srt', STYLE),
+			'-map', '[vout]',
+			'-map', '1:a:0',
 			'-c:v', 'libx264',
 			'-crf', '18',
 			'-preset', 'medium',

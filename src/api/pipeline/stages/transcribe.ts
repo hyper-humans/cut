@@ -1,50 +1,40 @@
 // Stage transcribe (pipeline-step-spec §4.3): vocal.wav → mp3 mono 128k (encode)
-// → upload công khai (Litterbox 72h; chặn → fallback Tmpfiles 60 phút) →
-// DashScope filetrans submit → poll (interval
-// pollIntervalMs, backoff+jitter khi 429/throttle, timeout timeoutMs → failed)
-// → download result NGAY khi SUCCEEDED (URL hạn 24h) → normalize pure
-// conversion → transcript.json. KHÔNG progress % (spec cấm v1) — poll chỉ log
-// khi state đổi. Re-run = encode + upload lại + submit task mới (không
-// chunking, không retry per chunk). Diarization off v1 (speakerId null).
+// → upload công khai qua adapter (DashScope: Litterbox 72h; chặn → fallback
+// Tmpfiles 60 phút) → adapter submit → poll (interval pollIntervalMs,
+// backoff+jitter khi 429/throttle, timeout timeoutMs → failed) → download
+// result NGAY khi SUCCEEDED (URL hạn 24h) → normalize pure conversion →
+// transcript.json. ASR provider resolve từ global `asrProviders` theo
+// asrProviderName của project — credentials global-only (không materialize);
+// kind → adapter qua registry ASR_ADAPTERS (mỗi provider 1 adapter code riêng).
+// KHÔNG progress % (spec cấm v1) — poll chỉ log khi state đổi. Re-run = encode
+// + upload lại + submit task mới (không chunking, không retry per chunk).
+// Diarization off v1 (speakerId null).
 //
 // Seam test (spec effort §11): HTTP qua deps.fetchImpl trỏ mock Bun.serve;
 // time-based qua deps.sleep/deps.now/deps.jitterMs (Bun useFakeTimers không
 // intercept setTimeout async — injectable clock là seam deterministic,
-// precedented llm.ts). Engine-level tests dùng setTranscribeTestHooks.
+// precedented llm.ts).
 import { mkdir, rm, stat } from 'node:fs/promises'
 import * as path from 'node:path'
 
-import { ensureUploadSize, uploadToLitterbox } from '../providers/litterbox'
-import { TMPFILES_URL, uploadToTmpfiles } from '../providers/tmpfiles'
-import {
-	DASHSCOPE_GATEWAY,
-	fetchTranscriptionResult,
-	getTask,
-	normalizeTranscriptionResult,
-	submitFileTranscription,
-	type TaskStatus
-} from '../providers/dashscope'
+import { resolveAsrProvider, type AsrProviderEntry } from '../../config/global-config'
+import { LITTERBOX_URL } from '../providers/litterbox'
+import { TMPFILES_URL } from '../providers/tmpfiles'
+import { DASHSCOPE_GATEWAY } from '../providers/dashscope'
+import { ASR_ADAPTERS, type AsrAdapter, type AsrHttpDeps, type TaskStatus } from '../providers/asr'
 import { ensureExit, runFfmpeg, stageError } from '../spawn'
 import type { StageContext, StageExecutor } from '../engine'
 import { probeMediaJson } from './demux'
-import { LITTERBOX_URL } from '../providers/litterbox'
 import { transcriptPath, vocalWavPath } from '../artifacts'
 import type { Transcript } from '../types'
 
 // ── Deps — seam test (mock server + fake clock) ─────────────────────────────
 
-export interface TranscribeDeps {
-	fetchImpl: typeof fetch
+export interface TranscribeDeps extends AsrHttpDeps {
 	sleep: (ms: number) => Promise<void>
 	now: () => number
 	// jitter cho backoff throttle (0..maxMs) — test inject hằng để deterministic
 	jitterMs: (maxMs: number) => number
-	litterboxUrl: string
-	// Fallback host khi Litterbox chặn upload (412 "Invalid uploader" — block IP
-	// datacenter/VPN, 2026-12). Retention 60 phút + max 100 MB (nhỏ hơn
-	// Litterbox) — chỉ đủ cửa sổ submit + poll ASR thực tế.
-	tmpfilesUrl: string
-	dashscopeGateway: string
 }
 
 const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
@@ -98,9 +88,9 @@ interface PollOutcome {
 
 async function pollTask(
 	deps: TranscribeDeps,
+	adapter: AsrAdapter,
+	entry: AsrProviderEntry,
 	opts: {
-		gateway: string
-		apiKey: string
 		taskId: string
 		pollIntervalMs: number
 		timeoutMs: number
@@ -124,7 +114,7 @@ async function pollTask(
 
 		let res: TaskStatus
 		try {
-			res = await getTask({ gateway: opts.gateway, apiKey: opts.apiKey, taskId: opts.taskId, fetchImpl: deps.fetchImpl })
+			res = await adapter.getTask(deps, entry, opts.taskId)
 			consecutiveErrors = 0 // poll thành công — reset backoff
 		} catch (error) {
 			// Transport error (429 throttle / 5xx / network) — KHÔNG terminal:
@@ -151,7 +141,7 @@ async function pollTask(
 		if (res.taskStatus !== 'PENDING' && res.taskStatus !== 'RUNNING') {
 			throw stageError(
 				'poll',
-				`task DashScope ${res.taskStatus}${res.code ? ` [${res.code}]` : ''}${res.message ? ` ${res.message}` : ''}`,
+				`task ${entry.kind} ${res.taskStatus}${res.code ? ` [${res.code}]` : ''}${res.message ? ` ${res.message}` : ''}`,
 				{ taskId: opts.taskId, code: res.code ?? null, message: res.message ?? null, taskStatus: res.taskStatus }
 			)
 		}
@@ -161,8 +151,8 @@ async function pollTask(
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
-// Map lỗi của client (litterbox/dashscope) → stage error đúng phase. Dùng trong
-// .catch với hàm SYNC — ném lại ngay, không nuốt rejection.
+// Map lỗi của adapter (upload/submit/download) → stage error đúng phase. Dùng
+// trong .catch với hàm SYNC — ném lại ngay, không nuốt rejection.
 function rethrow(phase: string, prefix: string, error: unknown): never {
 	const message = error instanceof Error ? error.message : String(error)
 	const source = error as { detail?: unknown; status?: number }
@@ -187,26 +177,47 @@ async function probeWavDurationSeconds(wavPath: string, ctx: StageContext): Prom
 // ── Core 6 phases — executor thật gọi với deps thật; test inject deps ───────
 
 export async function runTranscribe(ctx: StageContext, deps: TranscribeDeps): Promise<void> {
-	// Ticket 05: model/pollIntervalMs/timeoutMs từ ctx.config (project row
-	// materialized lúc tạo); CHỈ apiKey là credential — vẫn đọc global snapshot
+	// Ticket 05 + reshape global-config: pollIntervalMs/timeoutMs từ ctx.config
+	// (project row materialized lúc tạo); ASR entry resolve từ global theo
+	// asrProviderName — credential toàn cục, không materialize
 	const cfg = ctx.config.transcribe
-	const apiKey = ctx.global.transcribe.apiKey
 	const language = ctx.config.sourceLanguage
 	const vocalPath = vocalWavPath(ctx.projectId)
 	const tempDir = path.join(ctx.projectDir, TRANSCRIBE_TEMP_DIR)
 
 	// Checks sớm — fail TRƯỚC khi đốt network nào (error file đúng phase loại
-	// fail: thiếu input → encode; thiếu key → submit):
+	// fail: thiếu input → encode; thiếu provider/key → submit)
 	try {
 		const s = await stat(vocalPath)
 		if (!s.isFile() || s.size === 0) throw new Error('vocal.wav rỗng')
 	} catch {
 		throw stageError('encode', 'vocal.wav không đọc được — separate phải done trước', { stageId: 'transcribe' })
 	}
-	if (!apiKey) {
-		throw stageError('submit', 'transcribe.apiKey chưa set — PUT /api/config {"transcribe":{"apiKey":"…"}}', {
+
+	let entry: AsrProviderEntry | null
+	try {
+		entry = resolveAsrProvider(ctx.global, ctx.config.asrProviderName)
+	} catch (error) {
+		rethrow('submit', 'resolve ASR provider', error)
+	}
+	if (!entry) {
+		throw stageError('submit', 'ASR provider chưa cấu hình — thêm entry vào asrProviders (Global config) hoặc chọn asrProviderName của project', {
+			stageId: 'transcribe'
+		})
+	}
+	// const alias — narrowing của let không giữ qua closures (adapter callbacks)
+	const asr: AsrProviderEntry = entry
+	const adapter = ASR_ADAPTERS[asr.kind]
+	if (!adapter) {
+		throw stageError('submit', `ASR kind "${asr.kind}" chưa có adapter — kinds hỗ trợ: ${Object.keys(ASR_ADAPTERS).join(', ')}`, {
 			stageId: 'transcribe',
-			model: cfg.model
+			kind: asr.kind
+		})
+	}
+	if (!asr.apiKey) {
+		throw stageError('submit', `ASR provider "${asr.name}" (kind ${asr.kind}) chưa có apiKey — nhập trong Settings hoặc PUT /api/config`, {
+			stageId: 'transcribe',
+			model: asr.model
 		})
 	}
 
@@ -229,52 +240,26 @@ export async function runTranscribe(ctx: StageContext, deps: TranscribeDeps): Pr
 		ensureExit('encode', 'ffmpeg (encode mp3)', encodeRes, { source: vocalPath })
 		const mp3Size = (await stat(mp3Path)).size
 		ctx.publishLog(`encode: mp3 mono 128k ${mp3Size} bytes`)
-
-		// ── Phase upload — Litterbox (TTL 72h, max 1 GB check trước upload);
-		// chặn (412 "Invalid uploader" — block IP datacenter/VPN) → fallback
-		// Tmpfiles (retention 60 phút, max 100 MB). Cả hai hỏng → throw phase
-		// upload kèm cả 2 message. ──
-		await ctx.setPhase('upload')
-		ensureUploadSize(mp3Size)
 		const content = new Uint8Array(await Bun.file(mp3Path).arrayBuffer())
-		let publicUrl: string
-		try {
-			publicUrl = await uploadToLitterbox({
-				fileName: 'vocal.mp3',
-				content,
-				url: deps.litterboxUrl,
-				fetchImpl: deps.fetchImpl
-			})
-		} catch (litterboxError) {
-			const litterboxMessage = litterboxError instanceof Error ? litterboxError.message : String(litterboxError)
-			ctx.publishLog(`litterbox hỏng (${litterboxMessage.slice(0, 160)}) — fallback tmpfiles.org`)
-			publicUrl = await uploadToTmpfiles({
-				fileName: 'vocal.mp3',
-				content,
-				url: deps.tmpfilesUrl,
-				fetchImpl: deps.fetchImpl
-			}).catch((error) =>
-				rethrow('upload', `Tmpfiles upload (fallback) — Litterbox đã hỏng trước: ${litterboxMessage.slice(0, 120)}`, error)
-			)
-		}
+
+		// ── Phase upload — qua adapter (DashScope: Litterbox chính, chặn →
+		// fallback Tmpfiles; cả hai hỏng → throw phase upload kèm cả 2 message) ──
+		await ctx.setPhase('upload')
+		const publicUrl = await adapter
+			.upload(deps, asr, { fileName: 'vocal.mp3', content, sizeBytes: mp3Size, publishLog: (line) => ctx.publishLog(line) })
+			.catch((error) => rethrow('upload', 'upload file', error))
 		ctx.publishLog(`upload: ${publicUrl}`)
 
-		// ── Phase submit — DashScope filetrans async (1 file = 1 task) ──────
+		// ── Phase submit — async transcription (1 file = 1 task) ────────────
 		await ctx.setPhase('submit')
-		const submit = await submitFileTranscription({
-			gateway: deps.dashscopeGateway,
-			apiKey,
-			model: cfg.model,
-			fileUrl: publicUrl,
-			language
-		}).catch((error) => rethrow('submit', 'DashScope submit', error))
-		ctx.publishLog(`submit: task_id=${submit.taskId} model=${cfg.model} language=${language}`)
+		const submit = await adapter
+			.submit(deps, asr, { fileUrl: publicUrl, language })
+			.catch((error) => rethrow('submit', `${asr.kind} submit`, error))
+		ctx.publishLog(`submit: task_id=${submit.taskId} kind=${asr.kind} model=${asr.model} language=${language}`)
 
 		// ── Phase poll — PENDING/RUNNING tới terminal; log chỉ khi state đổi ─
 		await ctx.setPhase('poll')
-		const outcome = await pollTask(deps, {
-			gateway: deps.dashscopeGateway,
-			apiKey,
+		const outcome = await pollTask(deps, adapter, entry, {
 			taskId: submit.taskId,
 			pollIntervalMs: cfg.pollIntervalMs,
 			timeoutMs: cfg.timeoutMs,
@@ -288,17 +273,16 @@ export async function runTranscribe(ctx: StageContext, deps: TranscribeDeps): Pr
 			})
 		}
 		await ctx.setPhase('download')
-		const provider = await fetchTranscriptionResult({
-			url: outcome.transcriptionUrl,
-			fetchImpl: deps.fetchImpl
-		}).catch((error) => rethrow('download', 'download result', error))
+		const provider = await adapter
+			.fetchResult(deps, asr, outcome.transcriptionUrl)
+			.catch((error) => rethrow('download', 'download result', error))
 
 		// ── Phase normalize — pure conversion → transcript.json ────────────
 		await ctx.setPhase('normalize')
 		const duration = await probeWavDurationSeconds(vocalPath, ctx)
 		let transcript: Transcript
 		try {
-			transcript = normalizeTranscriptionResult(provider, { duration, language })
+			transcript = adapter.normalize(provider, { duration, language })
 		} catch (error) {
 			// Shape provider đổi — fail đúng phase normalize (không rơi 'execute')
 			rethrow('normalize', 'normalize result', error)
@@ -306,7 +290,7 @@ export async function runTranscribe(ctx: StageContext, deps: TranscribeDeps): Pr
 		if (transcript.segments.length === 0) {
 			// Non-empty gate (§2.3 — extract_terms là ngoại lệ duy nhất): ASR về 0
 			// câu là bất thường, không nuốt.
-			throw stageError('normalize', 'result DashScope không có sentence nào sau normalize — audio không có speech?', {
+			throw stageError('normalize', `result ${asr.kind} không có sentence nào sau normalize — audio không có speech?`, {
 				taskId: submit.taskId,
 				downloadUrl: outcome.transcriptionUrl
 			})

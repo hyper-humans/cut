@@ -22,8 +22,20 @@ export type { SubtitleConstraint, SubtitleStyle } from '../../db/schema'
 // ── Types ───────────────────────────────────────────────────────────────────
 
 // Provider entry (GLOSSARY): 1 LLM provider trong Global config; 1 entry được
-// gắn default. Project chọn entry qua `providerName` lúc tạo.
+// gắn default. Project chọn entry qua `providerName` lúc tạo — model cụ thể
+// chọn qua `modelName` (null → defaultModel của global, không khớp → models[0]).
+// 1 entry = 1 base_url + N models (cùng account/key).
 export interface ProviderEntry {
+	name: string
+	baseUrl: string
+	apiKey: string
+	models: string[]
+	concurrency: number
+}
+
+// Provider đã resolve — entry + model đã chọn. Shape executor dùng (llm.ts đọc
+// `model`); credential vẫn sống trong global, không materialize xuống project.
+export interface ResolvedProvider {
 	name: string
 	baseUrl: string
 	apiKey: string
@@ -31,18 +43,45 @@ export interface ProviderEntry {
 	concurrency: number
 }
 
+// ASR provider kind — MỖI kind 1 adapter code riêng (registry providers/asr.ts):
+// thêm ASR provider mới = viết adapter implement AsrAdapter + thêm kind vào
+// union này. Config DB chỉ lưu credentials/tham số — không thể thêm provider
+// chỉ bằng thêm entry (shape API khác nhau giữa các provider).
+export type AsrProviderKind = 'dashscope'
+
+// ASR provider entry — credentials global-only như LLM. `model` là model ASR
+// của provider đó; `gateway` optional override (DashScope: intl mặc định —
+// key CN flip sang dashscope.aliyuncs.com, hết flip hằng trong code).
+export interface AsrProviderEntry {
+	name: string
+	kind: AsrProviderKind
+	apiKey: string
+	model: string
+	gateway?: string
+}
+
+// Voice entry — giọng Piper curated cho UI picker. `id` là voice reference
+// pipertts chấp nhận (hub:<slug>, rhasspy id, bare slug, đường dẫn .onnx);
+// lần đầu synth pipertts tự tải model về OS cache — app không quản download.
+export interface VoiceEntry {
+	name: string
+	id: string
+}
+
 // Global config v1 — đủ 17 keys theo bảng pipeline-step-spec §3. Shape phẳng
 // theo section; `constraints`/`cpsTTS` là map theo ngôn ngữ (seed `vi`).
 export interface GlobalConfig {
 	demux: { maxDuration: number }
 	separate: { model: string; device: string }
-	transcribe: { model: string; apiKey: string; pollIntervalMs: number; timeoutMs: number }
-	llmProviders: { entries: ProviderEntry[]; defaultName: string | null }
+	// Poll runtime ASR — model + apiKey chuyển vào asrProviders.entries
+	transcribe: { pollIntervalMs: number; timeoutMs: number }
+	llmProviders: { entries: ProviderEntry[]; defaultName: string | null; defaultModel: string | null }
+	asrProviders: { entries: AsrProviderEntry[]; defaultName: string | null }
+	voices: { entries: VoiceEntry[]; defaultVoice: string }
 	extractTerms: { tokenBudget: number; charsPerToken: number }
 	subtitles: { constraints: Record<string, SubtitleConstraint>; style: SubtitleStyle }
 	dubPlan: { minUnitDur: number; maxMergeGap: number; cpsTTS: Record<string, number> }
 	dubFit: { chunkGap: number; speedTolerance: number; acceptSpeed: number; maxSpeed: number }
-	tts: { defaultVoice: string }
 	mux: { volumeVocal: number; backgroundVolume: number }
 }
 
@@ -55,7 +94,12 @@ export interface ResolvedProjectConfig {
 	sourceLanguage: string
 	targetLanguage: string
 	providerName: string | null
-	provider: ProviderEntry | null
+	// Model LLM đã chọn (null = defaultModel global / models[0] của entry)
+	modelName: string | null
+	provider: ResolvedProvider | null
+	// ASR provider chọn cho project (null → defaultName của global; entry tra
+	// từ global lúc stage chạy — credentials global-only)
+	asrProviderName: string | null
 	voice: string
 	stylePrompt: string | null
 	outputs: { subtitles: boolean; dub: boolean }
@@ -68,8 +112,8 @@ export interface ResolvedProjectConfig {
 	// ── Sections pipeline materialized lúc tạo (resolve CHỈ từ project row) ──
 	demux: { maxDuration: number }
 	separate: { model: string; device: string }
-	// KHÔNG apiKey — executor đọc credential từ global snapshot lúc stage chạy
-	transcribe: { model: string; pollIntervalMs: number; timeoutMs: number }
+	// KHÔNG apiKey/model — credentials + model ASR tra từ asrProviders lúc chạy
+	transcribe: { pollIntervalMs: number; timeoutMs: number }
 	extractTerms: { tokenBudget: number; charsPerToken: number }
 	subtitles: { constraints: Record<string, SubtitleConstraint>; style: SubtitleStyle }
 	dubPlan: { minUnitDur: number; maxMergeGap: number; cpsTTS: Record<string, number> }
@@ -81,13 +125,19 @@ export interface ResolvedProjectConfig {
 export const DEFAULT_GLOBAL_CONFIG: GlobalConfig = {
 	demux: { maxDuration: 14400 }, // 4h
 	separate: { model: 'htdemucs', device: 'auto' }, // device auto: cuda→mps→cpu
-	transcribe: {
-		model: 'qwen-audio-3.1-asr-flash-filetrans',
-		apiKey: '', // bắt buộc nhập — '' = chưa set, transcribe sẽ fail khi chạy
-		pollIntervalMs: 3000,
-		timeoutMs: 7200000 // 2h
+	transcribe: { pollIntervalMs: 3000, timeoutMs: 7200000 }, // 2h
+	// Seed entry DashScope key rỗng — parity hành vi cũ: fresh install chỉ cần
+	// nhập key qua Settings là transcribe chạy được (model ASR kèm sẵn)
+	asrProviders: {
+		entries: [{ name: 'DashScope', kind: 'dashscope', apiKey: '', model: 'qwen-audio-3.1-asr-flash-filetrans' }],
+		defaultName: 'DashScope'
 	},
-	llmProviders: { entries: [], defaultName: null },
+	voices: {
+		// Seed giọng vi mặc định — pipertts tự tải voice model lần đầu synth
+		entries: [{ name: 'Doanh Doanh (vi)', id: 'hub:doanhdoanh-vietnamese-vi-nmh19xx' }],
+		defaultVoice: 'hub:doanhdoanh-vietnamese-vi-nmh19xx'
+	},
+	llmProviders: { entries: [], defaultName: null, defaultModel: null },
 	extractTerms: { tokenBudget: 8000, charsPerToken: 3.5 },
 	subtitles: {
 		constraints: {
@@ -110,9 +160,16 @@ export const DEFAULT_GLOBAL_CONFIG: GlobalConfig = {
 			fontSize: 24,
 			outline: 1,
 			blur: 1,
-			marginV: 30,
+			// MarginV 12 (PlayRes 288 → ~30px cách đáy 720p, ~45px 1080p) — sát biên
+			// dưới theo user feedback 2026-12-14 (30 = ~75px/720p trông hơi cao).
+			marginV: 12,
 			primaryColour: '&H00FFFFFF',
-			outlineColour: '&H00000000'
+			outlineColour: '&H00000000',
+			// Backdrop blur — nền mờ phía sau cue (sigma gblur). 12 = mờ rõ vẫn còn
+			// thấy hình; 0 = tắt (burn -vf như cũ); cap 25 (schema + validate) — quá
+			// là mờ nát. Row/project legacy thiếu field tự nhận default qua deep merge
+			// (resolveProjectConfig) — project cũ cũng có backdrop blur ở mux re-run.
+			backdropBlur: 12
 		}
 	},
 		dubPlan: { minUnitDur: 1.0, maxMergeGap: 0.8, cpsTTS: { vi: 13 } },
@@ -120,8 +177,12 @@ export const DEFAULT_GLOBAL_CONFIG: GlobalConfig = {
 		// được không cần can thiệp"; chunkGap = creator tolerance (cut_off boundary);
 		// absorbRatio/gapFloor bỏ — absorb 1 chiều thay bằng anchor placement
 		dubFit: { chunkGap: 1.5, speedTolerance: 0.2, acceptSpeed: 1.2, maxSpeed: 1.4 },
-	tts: { defaultVoice: 'hub:doanhdoanh-vietnamese-vi-nmh19xx' },
-	mux: { volumeVocal: 1.0, backgroundVolume: 0.25 }
+	// backgroundVolume 0.25 → 0.5 (dub-quality 10 — user feedback 2026-12-14
+	// project 833893c4: BGM vùng nói quá nhỏ so với lồng tiếng). Đo demucs stems
+	// project đó: vocal −13.0 / background −17.6 LUFS; mux_dub cân bằng background
+	// theo gain vocal (giữ tỉ lệ nguồn) + duck 0.5 → vùng nói ≈ −11 dB dưới giọng
+	// (trước −14.6), gap ≈ −4.6 dB nguyên trạng, pumping ±12 dB còn ±6 dB.
+	mux: { volumeVocal: 1.0, backgroundVolume: 0.5 }
 }
 
 // Default source/target language (pipeline-step-spec §3: sourceLanguage (zh),
@@ -144,12 +205,72 @@ export function deepMergeConfig<T>(base: T, patch: unknown): T {
 	return out as T
 }
 
+// ── Legacy normalize (đọc) — row lưu trước reshape về shape mới ─────────────
+// app_config.data là jsonb (không migration): entry LLM cũ có `model` (string)
+// → `models: [model]`; `transcribe.model/apiKey` cũ → entry asrProviders
+// DashScope; `tts.defaultVoice` cũ → section voices. Chạy TRƯỚC deepMerge —
+// defaults sống shape mới nên merge không mang keys legacy lên kết quả.
+
+function normalizeLegacyRawConfig(raw: Record<string, unknown>): Record<string, unknown> {
+	const out: Record<string, unknown> = { ...raw }
+
+	// llmProviders.entries[].model (string) → models: [model]; shape mới chỉ
+	// strip key legacy sót lại
+	if (isPlainObject(out.llmProviders) && Array.isArray((out.llmProviders as Record<string, unknown>).entries)) {
+		const section = out.llmProviders as Record<string, unknown>
+		out.llmProviders = {
+			...section,
+			entries: (section.entries as unknown[]).map((entry) => {
+				if (!isPlainObject(entry)) return entry
+				const { model: legacyModel, ...rest } = entry
+				if (Array.isArray(rest.models)) return rest
+				if (typeof legacyModel !== 'string' || legacyModel.length === 0) return rest
+				return { ...rest, models: [legacyModel] }
+			})
+		}
+	}
+
+	// transcribe legacy {model, apiKey, …} → entry asrProviders DashScope
+	if (isPlainObject(out.transcribe)) {
+		const legacy = { ...(out.transcribe as Record<string, unknown>) }
+		const legacyApiKey = typeof legacy.apiKey === 'string' ? legacy.apiKey : ''
+		const legacyModel = typeof legacy.model === 'string' && legacy.model.length > 0 ? legacy.model : null
+		delete legacy.model
+		delete legacy.apiKey
+		out.transcribe = legacy
+		if (out.asrProviders === undefined) {
+			out.asrProviders = {
+				entries: [
+					{
+						name: 'DashScope',
+						kind: 'dashscope',
+						apiKey: legacyApiKey,
+						model: legacyModel ?? (DEFAULT_GLOBAL_CONFIG.asrProviders.entries[0]?.model ?? 'qwen-audio-3.1-asr-flash-filetrans')
+					}
+				],
+				defaultName: 'DashScope'
+			}
+		}
+	}
+
+	// tts {defaultVoice} → voices (entry 1 item — name dùng nguyên id)
+	if (isPlainObject(out.tts)) {
+		const legacyVoice = (out.tts as Record<string, unknown>).defaultVoice
+		delete out.tts
+		if (out.voices === undefined && typeof legacyVoice === 'string' && legacyVoice.length > 0) {
+			out.voices = { entries: [{ name: legacyVoice, id: legacyVoice }], defaultVoice: legacyVoice }
+		}
+	}
+
+	return out
+}
+
 // ── Read path — SELECT lúc gọi, không cache (spec §4) ───────────────────────
 
 export async function getGlobalConfig(): Promise<GlobalConfig> {
 	const [row] = await db.select().from(appConfig).where(eq(appConfig.id, 1))
 	if (!row) return structuredClone(DEFAULT_GLOBAL_CONFIG)
-	return deepMergeConfig(DEFAULT_GLOBAL_CONFIG, row.data)
+	return deepMergeConfig(DEFAULT_GLOBAL_CONFIG, normalizeLegacyRawConfig(row.data))
 }
 
 // Partial deep-merge vào data hiện có → upsert singleton → trả full merged.
@@ -181,37 +302,95 @@ export function cpsTTSFor(cfg: { dubPlan: { cpsTTS: Record<string, number> } }, 
 
 // ── Project config resolve (ticket 05 — CHỈ project row) ────────────────────
 
-// Provider entry theo providerName — STRICT: project chọn entry → entry PHẢI
-// tồn tại; tên lạ = lỗi cấu hình tường minh → throw (không fallback im lặng
-// sang default entry — dịch bằng provider khác mà user không biết). providerName
-// null/undefined → default entry; không có default → null (LLM stage fail lúc
-// gọi với thông báo rõ ràng — trách nhiệm executor surface).
-export function resolveProvider(global: GlobalConfig, providerName: string | null | undefined): ProviderEntry | null {
+// Chọn model từ entry.models: modelName tường minh (phải ∈ models) →
+// defaultModel của global nếu entry chứa → models[0]. Entry không có models
+// nào / modelName lạ → lỗi cấu hình tường minh (throw).
+function pickModel(entry: ProviderEntry, modelName: string | null | undefined, defaultModel: string | null): string {
+	if (modelName !== null && modelName !== undefined && modelName.length > 0) {
+		if (!entry.models.includes(modelName)) {
+			throw new Error(
+				`modelName "${modelName}" không có trong models của LLM entry "${entry.name}" — chọn 1 trong: ${
+					entry.models.join(', ') || '(trống — bổ sung models trong Global config)'
+				}`
+			)
+		}
+		return modelName
+	}
+	if (defaultModel !== null && entry.models.includes(defaultModel)) return defaultModel
+	if (entry.models.length > 0) return entry.models[0]
+	throw new Error(`LLM entry "${entry.name}" không có models nào — bổ sung ít nhất 1 model trong Global config`)
+}
+
+// Provider entry theo providerName (+ model theo modelName) — STRICT: project
+// chọn entry → entry PHẢI tồn tại; tên lạ = lỗi cấu hình tường minh → throw
+// (không fallback im lặng sang default entry — dịch bằng provider khác mà user
+// không biết). providerName null/undefined → default entry; không có default →
+// null (LLM stage fail lúc gọi với thông báo rõ ràng — trách nhiệm executor
+// surface).
+export function resolveProvider(
+	global: GlobalConfig,
+	providerName: string | null | undefined,
+	modelName: string | null | undefined
+): ResolvedProvider | null {
 	const entries = global.llmProviders.entries
+	let entry: ProviderEntry | undefined
 	if (providerName !== null && providerName !== undefined && providerName.length > 0) {
-		const named = entries.find((e) => e.name === providerName)
-		if (!named) {
+		entry = entries.find((e) => e.name === providerName)
+		if (!entry) {
 			throw new Error(
 				`providerName "${providerName}" không tồn tại trong llmProviders.entries — thêm entry vào Global config hoặc chọn lại providerName của project`
 			)
 		}
+	} else {
+		entry = global.llmProviders.defaultName ? entries.find((e) => e.name === global.llmProviders.defaultName) : undefined
+	}
+	if (!entry) return null
+	return {
+		name: entry.name,
+		baseUrl: entry.baseUrl,
+		apiKey: entry.apiKey,
+		model: pickModel(entry, modelName, global.llmProviders.defaultModel),
+		concurrency: entry.concurrency
+	}
+}
+
+// ASR provider entry theo tên — cùng pattern resolveProvider: named → phải
+// tồn tại (throw); null/undefined → default entry; không có gì → null.
+export function resolveAsrProvider(
+	global: GlobalConfig,
+	asrProviderName: string | null | undefined
+): AsrProviderEntry | null {
+	const entries = global.asrProviders.entries
+	if (asrProviderName !== null && asrProviderName !== undefined && asrProviderName.length > 0) {
+		const named = entries.find((e) => e.name === asrProviderName)
+		if (!named) {
+			throw new Error(
+				`asrProviderName "${asrProviderName}" không tồn tại trong asrProviders.entries — thêm entry vào Global config hoặc chọn lại asrProviderName của project`
+			)
+		}
 		return named
 	}
-	const fallback = global.llmProviders.defaultName
-		? entries.find((e) => e.name === global.llmProviders.defaultName)
-		: undefined
+	const fallback = global.asrProviders.defaultName ? entries.find((e) => e.name === global.asrProviders.defaultName) : undefined
 	return fallback ?? null
 }
 
-// Nhánh lenient (evaluate pass — engine): tên lạ → provider null (KHÔNG
-// fallback default — không dịch bằng provider khác), evaluate cả đồ thị không
-// văng; stage LLM vẫn dispatch → executeStage resolve STRICT (throw) → stage
-// failed + error file đúng cách.
-function providerEntryOrNull(global: GlobalConfig, providerName: string | null | undefined): ProviderEntry | null {
+// Nhánh lenient (evaluate pass — engine): tên lạ / modelName lạ / entry thiếu
+// models → provider null (KHÔNG fallback default — không dịch bằng provider
+// khác), evaluate cả đồ thị không văng; stage LLM vẫn dispatch → executeStage
+// resolve STRICT (throw) → stage failed + error file đúng cách.
+function providerEntryOrNull(
+	global: GlobalConfig,
+	providerName: string | null | undefined,
+	modelName: string | null | undefined
+): ResolvedProvider | null {
 	if (providerName !== null && providerName !== undefined && providerName.length > 0) {
 		if (!global.llmProviders.entries.some((e) => e.name === providerName)) return null
 	}
-	return resolveProvider(global, providerName)
+	try {
+		return resolveProvider(global, providerName, modelName)
+	} catch {
+		return null
+	}
 }
 
 export interface ResolveProjectConfigOptions {
@@ -238,8 +417,12 @@ export function resolveProjectConfig(
 		sourceLanguage: cfg.sourceLanguage ?? DEFAULT_SOURCE_LANGUAGE,
 		targetLanguage: cfg.targetLanguage ?? DEFAULT_TARGET_LANGUAGE,
 		providerName: cfg.providerName ?? global.llmProviders.defaultName,
-		provider: opts.lenientProvider ? providerEntryOrNull(global, cfg.providerName) : resolveProvider(global, cfg.providerName),
-		voice: cfg.voice ?? DEFAULT_GLOBAL_CONFIG.tts.defaultVoice,
+		modelName: cfg.modelName ?? global.llmProviders.defaultModel,
+		provider: opts.lenientProvider
+			? providerEntryOrNull(global, cfg.providerName, cfg.modelName)
+			: resolveProvider(global, cfg.providerName, cfg.modelName),
+		asrProviderName: cfg.asrProviderName ?? global.asrProviders.defaultName,
+		voice: cfg.voice ?? DEFAULT_GLOBAL_CONFIG.voices.defaultVoice,
 		stylePrompt: cfg.stylePrompt ?? null,
 		outputs: {
 			subtitles: cfg.outputs?.subtitles ?? true,
@@ -253,9 +436,8 @@ export function resolveProjectConfig(
 		backgroundVolume: cfg.backgroundVolume ?? DEFAULT_GLOBAL_CONFIG.mux.backgroundVolume,
 		demux: deepMergeConfig(DEFAULT_GLOBAL_CONFIG.demux, cfg.demux ?? {}),
 		separate: deepMergeConfig(DEFAULT_GLOBAL_CONFIG.separate, cfg.separate ?? {}),
-		// apiKey cố tình vắng mặt ở đây — executor lấy từ global snapshot lúc chạy
+		// apiKey/model cố tình vắng mặt — ASR entry tra từ global lúc stage chạy
 		transcribe: {
-			model: cfg.transcribe?.model ?? DEFAULT_GLOBAL_CONFIG.transcribe.model,
 			pollIntervalMs: cfg.transcribe?.pollIntervalMs ?? DEFAULT_GLOBAL_CONFIG.transcribe.pollIntervalMs,
 			timeoutMs: cfg.transcribe?.timeoutMs ?? DEFAULT_GLOBAL_CONFIG.transcribe.timeoutMs
 		},
@@ -287,15 +469,33 @@ const styleSchema = t.Object({
 	blur: t.Optional(t.Number({ minimum: 0 })),
 	marginV: t.Optional(t.Number({ minimum: 0 })),
 	primaryColour: t.Optional(t.String()),
-	outlineColour: t.Optional(t.String())
+	outlineColour: t.Optional(t.String()),
+	backdropBlur: t.Optional(t.Number({ minimum: 0, maximum: 25 }))
 })
 
 export const providerEntrySchema = t.Object({
 	name: t.String({ minLength: 1 }),
 	baseUrl: t.String({ minLength: 1 }),
 	apiKey: t.String(),
-	model: t.String({ minLength: 1 }),
+	models: t.Array(t.String({ minLength: 1 }), { minItems: 1 }),
 	concurrency: t.Integer({ minimum: 1 })
+})
+
+export const asrProviderEntrySchema = t.Object({
+	name: t.String({ minLength: 1 }),
+	// Mỗi kind 1 adapter code riêng — registry providers/asr.ts; thêm provider
+	// mới = thêm kind (không thể chỉ thêm entry config)
+	kind: t.Union([t.Literal('dashscope')]),
+	apiKey: t.String(),
+	model: t.String({ minLength: 1 }),
+	gateway: t.Optional(t.String({ minLength: 1 }))
+})
+
+export const voiceEntrySchema = t.Object({
+	name: t.String({ minLength: 1 }),
+	// Voice reference pipertts chấp nhận: hub:<slug>, rhasspy id, bare slug,
+	// đường dẫn .onnx — lần đầu synth tự tải về OS cache
+	id: t.String({ minLength: 1 })
 })
 
 // PUT /api/config — partial object, mọi section + key đều optional (deep-merge)
@@ -308,10 +508,9 @@ export const globalConfigPutSchema = t.Object(
 				device: t.Optional(t.String({ minLength: 1 }))
 			})
 		),
+		// Poll runtime ASR — credentials/model thuộc asrProviders.entries
 		transcribe: t.Optional(
 			t.Object({
-				model: t.Optional(t.String({ minLength: 1 })),
-				apiKey: t.Optional(t.String()),
 				pollIntervalMs: t.Optional(t.Integer({ minimum: 100 })),
 				timeoutMs: t.Optional(t.Integer({ minimum: 1000 }))
 			})
@@ -319,7 +518,20 @@ export const globalConfigPutSchema = t.Object(
 		llmProviders: t.Optional(
 			t.Object({
 				entries: t.Optional(t.Array(providerEntrySchema)),
+				defaultName: t.Optional(t.Union([t.String(), t.Null()])),
+				defaultModel: t.Optional(t.Union([t.String(), t.Null()]))
+			})
+		),
+		asrProviders: t.Optional(
+			t.Object({
+				entries: t.Optional(t.Array(asrProviderEntrySchema)),
 				defaultName: t.Optional(t.Union([t.String(), t.Null()]))
+			})
+		),
+		voices: t.Optional(
+			t.Object({
+				entries: t.Optional(t.Array(voiceEntrySchema)),
+				defaultVoice: t.Optional(t.String({ minLength: 1 }))
 			})
 		),
 		extractTerms: t.Optional(
@@ -349,7 +561,6 @@ export const globalConfigPutSchema = t.Object(
 				maxSpeed: t.Optional(t.Number({ minimum: 1 }))
 			})
 		),
-		tts: t.Optional(t.Object({ defaultVoice: t.Optional(t.String({ minLength: 1 })) })),
 		mux: t.Optional(
 			t.Object({
 				volumeVocal: t.Optional(t.Number({ minimum: 0 })),
@@ -369,6 +580,8 @@ export const projectConfigPatchSchema = t.Object(
 		sourceLanguage: t.Optional(t.String({ minLength: 1 })),
 		targetLanguage: t.Optional(t.String({ minLength: 1 })),
 		providerName: t.Optional(t.Union([t.String({ minLength: 1 }), t.Null()])),
+		modelName: t.Optional(t.Union([t.String({ minLength: 1 }), t.Null()])),
+		asrProviderName: t.Optional(t.Union([t.String({ minLength: 1 }), t.Null()])),
 		voice: t.Optional(t.Union([t.String({ minLength: 1 }), t.Null()])),
 		stylePrompt: t.Optional(t.Union([t.String(), t.Null()])),
 		outputs: t.Optional(
@@ -451,11 +664,9 @@ export function validateGlobalConfigPatch(raw: unknown): ValidateResult<Record<s
 				const o: Record<string, unknown> = {}
 				for (const [k2, v2] of Object.entries(v)) {
 					let e: string | null = null
-					if (k2 === 'model') e = checkString('transcribe.model', v2)
-					else if (k2 === 'apiKey') e = checkString('transcribe.apiKey', v2, 0)
-					else if (k2 === 'pollIntervalMs') e = checkInteger('transcribe.pollIntervalMs', v2, 100)
+					if (k2 === 'pollIntervalMs') e = checkInteger('transcribe.pollIntervalMs', v2, 100)
 					else if (k2 === 'timeoutMs') e = checkInteger('transcribe.timeoutMs', v2, 1000)
-					else return fail(`transcribe.${k2}`, 'là key lạ')
+					else return fail(`transcribe.${k2}`, 'là key lạ (credentials/model thuộc asrProviders)')
 					if (e) return { ok: false, error: e }
 					o[k2] = v2
 				}
@@ -470,24 +681,79 @@ export function validateGlobalConfigPatch(raw: unknown): ValidateResult<Record<s
 						const entries: unknown[] = []
 						for (const entry of v2) {
 							if (!isPlainObject(entry)) return fail('llmProviders.entries[i]', 'phải là object')
+							if (!Array.isArray(entry.models) || entry.models.length === 0 || !entry.models.every((m) => typeof m === 'string' && m.length > 0)) {
+								return fail('llmProviders.entry.models', 'phải là array string không rỗng, ít nhất 1 model')
+							}
 							const e =
 								checkString('llmProviders.entry.name', entry.name) ??
 								checkString('llmProviders.entry.baseUrl', entry.baseUrl) ??
 								checkString('llmProviders.entry.apiKey', entry.apiKey, 0) ??
-								checkString('llmProviders.entry.model', entry.model) ??
 								checkInteger('llmProviders.entry.concurrency', entry.concurrency, 1)
 							if (e) return { ok: false, error: e }
 							entries.push(entry)
 						}
 						o.entries = entries
-					} else if (k2 === 'defaultName') {
+					} else if (k2 === 'defaultName' || k2 === 'defaultModel') {
 						if (v2 !== null && (typeof v2 !== 'string' || v2.length === 0)) {
-							return fail('llmProviders.defaultName', 'phải là string không rỗng hoặc null')
+							return fail(`llmProviders.${k2}`, 'phải là string không rỗng hoặc null')
 						}
-						o.defaultName = v2
+						o[k2] = v2
 					} else return fail(`llmProviders.${k2}`, 'là key lạ')
 				}
 				out.llmProviders = o
+				break
+			}
+			case 'asrProviders': {
+				const o: Record<string, unknown> = {}
+				for (const [k2, v2] of Object.entries(v)) {
+					if (k2 === 'entries') {
+						if (!Array.isArray(v2)) return fail('asrProviders.entries', 'phải là array')
+						const entries: unknown[] = []
+						for (const entry of v2) {
+							if (!isPlainObject(entry)) return fail('asrProviders.entries[i]', 'phải là object')
+							const e =
+								checkString('asrProviders.entry.name', entry.name) ??
+								// kind quyết adapter code — chỉ kinds đã có adapter được nhận
+								(!['dashscope'].includes(entry.kind as string) ? fail('asrProviders.entry.kind', 'chưa có adapter (kinds hỗ trợ: dashscope)').error : null) ??
+								checkString('asrProviders.entry.apiKey', entry.apiKey, 0) ??
+								checkString('asrProviders.entry.model', entry.model)
+							if (e) return { ok: false, error: e }
+							if (entry.gateway !== undefined && (typeof entry.gateway !== 'string' || entry.gateway.length === 0)) {
+								return fail('asrProviders.entry.gateway', 'phải là string không rỗng')
+							}
+							entries.push(entry)
+						}
+						o.entries = entries
+					} else if (k2 === 'defaultName') {
+						if (v2 !== null && (typeof v2 !== 'string' || v2.length === 0)) {
+							return fail('asrProviders.defaultName', 'phải là string không rỗng hoặc null')
+						}
+						o.defaultName = v2
+					} else return fail(`asrProviders.${k2}`, 'là key lạ')
+				}
+				out.asrProviders = o
+				break
+			}
+			case 'voices': {
+				const o: Record<string, unknown> = {}
+				for (const [k2, v2] of Object.entries(v)) {
+					if (k2 === 'entries') {
+						if (!Array.isArray(v2)) return fail('voices.entries', 'phải là array')
+						const entries: unknown[] = []
+						for (const entry of v2) {
+							if (!isPlainObject(entry)) return fail('voices.entries[i]', 'phải là object')
+							const e = checkString('voices.entry.name', entry.name) ?? checkString('voices.entry.id', entry.id)
+							if (e) return { ok: false, error: e }
+							entries.push(entry)
+						}
+						o.entries = entries
+					} else if (k2 === 'defaultVoice') {
+						const e = checkString('voices.defaultVoice', v2)
+						if (e) return { ok: false, error: e }
+						o.defaultVoice = v2
+					} else return fail(`voices.${k2}`, 'là key lạ')
+				}
+				out.voices = o
 				break
 			}
 			case 'extractTerms': {
@@ -537,9 +803,11 @@ export function validateGlobalConfigPatch(raw: unknown): ValidateResult<Record<s
 							if (sk === 'fontName' || sk === 'primaryColour' || sk === 'outlineColour') {
 								const e = checkString(`subtitles.style.${sk}`, sv, 0)
 								if (e) return { ok: false, error: e }
-							} else if (sk === 'fontSize' || sk === 'outline' || sk === 'blur' || sk === 'marginV') {
+							} else if (sk === 'fontSize' || sk === 'outline' || sk === 'blur' || sk === 'marginV' || sk === 'backdropBlur') {
 								const min = sk === 'fontSize' ? 1 : 0
-								const e = checkNumber(`subtitles.style.${sk}`, sv, min)
+								// backdropBlur cap 25 — sigma quá lớn là mờ nát khung hình
+								const max = sk === 'backdropBlur' ? 25 : Number.POSITIVE_INFINITY
+								const e = checkNumber(`subtitles.style.${sk}`, sv, min, max)
 								if (e) return { ok: false, error: e }
 							} else return fail(`subtitles.style.${sk}`, 'là key lạ')
 							merged[sk] = sv
@@ -589,17 +857,6 @@ export function validateGlobalConfigPatch(raw: unknown): ValidateResult<Record<s
 					o[k2] = v2
 				}
 				out.dubFit = o
-				break
-			}
-			case 'tts': {
-				const o: Record<string, unknown> = {}
-				for (const [k2, v2] of Object.entries(v)) {
-					if (k2 !== 'defaultVoice') return fail(`tts.${k2}`, 'là key lạ')
-					const e = checkString('tts.defaultVoice', v2)
-					if (e) return { ok: false, error: e }
-					o[k2] = v2
-				}
-				out.tts = o
 				break
 			}
 			case 'mux': {

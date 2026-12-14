@@ -5,5 +5,6 @@ import { Elysia } from 'elysia'
 
 import { configGet } from './get'
 import { configPut } from './put'
+import { piperVoicesGet } from './piper-voices'
 
-export const config = new Elysia({ name: 'config' }).use(configGet).use(configPut)
+export const config = new Elysia({ name: 'config' }).use(configGet).use(configPut).use(piperVoicesGet)

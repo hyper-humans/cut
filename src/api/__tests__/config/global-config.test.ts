@@ -8,6 +8,7 @@ import {
 	cpsTTSFor,
 	deepMergeConfig,
 	getGlobalConfig,
+	resolveAsrProvider,
 	resolveProjectConfig,
 	saveGlobalConfig,
 	subtitleConstraintsFor
@@ -37,16 +38,26 @@ describe('getGlobalConfig', () => {
 		expect(cfg).toEqual(DEFAULT_GLOBAL_CONFIG)
 	})
 
-	test('đủ 17 keys theo bảng spec pipeline-step-spec §3', async () => {
+	test('đủ 17 keys theo bảng spec pipeline-step-spec §3 (shape reshape: asrProviders + voices)', async () => {
 		const cfg = await getGlobalConfig()
 		expect(cfg.demux.maxDuration).toBe(14400)
 		expect(cfg.separate.model).toBe('htdemucs')
 		expect(cfg.separate.device).toBe('auto')
-		expect(cfg.transcribe.model).toBe('qwen-audio-3.1-asr-flash-filetrans')
-		expect(cfg.transcribe.pollIntervalMs).toBe(3000)
-		expect(cfg.transcribe.timeoutMs).toBe(7200000)
+		// Credentials/model ASR chuyển vào asrProviders.entries (seed DashScope
+		// key rỗng — fresh install chỉ cần nhập key qua Settings)
+		expect(cfg.transcribe).toEqual({ pollIntervalMs: 3000, timeoutMs: 7200000 })
+		expect(cfg.asrProviders.entries).toHaveLength(1)
+		expect(cfg.asrProviders.defaultName).toBe('DashScope')
+		expect(cfg.asrProviders.entries[0]?.kind).toBe('dashscope')
+		expect(cfg.asrProviders.entries[0]?.apiKey).toBe('')
+		expect(cfg.asrProviders.entries[0]?.model).toBe('qwen-audio-3.1-asr-flash-filetrans')
 		expect(cfg.llmProviders.entries).toEqual([])
 		expect(cfg.llmProviders.defaultName).toBeNull()
+		expect(cfg.llmProviders.defaultModel).toBeNull()
+		expect(cfg.voices.defaultVoice).toBe('hub:doanhdoanh-vietnamese-vi-nmh19xx')
+		expect(cfg.voices.entries).toEqual([
+			{ name: 'Doanh Doanh (vi)', id: 'hub:doanhdoanh-vietnamese-vi-nmh19xx' }
+		])
 		expect(cfg.extractTerms.tokenBudget).toBe(8000)
 		expect(cfg.extractTerms.charsPerToken).toBe(3.5)
 		expect(cfg.subtitles.constraints.vi.maxCharsPerLine).toBe(42)
@@ -61,9 +72,38 @@ describe('getGlobalConfig', () => {
 		expect(cfg.dubFit.speedTolerance).toBe(0.2)
 		expect(cfg.dubFit.acceptSpeed).toBe(1.2) // creator accept — band chất lượng
 		expect(cfg.dubFit.maxSpeed).toBe(1.4)
-		expect(cfg.tts.defaultVoice).toBe('hub:doanhdoanh-vietnamese-vi-nmh19xx')
 		expect(cfg.mux.volumeVocal).toBe(1.0)
-		expect(cfg.mux.backgroundVolume).toBe(0.25)
+		expect(cfg.mux.backgroundVolume).toBe(0.5) // dub-quality 10: 0.25 đè BGM quá nhỏ so với lồng tiếng
+	})
+
+	test('legacy normalize: row shape cũ (entry.model, transcribe.model/apiKey, tts.defaultVoice) → shape mới lúc đọc', async () => {
+		await db.insert(appConfig).values({
+			id: 1,
+			data: {
+				transcribe: { model: 'legacy-asr-model', apiKey: 'sk-legacy', pollIntervalMs: 5000 },
+				llmProviders: {
+					entries: [{ name: 'openai', baseUrl: 'https://api.openai.com/v1', apiKey: 'k1', model: 'gpt-4o', concurrency: 2 }],
+					defaultName: 'openai'
+				},
+				tts: { defaultVoice: 'hub:legacy-voice' }
+			}
+		})
+		const cfg = await getGlobalConfig()
+		// transcribe keys legacy strip — còn poll runtime
+		expect(cfg.transcribe).toEqual({ pollIntervalMs: 5000, timeoutMs: 7200000 })
+		// transcribe.apiKey/model → entry asrProviders DashScope
+		expect(cfg.asrProviders.entries).toEqual([
+			{ name: 'DashScope', kind: 'dashscope', apiKey: 'sk-legacy', model: 'legacy-asr-model' }
+		])
+		expect(cfg.asrProviders.defaultName).toBe('DashScope')
+		// entry LLM model (string) → models [model]
+		expect(cfg.llmProviders.entries[0]?.models).toEqual(['gpt-4o'])
+		// 'model' key legacy không còn trên entry
+		expect('model' in (cfg.llmProviders.entries[0] ?? {})).toBe(false)
+		// tts → voices
+		expect(cfg.voices.defaultVoice).toBe('hub:legacy-voice')
+		expect(cfg.voices.entries).toEqual([{ name: 'hub:legacy-voice', id: 'hub:legacy-voice' }])
+		expect('tts' in cfg).toBe(false)
 	})
 
 	test('row tồn tại nhưng thiếu key → merge với defaults (thiếu key → default)', async () => {
@@ -115,7 +155,7 @@ describe('saveGlobalConfig', () => {
 		const cfg = await getGlobalConfig()
 		expect(cfg.demux.maxDuration).toBe(200) // lần sau đè lần trước
 		expect(cfg.mux.volumeVocal).toBe(0.5) // merge cross-section giữ nhau
-		expect(cfg.mux.backgroundVolume).toBe(0.25) // key không đụng → default
+		expect(cfg.mux.backgroundVolume).toBe(0.5) // key không đụng → default (dub-quality 10)
 
 		// Chỉ đúng 1 row singleton trong DB
 		const rows = await db.select().from(appConfig)
@@ -158,7 +198,7 @@ describe('resolveProjectConfig — ticket 05: CHỈ project row, credentials t�
 		// (đổi global sau tạo không được đụng project đã tồn tại — ticket 05).
 		// global param chỉ còn một nhiệm vụ: provider credentials.
 		await saveGlobalConfig({
-			tts: { defaultVoice: 'hub:global-voice' },
+			voices: { defaultVoice: 'hub:global-voice' },
 			mux: { volumeVocal: 2.0, backgroundVolume: 0.5 },
 			separate: { model: 'from-global' },
 			subtitles: { style: { fontSize: 99 } }
@@ -168,12 +208,14 @@ describe('resolveProjectConfig — ticket 05: CHỈ project row, credentials t�
 		expect(resolved.sourceLanguage).toBe('zh')
 		expect(resolved.targetLanguage).toBe('vi')
 		expect(resolved.providerName).toBeNull()
+		expect(resolved.modelName).toBeNull()
 		expect(resolved.provider).toBeNull()
-		expect(resolved.voice).toBe(DEFAULT_GLOBAL_CONFIG.tts.defaultVoice) // KHÔNG 'hub:global-voice'
+		expect(resolved.asrProviderName).toBe('DashScope') // default ASR seeded
+		expect(resolved.voice).toBe(DEFAULT_GLOBAL_CONFIG.voices.defaultVoice) // KHÔNG 'hub:global-voice'
 		expect(resolved.stylePrompt).toBeNull()
 		expect(resolved.outputs).toEqual({ subtitles: true, dub: true })
 		expect(resolved.volumeVocal).toBe(1.0) // KHÔNG 2.0 từ global
-		expect(resolved.backgroundVolume).toBe(0.25)
+		expect(resolved.backgroundVolume).toBe(0.5) // dub-quality 10
 		expect(resolved.separate.model).toBe('htdemucs') // KHÔNG 'from-global'
 		expect(resolved.subtitles.style.fontSize).toBe(24) // KHÔNG 99
 	})
@@ -183,13 +225,11 @@ describe('resolveProjectConfig — ticket 05: CHỈ project row, credentials t�
 		const resolved = resolveProjectConfig(global, row(null))
 		expect(resolved.demux).toEqual({ maxDuration: 14400 })
 		expect(resolved.separate).toEqual({ model: 'htdemucs', device: 'auto' })
-		// transcribe resolve KHÔNG BAO GIỜ mang apiKey — credential toàn cục
-		expect(resolved.transcribe).toEqual({
-			model: 'qwen-audio-3.1-asr-flash-filetrans',
-			pollIntervalMs: 3000,
-			timeoutMs: 7200000
-		})
+		// transcribe resolve KHÔNG BAO GIỜ mang apiKey/model — ASR entry tra từ
+		// global asrProviders lúc stage chạy
+		expect(resolved.transcribe).toEqual({ pollIntervalMs: 3000, timeoutMs: 7200000 })
 		expect('apiKey' in resolved.transcribe).toBe(false)
+		expect('model' in resolved.transcribe).toBe(false)
 		expect(resolved.extractTerms).toEqual({ tokenBudget: 8000, charsPerToken: 3.5 })
 		expect(resolved.subtitles.constraints.vi).toEqual(DEFAULT_GLOBAL_CONFIG.subtitles.constraints.vi)
 		expect(resolved.subtitles.style).toEqual(DEFAULT_GLOBAL_CONFIG.subtitles.style)
@@ -219,7 +259,7 @@ describe('resolveProjectConfig — ticket 05: CHỈ project row, credentials t�
 		expect(resolved.separate.model).toBe('proj-model')
 		expect(resolved.separate.device).toBe('auto') // sub-key thiếu → default
 		expect(resolved.transcribe.pollIntervalMs).toBe(9000)
-		expect(resolved.transcribe.model).toBe('qwen-audio-3.1-asr-flash-filetrans')
+		expect(resolved.transcribe.timeoutMs).toBe(7200000) // sub-key thiếu → default
 	})
 
 	test('từng field nullable override đúng — field khác vẫn default', async () => {
@@ -238,22 +278,23 @@ describe('resolveProjectConfig — ticket 05: CHỈ project row, credentials t�
 	})
 
 	test('volume/voice project thiếu hoặc null → CODE default, dù global đang custom', async () => {
-		await saveGlobalConfig({ mux: { volumeVocal: 2.0 }, tts: { defaultVoice: 'hub:global-voice' } })
+		await saveGlobalConfig({ mux: { volumeVocal: 2.0 }, voices: { defaultVoice: 'hub:global-voice' } })
 		const global = await getGlobalConfig()
 		const overridden = resolveProjectConfig(global, row({ backgroundVolume: 0.1, voice: null }))
 		expect(overridden.volumeVocal).toBe(1.0) // project thiếu → CODE default (ticket 05)
 		expect(overridden.backgroundVolume).toBe(0.1) // project override
-		expect(overridden.voice).toBe(DEFAULT_GLOBAL_CONFIG.tts.defaultVoice) // KHÔNG 'hub:global-voice'
+		expect(overridden.voice).toBe(DEFAULT_GLOBAL_CONFIG.voices.defaultVoice) // KHÔNG 'hub:global-voice'
 	})
 
 	test('providerName trỏ entry tồn tại → provider entry đó; null → default entry (credentials giữ global)', async () => {
 		await saveGlobalConfig({
 			llmProviders: {
 				entries: [
-					{ name: 'openai', baseUrl: 'https://api.openai.com/v1', apiKey: 'k1', model: 'gpt-4o', concurrency: 2 },
-					{ name: 'gemini', baseUrl: 'https://x/v1', apiKey: 'k2', model: 'gemini', concurrency: 4 }
+					{ name: 'openai', baseUrl: 'https://api.openai.com/v1', apiKey: 'k1', models: ['gpt-4o', 'gpt-4o-mini'], concurrency: 2 },
+					{ name: 'gemini', baseUrl: 'https://x/v1', apiKey: 'k2', models: ['gemini'], concurrency: 4 }
 				],
-				defaultName: 'openai'
+				defaultName: 'openai',
+				defaultModel: 'gpt-4o-mini'
 			}
 		})
 		const global = await getGlobalConfig()
@@ -261,29 +302,75 @@ describe('resolveProjectConfig — ticket 05: CHỈ project row, credentials t�
 		const byName = resolveProjectConfig(global, row({ providerName: 'gemini' }))
 		expect(byName.provider?.name).toBe('gemini')
 		expect(byName.provider?.baseUrl).toBe('https://x/v1')
-		// không chọn (null) → default entry openai (key resolution giữ nguyên hành vi)
+		// modelName null → defaultModel 'gpt-4o-mini' KHÔNG áp cho entry gemini
+		// (không nằm trong models của nó) → models[0] 'gemini'
+		expect(byName.provider?.model).toBe('gemini')
+		// modelName tường minh ∈ entry.models → dùng nó
+		const withModel = resolveProjectConfig(global, row({ providerName: 'openai', modelName: 'gpt-4o' }))
+		expect(withModel.provider?.model).toBe('gpt-4o')
+		// modelName null → defaultModel của global (nằm trong models của entry)
+		const defaultModel = resolveProjectConfig(global, row(null))
+		expect(defaultModel.provider?.model).toBe('gpt-4o-mini')
+		expect(defaultModel.modelName).toBe('gpt-4o-mini')
+		// modelName null + defaultModel không thuộc entry → models[0]
+		const fallbackFirst = resolveProjectConfig(global, row({ providerName: 'gemini', modelName: null }))
+		expect(fallbackFirst.provider?.model).toBe('gemini')
+		// không chọn provider (null) → default entry openai (key resolution giữ nguyên hành vi)
 		const byDefault = resolveProjectConfig(global, row(null))
 		expect(byDefault.provider?.name).toBe('openai')
 		expect(byDefault.providerName).toBe('openai')
 	})
 
-	test('providerName lạ → throw lỗi cấu hình tường minh, KHÔNG fallback default (strict)', async () => {
+	test('modelName lạ / entry thiếu models → throw strict, null lenient (same pattern providerName)', async () => {
 		await saveGlobalConfig({
 			llmProviders: {
-				entries: [{ name: 'openai', baseUrl: 'https://api.openai.com/v1', apiKey: 'k1', model: 'gpt-4o', concurrency: 2 }],
+				entries: [
+					{ name: 'openai', baseUrl: 'https://api.openai.com/v1', apiKey: 'k1', models: ['gpt-4o'], concurrency: 2 }
+				],
 				defaultName: 'openai'
 			}
 		})
 		const global = await getGlobalConfig()
-		// strict (mặc định): tên lạ throw
-		expect(() => resolveProjectConfig(global, row({ providerName: 'nope' }))).toThrow(/nope/)
-		// lenient (evaluate pass — engine): tên lạ → provider null, KHÔNG dịch
-		// bằng default; providerName giữ nguyên để error file nêu rõ
-		const lenient = resolveProjectConfig(global, row({ providerName: 'nope' }), { lenientProvider: true })
+		// modelName không ∈ models → strict throw tường minh
+		expect(() => resolveProjectConfig(global, row({ modelName: 'nope-model' }))).toThrow(/nope-model/)
+		// entry không có models nào → throw 'không có models nào'
+		await saveGlobalConfig({
+			llmProviders: {
+				entries: [{ name: 'empty', baseUrl: 'https://x/v1', apiKey: 'k', models: [], concurrency: 1 }]
+			}
+		})
+		const refreshed = await getGlobalConfig()
+		expect(() => resolveProjectConfig(refreshed, row({ providerName: 'empty' }))).toThrow(/models/)
+		// lenient (evaluate pass): modelName lạ → provider null, không văng
+		const lenient = resolveProjectConfig(global, row({ modelName: 'nope-model' }), { lenientProvider: true })
 		expect(lenient.provider).toBeNull()
-		expect(lenient.providerName).toBe('nope')
-		// lenient với providerName null vẫn default entry (đúng spec)
-		const lenientNull = resolveProjectConfig(global, row(null), { lenientProvider: true })
-		expect(lenientNull.provider?.name).toBe('openai')
+	})
+
+	test('asrProviderName trỏ entry tồn tại → resolveAsrProvider entry đó; null → default; lạ → throw', async () => {
+		await saveGlobalConfig({
+			asrProviders: {
+				entries: [
+					{ name: 'DashScope', kind: 'dashscope', apiKey: 'k1', model: 'm1' },
+					{ name: 'DashScope-CN', kind: 'dashscope', apiKey: 'k2', model: 'm2', gateway: 'https://dashscope.aliyuncs.com' }
+				],
+				defaultName: 'DashScope'
+			}
+		})
+		const global = await getGlobalConfig()
+		// resolveProjectConfig chỉ mang tên — credentials global-only
+		const byName = resolveProjectConfig(global, row({ asrProviderName: 'DashScope-CN' }))
+		expect(byName.asrProviderName).toBe('DashScope-CN')
+		const byDefault = resolveProjectConfig(global, row(null))
+		expect(byDefault.asrProviderName).toBe('DashScope')
+		// resolve trực tiếp: named → entry (gateway override giữ nguyên)
+		const entry = resolveAsrProvider(global, 'DashScope-CN')
+		expect(entry?.kind).toBe('dashscope')
+		expect(entry?.gateway).toBe('https://dashscope.aliyuncs.com')
+		// null → default entry
+		expect(resolveAsrProvider(global, null)?.name).toBe('DashScope')
+		// tên lạ → throw tường minh (stage surface thành error file)
+		expect(() => resolveAsrProvider(global, 'nope')).toThrow(/nope/)
+		// không có gì → null
+		expect(resolveAsrProvider({ ...global, asrProviders: { entries: [], defaultName: null } }, null)).toBeNull()
 	})
 })

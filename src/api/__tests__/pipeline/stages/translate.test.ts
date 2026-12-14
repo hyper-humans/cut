@@ -13,7 +13,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } fr
 
 import { db } from '../../../../db'
 import { appConfig, projects, stageStates } from '../../../../db/schema'
-import { DEFAULT_GLOBAL_CONFIG, resolveProjectConfig, type ProviderEntry, type ResolvedProjectConfig } from '@api/config/global-config'
+import { DEFAULT_GLOBAL_CONFIG, resolveProjectConfig, type ResolvedProvider, type ResolvedProjectConfig } from '@api/config/global-config'
 import type { StageContext } from '@api/pipeline/engine'
 import { activeRunExists, evaluate, resetEngineForTests, runStage, waitForIdle } from '@api/pipeline/engine'
 import { clearProjectBusForTests } from '@api/pipeline/events'
@@ -87,14 +87,14 @@ const transcript = (segments: Array<{ text: string; id?: string }>): Transcript 
 })
 
 // Fixture resolve thật (ticket 05 — sections đầy đủ từ CODE defaults)
-const configOf = (provider: ProviderEntry | null): ResolvedProjectConfig => ({
+const configOf = (provider: ResolvedProvider | null): ResolvedProjectConfig => ({
 	...resolveProjectConfig(DEFAULT_GLOBAL_CONFIG, { config: null }),
 	providerName: provider?.name ?? null,
 	provider,
 	voice: 'v'
 })
 
-const entry = (concurrency = 2): ProviderEntry => ({ name: 'mock', baseUrl, apiKey: 'k', model: 'm', concurrency })
+const entry = (concurrency = 2): ResolvedProvider => ({ name: 'mock', baseUrl, apiKey: 'k', model: 'm', concurrency })
 
 let tempDir = ''
 const phases: string[] = []
@@ -118,7 +118,7 @@ async function makeCtx(
 		transcript?: Transcript | 'missing'
 		terms?: TermEntry[] | 'missing' | 'corrupt'
 		theme?: string | 'missing' | 'corrupt'
-		provider?: ProviderEntry | null
+		provider?: ResolvedProvider | null
 	} = {}
 ): Promise<StageContext> {
 	const dir = path.join(tempDir, PID)

@@ -8,7 +8,7 @@ import { eq } from 'drizzle-orm'
 import { Elysia } from 'elysia'
 
 import { db } from '../../db'
-import { projects } from '../../db/schema'
+import { projects, type ProjectConfigData } from '../../db/schema'
 import { findProjectRow } from '../shared/project-storage'
 import { readJsonBody } from '../shared/json'
 import { mergeProjectConfig, validateProjectConfigPatch } from '../config/project-config'
@@ -31,14 +31,39 @@ export const projectConfig = new Elysia({ name: 'project-config' })
 		const result = validateProjectConfigPatch(raw)
 		if (!result.ok) return status(400, { error: result.error })
 
-		// providerName lạ → 400 (lỗi cấu hình tường minh — không đợi runtime
-		// resolveProvider mới throw khi stage chạy)
+		// providerName/asrProviderName lạ → 400 (lỗi cấu hình tường minh — không
+		// đợi runtime resolve mới throw khi stage chạy)
 		const global = await getGlobalConfig()
 		if (result.value.providerName !== undefined && result.value.providerName !== null) {
 			const known = global.llmProviders.entries.some((e) => e.name === result.value.providerName)
 			if (!known) {
 				return status(400, {
 					error: `providerName "${result.value.providerName}" không tồn tại trong llmProviders.entries`
+				})
+			}
+		}
+		if (result.value.asrProviderName !== undefined && result.value.asrProviderName !== null) {
+			const known = global.asrProviders.entries.some((e) => e.name === result.value.asrProviderName)
+			if (!known) {
+				return status(400, {
+					error: `asrProviderName "${result.value.asrProviderName}" không tồn tại trong asrProviders.entries`
+				})
+			}
+		}
+		// modelName phải ∈ models của entry sẽ resolve (patch providerName nếu có,
+		// không → providerName hiện tại của row, legacy → defaultName global)
+		if (result.value.modelName !== undefined && result.value.modelName !== null) {
+			const [rowForProvider] = await db.select({ config: projects.config }).from(projects).where(eq(projects.id, params.id))
+			const current: ProjectConfigData = rowForProvider?.config ?? {}
+			const providerName =
+				result.value.providerName !== undefined ? result.value.providerName : (current.providerName ?? global.llmProviders.defaultName)
+			const entry =
+				providerName !== null && providerName.length > 0
+					? global.llmProviders.entries.find((e) => e.name === providerName)
+					: undefined
+			if (entry && !entry.models.includes(result.value.modelName)) {
+				return status(400, {
+					error: `modelName "${result.value.modelName}" không có trong models của LLM entry "${entry.name}" (${entry.models.join(', ') || 'trống'})`
 				})
 			}
 		}

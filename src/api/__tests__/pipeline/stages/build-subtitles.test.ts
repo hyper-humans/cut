@@ -15,14 +15,21 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } fr
 import {
   DEFAULT_GLOBAL_CONFIG,
   resolveProjectConfig,
-  type ProviderEntry,
+  type ResolvedProvider,
   type ResolvedProjectConfig,
 } from "@api/config/global-config";
 import type { StageContext } from "@api/pipeline/engine";
 import type { SubtitlesFile, TermEntry, Transcript, TranscriptWord } from "@api/pipeline/types";
 import { buildSubtitlesStage } from "@api/pipeline/stages/build-subtitles";
 import { charLen, normalizeText } from "@api/pipeline/pure/line-split";
-import { chunkZhSegment, mechanicalSplitChunk, mergeShortChunks } from "@api/pipeline/pure/zh-chunk";
+import { groupTinySegments, mergeGroupSegments, type SegmentGroup } from "@api/pipeline/pure/segment-merge";
+import {
+  chunkZhSegment,
+  FRAG_MERGED_MAX_CHARS,
+  mechanicalSplitChunk,
+  mergeShortChunks,
+  type ZhChunk,
+} from "@api/pipeline/pure/zh-chunk";
 
 import {
   REAL_LITERALS,
@@ -153,7 +160,7 @@ const transcriptOf = (
 
 // Fixture resolve thật (ticket 05 — sections đầy đủ từ CODE defaults)
 const configOf = (
-  provider: ProviderEntry | null,
+  provider: ResolvedProvider | null,
   stylePrompt: string | null = null,
 ): ResolvedProjectConfig => ({
   ...resolveProjectConfig(DEFAULT_GLOBAL_CONFIG, { config: null }),
@@ -163,7 +170,7 @@ const configOf = (
   stylePrompt,
 });
 
-const entry = (concurrency = 2): ProviderEntry => ({
+const entry = (concurrency = 2): ResolvedProvider => ({
   name: "mock",
   baseUrl,
   apiKey: "k",
@@ -193,7 +200,7 @@ interface CtxOpts {
   translation?: Array<{ segmentId: string; literal: string }>;
   terms?: TermEntry[];
   metadata?: { duration: number; fps: number };
-  provider?: ProviderEntry | null;
+  provider?: ResolvedProvider | null;
   stylePrompt?: string | null;
   theme?: string;
 }
@@ -360,7 +367,10 @@ describe("buildSubtitlesStage — prompt polish batch 1 segment = 1 call", () =>
     expect(calls[0].system).toContain("expressiveness");
     expect(calls[0].user).toContain("MANDATE REORDER"); // literal có thể sai thứ tự từ
     expect(calls[0].user).toContain("Nguyên văn tiếng Chinese đã cắt thành 1 chunk");
-    expect(calls[0].user).toContain("[1] (≤ 96 ký tự) 小美去了江湖"); // budget floor(20×4.8×1.0)
+    // budget 96 clamp (ceiling 84 − headroom 8) + hardCeiling — giấy phép NÉN
+    // cho chunk gộp dài (dub-quality 10: LLM viết 92/96 → vỡ 2 dòng)
+    expect(calls[0].user).toContain("[1] (≤ 76 ký tự — CHẶN CỨNG HIỂN THỊ: nén còn ≤ budget (được bỏ modifier/chi tiết phụ, GIỮ trục chủ–vị–ý + thuật ngữ)) 小美去了江湖");
+    expect(calls[0].user).toContain("CHẶN CỨNG HIỂN THỊ: giới hạn 2 dòng phụ đề là rào cứng kỹ thuật");
     expect(calls[0].user).toContain("Tiểu Mỹ đến giang hồ"); // literal
     expect(calls[0].user).toContain("giọng hài hước"); // stylePrompt
     expect(calls[0].user).toContain("- 小美 = Tiểu Mỹ"); // termbase hits
@@ -460,9 +470,10 @@ describe("buildSubtitlesStage — iterate-until-fit (tối đa 3 attempt)", () =
   });
 
   test("multi segment + concurrency: hoàn thành sai thứ tự vẫn ghép đúng theo translation.json", async () => {
+    // 10 chars/segment — non-tiny (segment-merge không gộp), 4s ≤ maxCueDuration
     const transcript = transcriptOf([
-      { id: "seg-001", text: "一", start: 0, end: 4 },
-      { id: "seg-002", text: "二", start: 4, end: 8 },
+      { id: "seg-001", text: "一二三四五六七八九十", start: 0, end: 4 },
+      { id: "seg-002", text: "一二三四五六七八九十", start: 4, end: 8 },
     ]);
     // Literal unique (token lạ) — match literal thật trong prompt, không dính
     // generic word tiếng Việt trong boilerplate mandate
@@ -493,15 +504,15 @@ describe("buildSubtitlesStage — iterate-until-fit (tối đa 3 attempt)", () =
 
 describe("buildSubtitlesStage — chunk split-first (chunker + LLM split)", () => {
   test("LLM split [br] hợp lệ → map word indices → 2 cues tại ranh giới cắt", async () => {
-    // 19 words (20 chars incl '。') không punct dùng được dưới cap → flagged
-    // overCapNoPunct → LLM split; words[i] = [i×0.1, (i+1)×0.1], word 18='堪。'
-    const text = "原本雄浑至极的气息此刻已然变得紊乱不堪。";
+    // 29 words (30 chars incl '。') không punct dùng được, > FRAG_MERGED_MAX_CHARS
+    // → flagged overCapNoPunct → LLM split; words[i] = [i×0.1, (i+1)×0.1]
+    const text = "原本雄浑至极的气息此刻已然变得紊乱不堪状态持续恶化到了极点。";
     const words = zhUnitWords(text);
     const transcript = transcriptOf([
       { id: "seg-001", text, start: 0, end: 2, words },
     ]);
-    // option1: [br] trước word 12 — pieces 12|8 chars ≤ cap 19 (khác boundary
-    // mechanical 10|10 để chứng minh đường LLM áp dụng thật)
+    // option1: [br] trước word 12 — pieces 12|17 chars ≤ cap 19 và đều > 8
+    // (không dính fragment merge ngược) + khác boundary mechanical 15|15
     const spaced = (ws: TranscriptWord[]) => ws.map((w) => w.text + (w.punctuation ?? "")).join(" ");
     const option1 = `${spaced(words.slice(0, 12))} [br] ${spaced(words.slice(12))}`;
     replyFn = (_call, user) =>
@@ -517,15 +528,15 @@ describe("buildSubtitlesStage — chunk split-first (chunker + LLM split)", () =
     expect(artifact.cues).toHaveLength(2);
     expect(artifact.cues[0].text).toBe("khí tức");
     expect(artifact.cues[1].text).toBe("hỗn loạn");
-    // windows word-anchor từ pieces: piece1 [0, 1.2], piece2 [1.2, 1.9]
+    // windows word-anchor từ pieces: piece1 [0, 1.2], piece2 [1.2, 2.9] (29 words × 0.1)
     expect(artifact.cues[0].start).toBeCloseTo(0, 9);
     expect(artifact.cues[0].end).toBeCloseTo(1.12, 9); // nextStart − gap 0.08
     expect(artifact.cues[1].start).toBeCloseTo(1.2, 9);
-    expect(artifact.cues[1].end).toBeCloseTo(2.4, 9); // max(1.9 + 0.5, 1.2 + 0.833)
+    expect(artifact.cues[1].end).toBeCloseTo(3.4, 9); // max(2.9 + 0.5, 1.2 + 0.833)
   });
 
   test("LLM split hỏng validate (xáo nguyên văn) → mechanical fallback proportional", async () => {
-    const text = "原本雄浑至极的气息此刻已然变得紊乱不堪。";
+    const text = "原本雄浑至极的气息此刻已然变得紊乱不堪状态持续恶化到了极点。";
     const words = zhUnitWords(text);
     const transcript = transcriptOf([{ id: "seg-001", text, start: 0, end: 2, words }]);
     replyFn = (_call, user) =>
@@ -553,9 +564,10 @@ describe("buildSubtitlesStage — chunk split-first (chunker + LLM split)", () =
   });
 
   test("segment thiếu words[] → synthesizeWords (cắt punct trên text, timing proportional)", async () => {
-    const text = "一二三四五六七八九十一二三四五六七八，好啊。"; // 22 chars, punct ×2
+    const text = "一二三四五六七八九十一二三四五六七八，一二三四五六七八九。"; // 29 chars, punct ×2
     const transcript = transcriptOf([{ id: "seg-001", text, start: 1, end: 3, words: [] }]);
-    // chunk2 là cue tiny (dur 0.27s → budget 5) — text 4 ký tự ≤ budget → fit ngay
+    // chunk2 '一二三四五六七八九。' 10 chars — fragment merge KHÔNG gộp được
+    // (19+10=29 > FRAG_MERGED_MAX_CHARS 28); budget 13 — text 4 ký tự ≤ budget
     replyFn = (_call, user) =>
       user.includes("[br]")
         ? splitOf("lệch", "lệch nữa")
@@ -569,12 +581,12 @@ describe("buildSubtitlesStage — chunk split-first (chunker + LLM split)", () =
     expect(callCount).toBe(1); // không flagged — chỉ polish, fit attempt 1
     const artifact = await readArtifact();
     expect(artifact.cues).toHaveLength(2); // cắt tại comma 19 chars như words thật
-    // windows proportional theo ký tự synthesized: token1 = 19/22 × 2s
+    // windows proportional theo ký tự synthesized: token1 = 19/29 × 2s
     expect(artifact.cues[0].start).toBeCloseTo(1, 9);
-    expect(artifact.cues[0].end).toBeCloseTo(1 + (2 * 19) / 22 - 0.08, 5); // nextStart − gap
-    expect(artifact.cues[1].start).toBeCloseTo(1 + (2 * 19) / 22, 9);
-    // minDur arm thắng: start2 + 0.833 > speechEnd + 0.5 (cue 2 thiếu 0.833s sau start)
-    expect(artifact.cues[1].end).toBeCloseTo(1 + (2 * 19) / 22 + 0.833, 9);
+    expect(artifact.cues[0].end).toBeCloseTo(1 + (2 * 19) / 29 - 0.08, 5); // nextStart − gap
+    expect(artifact.cues[1].start).toBeCloseTo(1 + (2 * 19) / 29, 9);
+    // speechEnd arm thắng: speechEnd + 0.5 = 3.5 > start2 + 0.833 ≈ 3.143
+    expect(artifact.cues[1].end).toBeCloseTo(3.5, 9);
   });
 });
 
@@ -654,18 +666,29 @@ describe("stage golden — 11 segments thật + textFinal lab (08a61737)", () =>
   // Mock: split prompt ([br]) → options lệch nguyên văn → mechanical fallback
   // (cùng đường lab 04); polish prompt (batch/retry/trim — trim KHÔNG có
   // literal) → match segment qua CHUNK TEXT ĐẦU (mọi variant prompt đều liệt
-  // kê nguyên văn chunk) → {"chunks": REAL_TEXT_FINALS[segId]}.
+  // kê nguyên văn chunk) → {"chunks": textFinals của group}.
   const SPLIT_INVALID = splitOf("lệch nguyên văn", "cũng lệch luôn");
 
-  // Chunk layout như stage (mechanical cho overCapNoPunct) — text chunk đầu
-  // unique per segment là marker matching của mock
+  // Layout như stage (dub-quality 10): groupTinySegments gộp segment mảnh
+  // (seg-004 "杀意归一。" + seg-008 "该死！" về câu trước → 11 → 9 group) →
+  // chunk → skip resolve flagged ≤ FRAG_MERGED_MAX_CHARS → merge ngắn SAU.
   const CHUNK_CONS = { maxCueDuration: 7, minCueDuration: 0.833, cps: 20 };
-  const chunksOfSegment = (segId: string) => {
-    const seg = REAL_SEGMENTS.find((s) => s.id === segId)!;
-    const merged = mergeShortChunks(chunkZhSegment(seg, CHUNK_CONS), CHUNK_CONS);
-    return merged.flatMap((c) => (c.overCapNoPunct ? mechanicalSplitChunk(c, seg.words ?? [], CHUNK_CONS) : [c]));
+  const layoutOfGroup = (group: SegmentGroup): ZhChunk[] => {
+    const source = mergeGroupSegments(group);
+    const words = source.words ?? [];
+    const resolved = chunkZhSegment(source, CHUNK_CONS).flatMap((c) =>
+      c.overCapNoPunct && charLen(c.text) > FRAG_MERGED_MAX_CHARS
+        ? mechanicalSplitChunk(c, words, CHUNK_CONS)
+        : [c],
+    );
+    return mergeShortChunks(resolved, CHUNK_CONS);
   };
-  const firstChunkText = new Map(REAL_SEGMENTS.map((s) => [s.id, chunksOfSegment(s.id)[0].text]));
+  const groups = groupTinySegments(REAL_SEGMENTS);
+  const layouts = new Map(groups.map((g) => [g.segmentId, layoutOfGroup(g)] as const));
+  // textFinals lab theo group — keyed theo segment đầu, slice theo số chunk
+  // layout mới (group gộp dùng textFinal của segment chính)
+  const textsOfGroup = (segId: string) => REAL_TEXT_FINALS[segId].slice(0, layouts.get(segId)!.length);
+  const firstChunkText = new Map(groups.map((g) => [g.segmentId, layouts.get(g.segmentId)![0]!.text] as const));
   const firstTexts = [...firstChunkText.values()];
   for (const a of firstTexts) {
     for (const b of firstTexts) {
@@ -680,12 +703,12 @@ describe("stage golden — 11 segments thật + textFinal lab (08a61737)", () =>
     return null;
   };
 
-  test("25 cues, ranh giới cue = ranh giới chunk, không đè chéo segment, flags CPS chỉ cue dày", async () => {
+  test("18 cues, ranh giới cue = ranh giới chunk, không đè chéo segment, flags CPS chỉ cue dày", async () => {
     replyFn = (_call, user) => {
       if (user.includes("[br]")) return SPLIT_INVALID;
       const segId = segOfChunks(user);
       if (!segId) throw new Error(`mock không map được segment cho prompt: ${user.slice(0, 80)}`);
-      return chunksOf(...REAL_TEXT_FINALS[segId]);
+      return chunksOf(...textsOfGroup(segId));
     };
     const ctx = await makeCtx({
       transcript: {
@@ -700,20 +723,21 @@ describe("stage golden — 11 segments thật + textFinal lab (08a61737)", () =>
     await buildSubtitlesStage.run(ctx);
 
     const artifact = await readArtifact();
-    expect(artifact.segments).toHaveLength(11);
-    expect(artifact.cues).toHaveLength(25); // cùng layout lab (chunk → mechanical)
+    expect(artifact.segments).toHaveLength(9); // tiny-segment merge: seg-004 + seg-008 về group trước
+    expect(artifact.segments.map((s) => s.id)).toEqual(groups.map((g) => g.segmentId));
+    expect(artifact.cues).toHaveLength(18); // cùng layout group (chunk → merge, lead-in gộp seg-001/seg-006)
     expect(artifact.cues.map((c) => c.id)).toEqual(
-      Array.from({ length: 25 }, (_, i) => `cue-${String(i + 1).padStart(3, "0")}`),
+      Array.from({ length: 18 }, (_, i) => `cue-${String(i + 1).padStart(3, "0")}`),
     );
 
-    // textFinal per cue khớp lab theo thứ tự; segment textFinal = join ' '
-    const expectedCueTexts = REAL_SEGMENTS.flatMap((s) => REAL_TEXT_FINALS[s.id]);
+    // textFinal per cue khớp lab theo thứ tự group; segment textFinal = join ' '
+    const expectedCueTexts = groups.flatMap((g) => textsOfGroup(g.segmentId));
     expect(artifact.cues.map((c) => c.text)).toEqual(expectedCueTexts);
     for (const seg of artifact.segments) {
-      expect(seg.textFinal).toBe(REAL_TEXT_FINALS[seg.id].join(" "));
+      expect(seg.textFinal).toBe(textsOfGroup(seg.id).join(" "));
     }
 
-    // Ranh giới cue = ranh giới chunk (split-first): cue cuối mỗi segment kết
+    // Ranh giới cue = ranh giới chunk (split-first): cue cuối mỗi group kết
     // thúc clause punctuation (cắt meaning-right của chunker)
     const zhSentenceEnd = /[。！？…；]$/;
     for (const seg of artifact.segments) {
@@ -727,9 +751,10 @@ describe("stage golden — 11 segments thật + textFinal lab (08a61737)", () =>
       expect(artifact.cues[i - 1].end).toBeLessThanOrEqual(artifact.cues[i].start);
     }
 
-    // Flags: chỉ 3 CPS_VIOLATION (term-dense thật, cps thực > 20); 0 flag khác
+    // Flags: chỉ 2 CPS_VIOLATION (term-dense thật, cps thực > 20 — dub-quality
+    // 10 merge khử 1 flag lab 04); 0 flag khác
     const flagged = artifact.cues.filter((c) => c.flags.length > 0);
-    expect(flagged).toHaveLength(3);
+    expect(flagged).toHaveLength(2);
     for (const cue of flagged) {
       expect(cue.flags).toEqual(["CPS_VIOLATION"]);
       const cps = charLen(cue.text) / Math.max(cue.end - cue.start, 0.001);
@@ -742,10 +767,12 @@ describe("stage golden — 11 segments thật + textFinal lab (08a61737)", () =>
       for (const line of cue.lines) expect(charLen(line)).toBeLessThanOrEqual(42);
     }
 
-    // vi.srt: 25 blocks
+    // vi.srt: 18 blocks
     const srt = await readSrt();
-    expect(srt).toContain("25\r\n");
-    expect(srt).toContain("00:00:59,590 --> 00:01:00,000"); // cue cuối [59.59 → 60]
-    expect(logs.some((l) => l.includes("mechanical fallback"))).toBe(true); // seg-010 split fail → mechanical
+    expect(srt).toContain("18\r\n");
+    expect(srt).toContain("00:00:57,510 --> 00:01:00,000"); // cue cuối [57.51 → 60]
+    // flagged ≤ FRAG_MERGED_MAX_CHARS skip resolve (dub-quality 10) — không còn
+    // đường mechanical trong fixture này
+    expect(logs.some((l) => l.includes("mechanical fallback"))).toBe(false);
   });
 });

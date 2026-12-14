@@ -12,7 +12,7 @@ import type { Transcript } from '@api/pipeline/types'
 import { DASHSCOPE_GATEWAY, fetchTranscriptionResult, getTask, normalizeTranscriptionResult, submitFileTranscription } from '@api/pipeline/providers/dashscope'
 
 const KEY = 'sk-test-key'
-const MODEL = DEFAULT_GLOBAL_CONFIG.transcribe.model
+const MODEL = DEFAULT_GLOBAL_CONFIG.asrProviders.entries[0]?.model ?? 'qwen-audio-3.1-asr-flash-filetrans'
 
 // ── submitFileTranscription — contract phase submit ─────────────────────────
 

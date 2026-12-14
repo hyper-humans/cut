@@ -40,7 +40,8 @@ export interface StageContext {
 	// Snapshot LÚC STAGE START — stage giữ nguyên giá trị tới khi xong (nguyên
 	// tắc 13 pipeline-step-spec). Ticket 05: `config` (project, materialized lúc
 	// tạo) là nguồn truth cho mọi giá trị pipeline; `global` CHỈ còn credentials
-	// (transcribe.apiKey) — llmProviders entries đi qua config.provider.
+	// (llmProviders + asrProviders entries) — LLM provider resolve sẵn qua
+	// config.provider, ASR entry tra từ global theo config.asrProviderName.
 	global: GlobalConfig
 	config: ResolvedProjectConfig
 	publishLog: (line: string) => void

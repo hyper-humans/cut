@@ -6,7 +6,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import * as path from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test'
 
-import { DEFAULT_GLOBAL_CONFIG, resolveProjectConfig, type ProviderEntry, type ResolvedProjectConfig } from '@api/config/global-config'
+import { DEFAULT_GLOBAL_CONFIG, resolveProjectConfig, type ResolvedProvider, type ResolvedProjectConfig } from '@api/config/global-config'
 import type { StageContext } from '@api/pipeline/engine'
 import type { Transcript } from '@api/pipeline/types'
 import { buildUserPrompt, chunkTranscriptByBudget, extractTermsStage, parseTermEntries } from '@api/pipeline/stages/extract-terms'
@@ -47,7 +47,7 @@ beforeEach(() => {
 	reply = () => ({ status: 500, body: 'no script' })
 })
 
-const entry = (): ProviderEntry => ({ name: 'mock', baseUrl, apiKey: 'k', model: 'm', concurrency: 2 })
+const entry = (): ResolvedProvider => ({ name: 'mock', baseUrl, apiKey: 'k', model: 'm', concurrency: 2 })
 
 const chat = (content: string) => ({ choices: [{ message: { role: 'assistant', content } }] })
 
@@ -74,7 +74,7 @@ const transcript = (segments: Array<{ text: string; id?: string }>): Transcript 
 })
 
 // Fixture resolve thật (ticket 05 — sections đầy đủ từ CODE defaults)
-const configOf = (provider: ProviderEntry | null): ResolvedProjectConfig => ({
+const configOf = (provider: ResolvedProvider | null): ResolvedProjectConfig => ({
 	...resolveProjectConfig(DEFAULT_GLOBAL_CONFIG, { config: null }),
 	providerName: provider?.name ?? null,
 	provider,
@@ -97,7 +97,7 @@ afterEach(async () => {
 	await rm(tempDir, { recursive: true, force: true })
 })
 
-async function makeCtx(opts: { transcript?: Transcript | 'missing'; extractTerms?: { tokenBudget: number; charsPerToken: number }; provider?: ProviderEntry | null } = {}): Promise<StageContext> {
+async function makeCtx(opts: { transcript?: Transcript | 'missing'; extractTerms?: { tokenBudget: number; charsPerToken: number }; provider?: ResolvedProvider | null } = {}): Promise<StageContext> {
 	const pid = '11111111-1111-4111-8111-111111111111'
 	const dir = path.join(tempDir, pid)
 	await mkdir(dir, { recursive: true })

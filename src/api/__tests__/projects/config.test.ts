@@ -130,7 +130,7 @@ describe('PATCH /api/projects/:id/config', () => {
 		// entry tồn tại → chấp nhận
 		await db.insert(appConfig).values({
 			id: 1,
-			data: { llmProviders: { entries: [{ name: 'p1', baseUrl: 'https://x/v1', apiKey: 'k', model: 'm', concurrency: 1 }] } }
+			data: { llmProviders: { entries: [{ name: 'p1', baseUrl: 'https://x/v1', apiKey: 'k', models: ['m'], concurrency: 1 }] } }
 		})
 		const res = await patch(pid, { providerName: 'p1' })
 		expect(res.status).toBe(200)
@@ -140,6 +140,46 @@ describe('PATCH /api/projects/:id/config', () => {
 		// explicit null (đặt lại "theo default global") vẫn hợp lệ dù default chưa set
 		const resNull = await patch(pid, { providerName: null })
 		expect(resNull.status).toBe(200)
+	})
+
+	test('modelName lạ so với models của entry → 400; ∈ models → 200', async () => {
+		const pid = await createProject()
+		await db.insert(appConfig).values({
+			id: 1,
+			data: {
+				llmProviders: {
+					entries: [{ name: 'p1', baseUrl: 'https://x/v1', apiKey: 'k', models: ['m-a', 'm-b'], concurrency: 1 }],
+					defaultName: 'p1'
+				}
+			}
+		})
+		// modelName không thuộc entry (kể cả khi providerName null — check theo
+		// providerName hiện tại của project / defaultName global) → 400
+		expect((await patch(pid, { modelName: 'nope-model' })).status).toBe(400)
+		// patch cùng lúc providerName + modelName — check theo entry patch trỏ tới
+		const resModel = await patch(pid, { providerName: 'p1', modelName: 'm-a' })
+		expect(resModel.status).toBe(200)
+		const resolved = (await resModel.json()) as { providerName: string | null; modelName: string | null }
+		expect(resolved.modelName).toBe('m-a')
+		// explicit null → resolve defaultModel/models[0] lúc stage chạy
+		expect((await patch(pid, { modelName: null })).status).toBe(200)
+	})
+
+	test('asrProviderName lạ (không có trong asrProviders.entries) → 400; tồn tại → 200', async () => {
+		const pid = await createProject()
+		expect((await patch(pid, { asrProviderName: 'nope' })).status).toBe(400)
+		await db.insert(appConfig).values({
+			id: 1,
+			data: {
+				asrProviders: {
+					entries: [{ name: 'asr-cn', kind: 'dashscope', apiKey: 'k', model: 'm2', gateway: 'https://dashscope.aliyuncs.com' }]
+				}
+			}
+		})
+		const res = await patch(pid, { asrProviderName: 'asr-cn' })
+		expect(res.status).toBe(200)
+		const resolved = (await res.json()) as { asrProviderName: string | null }
+		expect(resolved.asrProviderName).toBe('asr-cn')
 	})
 
 	test('sai kiểu giá trị → 400', async () => {

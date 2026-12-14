@@ -9,7 +9,11 @@
 // PENDING); gateway CN dashscope.aliyuncs.com từ chối 401 InvalidApiKey với
 // cùng key (request_id làm bằng chứng trong ticket comment). Spec §4.3 flag
 // "gateway host theo account console" — đây là host đã xác nhận. Key CN thì
-// flip hằng này về dashscope.aliyuncs.com (override test seam vẫn hoạt động).
+// set gateway trên entry asrProviders (override config, hết flip hằng tay).
+import type { AsrProviderEntry } from '../../config/global-config'
+import type { AsrAdapter, AsrHttpDeps, AsrUploadInput } from './asr'
+import { ensureUploadSize, uploadToLitterbox } from './litterbox'
+import { uploadToTmpfiles } from './tmpfiles'
 import { joinUrl } from './llm'
 import type { Transcript, TranscriptSegment, TranscriptWord } from '../types'
 
@@ -254,4 +258,59 @@ export function normalizeTranscriptionResult(provider: unknown, input: Normalize
 		})
 	}
 	return { language: input.language, duration: input.duration, segments }
+}
+
+// ── Adapter — đăng ký vào ASR_ADAPTERS (providers/asr.ts) ───────────────────
+// DashScope chỉ đọc file từ URL công khai → upload qua Litterbox + fallback
+// Tmpfiles (cascade thuộc adapter — provider khác nhận upload trực tiếp sẽ
+// implement khác, đây là lý do adapter phải là code riêng).
+
+// Gateway cho submit/poll: entry.gateway (config per entry) override mặc định
+// deps.dashscopeGateway (DASHSCOPE_GATEWAY).
+function gatewayFor(deps: AsrHttpDeps, entry: AsrProviderEntry): string {
+	return entry.gateway ?? deps.dashscopeGateway
+}
+
+async function uploadForDashscope(deps: AsrHttpDeps, input: AsrUploadInput): Promise<string> {
+	ensureUploadSize(input.sizeBytes)
+	try {
+		return await uploadToLitterbox({
+			fileName: input.fileName,
+			content: input.content,
+			url: deps.litterboxUrl,
+			fetchImpl: deps.fetchImpl
+		})
+	} catch (litterboxError) {
+		const litterboxMessage = litterboxError instanceof Error ? litterboxError.message : String(litterboxError)
+		input.publishLog(`litterbox hỏng (${litterboxMessage.slice(0, 160)}) — fallback tmpfiles.org`)
+		return await uploadToTmpfiles({
+			fileName: input.fileName,
+			content: input.content,
+			url: deps.tmpfilesUrl,
+			fetchImpl: deps.fetchImpl
+		}).catch((error) => {
+			const tmpfilesMessage = error instanceof Error ? error.message : String(error)
+			throw new Error(
+				`Tmpfiles upload (fallback) — Litterbox đã hỏng trước: ${litterboxMessage.slice(0, 120)} / ${tmpfilesMessage.slice(0, 120)}`
+			)
+		})
+	}
+}
+
+export const dashscopeAsrAdapter: AsrAdapter = {
+	kind: 'dashscope',
+	upload: (deps, _entry, input) => uploadForDashscope(deps, input),
+	submit: (deps, entry, input) =>
+		submitFileTranscription({
+			gateway: gatewayFor(deps, entry),
+			apiKey: entry.apiKey,
+			model: entry.model,
+			fileUrl: input.fileUrl,
+			language: input.language,
+			fetchImpl: deps.fetchImpl
+		}),
+	getTask: (deps, entry, taskId) =>
+		getTask({ gateway: gatewayFor(deps, entry), apiKey: entry.apiKey, taskId, fetchImpl: deps.fetchImpl }),
+	fetchResult: (deps, _entry, url) => fetchTranscriptionResult({ url, fetchImpl: deps.fetchImpl }),
+	normalize: normalizeTranscriptionResult
 }

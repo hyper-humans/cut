@@ -47,6 +47,7 @@ import {
   POLISH_MAX_FIT_ATTEMPTS,
   SYSTEM_PROMPT as POLISH_SYSTEM_PROMPT,
   buildPolishBatchPrompt,
+  buildPolishCompressPrompt,
   buildPolishRetryPrompt,
   buildPolishTrimPrompt,
   parsePolishChunks,
@@ -54,9 +55,11 @@ import {
   type PolishChunk,
 } from "../pure/polish-prompt";
 import { serializeViSrt } from "../pure/serialize-srt";
+import { groupTinySegments, mergeGroupSegments } from "../pure/segment-merge";
 import {
   applyLlmSplit,
   chunkZhSegment,
+  FRAG_MERGED_MAX_CHARS,
   mechanicalSplitChunk,
   mergeShortChunks,
   synthesizeWords,
@@ -80,6 +83,11 @@ import { findTermHits } from "./translate";
 // LLM split call.
 const LLM_SHAPE_ATTEMPTS = 2;
 
+// Headroom giữa budget polish và ceiling display (2×maxCharsPerLine): LLM đếm
+// ký tự vụng về (dấu tiếng Việt) — target 78 để overshoot thực tế còn ≤ 84,
+// guard ceiling không HALT vì vụt 1 ký tự (case thật seg-039: 85/84 vòng 2).
+const POLISH_BUDGET_HEADROOM = 8;
+
 // ── Shapes ──────────────────────────────────────────────────────────────────
 
 // 1 cue draft sau polish — đầu vào của timing (phase trước đó chỉ định hình
@@ -94,10 +102,13 @@ interface CueDraft {
 // 1 segment chuẩn bị build — chunk resolution xong trước polish
 interface SegmentBuild {
   segmentId: string;
+  // segment ảo sau tiny-segment merge (segment-merge — dub-quality 10): input
+  // chunking + nguồn words cho resolveOverCapChunk
+  source: TranscriptSegment;
   zhText: string; // nguyên văn — polish prompt + term hits
   literal: string; // đã NFC + collapse whitespace — draft cho polish
   timeBudget: number; // speech window giây — word đầu .start → word cuối .end
-  chunks: ZhChunk[]; // đã resolve overCap (1 chunk = 1 cue)
+  chunks: ZhChunk[]; // đã resolve overCap + merge ngắn (1 chunk = 1 cue)
   textFinals: string[]; // polish output per chunk — fill ở phase polish
 }
 
@@ -214,7 +225,7 @@ export const buildSubtitlesStage: StageExecutor = {
     }
 
     const bySegmentId = new Map(transcript.segments.map((s) => [s.id, s]));
-    const builds: SegmentBuild[] = [];
+    const matched: TranscriptSegment[] = [];
     for (const seg of translation.segments) {
       const match = bySegmentId.get(seg.segmentId);
       if (!match) {
@@ -223,33 +234,56 @@ export const buildSubtitlesStage: StageExecutor = {
           `translation.json chứa segmentId lạ: ${seg.segmentId} — không khớp transcript.json (upstream anomaly)`,
         );
       }
-      const window = speechWindow(match);
-      builds.push({
-        segmentId: seg.segmentId,
-        zhText: match.text,
-        literal: normalizeText(seg.literal),
+      matched.push(match);
+    }
+    // Tiny-segment merge (dub-quality 10 — segment-merge): ASR cắt theo pause
+    // ("杀意归一。" thành segment riêng) → cue mảnh mất ngữ cảnh. Merge trước
+    // khi chunk để chunker/timing thấy 1 segment liền; literal vi hợp nhất
+    // join space theo group.
+    const literalById = new Map(
+      translation.segments.map((s) => [s.segmentId, s.literal] as const),
+    );
+    const groups = groupTinySegments(matched);
+    const builds: SegmentBuild[] = groups.map((group) => {
+      const source = mergeGroupSegments(group);
+      const window = speechWindow(source);
+      return {
+        segmentId: group.segmentId,
+        source,
+        zhText: source.text,
+        literal: normalizeText(
+          group.segments
+            .map((s) => literalById.get(s.id) ?? "")
+            .join(" "),
+        ),
         timeBudget: Math.max(0, window.end - window.start),
         chunks: [],
         textFinals: [],
-      });
-    }
+      };
+    });
 
-    // Chunker + resolve overCapNoPunct cho từng segment (thứ tự translation.json)
+    // Chunker + resolve overCapNoPunct cho từng build (thứ tự translation.json);
+    // merge chunk ngắn chạy SAU resolve (dub-quality 10): mảnh do LLM/mechanical
+    // split sinh ra cũng được ghép, không chỉ mảnh punct-cut ban đầu.
     for (const build of builds) {
-      const match = bySegmentId.get(build.segmentId)!;
       // Segment thiếu words[] → synthesizeWords (pattern VL — spec 03 điểm 1)
-      const words = (match.words ?? []).length > 0 ? match.words : synthesizeWords(match);
+      const words =
+        (build.source.words ?? []).length > 0
+          ? build.source.words
+          : synthesizeWords(build.source);
       if (words.length === 0) {
         throw stageError(
           "chunk",
           `segment ${build.segmentId} rỗng text và không có words — transcript.json anomaly`,
         );
       }
-      const source = { ...match, words };
-      const merged = mergeShortChunks(chunkZhSegment(source, chunkConstraints), chunkConstraints);
+      const source = { ...build.source, words };
       const resolved: ZhChunk[] = [];
-      for (const chunk of merged) {
-        if (chunk.overCapNoPunct) {
+      for (const chunk of chunkZhSegment(source, chunkConstraints)) {
+        // Flagged chunk ≤ FRAG_MERGED_MAX_CHARS bỏ qua split (LLM/mechanical):
+        // fragment merge phía sau gộp nó với neighbor cùng ngưỡng — split trước
+        // rồi merge ngược lại là đốt call LLM cho cùng 1 layout.
+        if (chunk.overCapNoPunct && charLen(chunk.text) > FRAG_MERGED_MAX_CHARS) {
           resolved.push(
             ...(await resolveOverCapChunk(
               chunk,
@@ -265,7 +299,7 @@ export const buildSubtitlesStage: StageExecutor = {
           resolved.push(chunk);
         }
       }
-      build.chunks = resolved;
+      build.chunks = mergeShortChunks(resolved, chunkConstraints);
     }
 
     // ── Phase polish (iterate-until-fit — spec 04) ──────────────────────────
@@ -284,7 +318,14 @@ export const buildSubtitlesStage: StageExecutor = {
           limiter.run(async () => {
             const polishChunks: PolishChunk[] = build.chunks.map((c) => ({
               text: c.text,
-              budgetVi: c.charBudgetVi,
+              // Clamp budget ở ceiling display trừ headroom (2×maxCharsPerLine − 8
+              // = 76): chunk gộp fragment (dub-quality 10) có window dài → budget
+              // cps×dur vượt 84 → LLM viết theo budget → vỡ maxLines 2 (guard
+              // HALT). Chunk bị clamp nhận hardCeiling — giấy phép NÉN trong prompt
+              // (ngoại lệ duy nhất của quality-first "đừng đốt ý": 1 cue ≤ 84 đọc
+              // được thắng cue flash mảnh và thắng phụ đề tràn màn hình).
+              budgetVi: Math.min(c.charBudgetVi, maxCueChars - POLISH_BUDGET_HEADROOM),
+              hardCeiling: c.charBudgetVi > maxCueChars - POLISH_BUDGET_HEADROOM,
             }));
             const hits: TermEntry[] = findTermHits(build.zhText, terms.entries);
             const input = {
@@ -355,6 +396,41 @@ export const buildSubtitlesStage: StageExecutor = {
               }
               return bestText;
             });
+
+            // Nén tập trung (dub-quality 10 vòng 3): batch nén hardCeiling không
+            // đủ với một số chunk — model giữ bản dài khuôn mẫu qua mọi attempt
+            // (case thật seg-001: 92–93/76 × 3 attempt). Call ĐƠN 1 chunk dồn
+            // toàn bộ ngữ cảnh cho việc nén; vẫn vượt → guard HALT phía dưới.
+            for (const [i, text] of best.entries()) {
+              const nfc = normalizeText(text);
+              if (charLen(nfc) <= maxCueChars) continue;
+              try {
+                const compress = await callLlmJson(entry, {
+                  system: POLISH_SYSTEM_PROMPT,
+                  user: buildPolishCompressPrompt({
+                    sourceLanguage: ctx.config.sourceLanguage,
+                    targetLanguage: ctx.config.targetLanguage,
+                    chunkZh: polishChunks[i].text,
+                    current: nfc,
+                    budget: maxCueChars - POLISH_BUDGET_HEADROOM,
+                  }),
+                  parse: (raw) => parsePolishChunks(raw, 1),
+                  label: `${build.segmentId}:compress:${i + 1}`,
+                  onLog: ctx.publishLog,
+                  maxAttempts: LLM_SHAPE_ATTEMPTS,
+                });
+                const compressed = normalizeText(compress.value[0] ?? "");
+                if (compressed.length > 0 && charLen(compressed) <= maxCueChars) {
+                  best[i] = compressed;
+                  ctx.publishLog(
+                    `polish: nén ${build.segmentId} chunk ${i + 1}: ${charLen(nfc)} → ${charLen(compressed)} ký tự`,
+                  );
+                }
+              } catch (error) {
+                const message = error instanceof Error ? error.message : String(error);
+                ctx.publishLog(`polish: nén ${build.segmentId} chunk ${i + 1} fail — ${message}`);
+              }
+            }
 
             // Guard ceiling 84 — vỡ maxLines 2 → stage error rõ ràng (LLM
             // anomaly; KHÔNG im lặng sinh cue 3 dòng)

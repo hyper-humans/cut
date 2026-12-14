@@ -56,11 +56,11 @@ describe('PUT /api/config', () => {
 
 	test('2 PUT liên tiếp merge chồng nhau, không mất data lần trước', async () => {
 		await put({ demux: { maxDuration: 100 } })
-		const res = await put({ demux: { maxDuration: 200 }, tts: { defaultVoice: 'hub:custom' } })
+		const res = await put({ demux: { maxDuration: 200 }, voices: { defaultVoice: 'hub:custom' } })
 		expect(res.status).toBe(200)
-		const merged = (await res.json()) as { demux: { maxDuration: number }; tts: { defaultVoice: string } }
+		const merged = (await res.json()) as { demux: { maxDuration: number }; voices: { defaultVoice: string } }
 		expect(merged.demux.maxDuration).toBe(200)
-		expect(merged.tts.defaultVoice).toBe('hub:custom')
+		expect(merged.voices.defaultVoice).toBe('hub:custom')
 	})
 
 	test('sai kiểu giá trị → 400 (validate thủ công — Elysia 1.4 lenient không 400 nổi)', async () => {
@@ -76,15 +76,20 @@ describe('PUT /api/config', () => {
 
 	test('entry llmProviders thiếu field bắt buộc → 400', async () => {
 		const res = await put({
-			llmProviders: { entries: [{ name: 'p1', baseUrl: 'https://x/v1', model: 'm', concurrency: 2 }] } // thiếu apiKey
+			llmProviders: { entries: [{ name: 'p1', baseUrl: 'https://x/v1', models: ['m'], concurrency: 2 }] } // thiếu apiKey
 		})
 		expect(res.status).toBe(400)
+		// models rỗng cũng 400 (schema minItems 1)
+		const res2 = await put({
+			llmProviders: { entries: [{ name: 'p1', baseUrl: 'https://x/v1', apiKey: 'k', models: [], concurrency: 2 }] }
+		})
+		expect(res2.status).toBe(400)
 	})
 
 	test('defaultName lạ (không khớp entry nào sau merge) → 400, không lưu', async () => {
 		expect((await put({ llmProviders: { defaultName: 'ghost' } })).status).toBe(400)
 		// sau merge vẫn lạ (entries trống) → 400
-		expect((await put({ llmProviders: { entries: [{ name: 'p1', baseUrl: 'https://x/v1', apiKey: 'k', model: 'm', concurrency: 1 }] } })).status).toBe(200)
+		expect((await put({ llmProviders: { entries: [{ name: 'p1', baseUrl: 'https://x/v1', apiKey: 'k', models: ['m'], concurrency: 1 }] } })).status).toBe(200)
 		expect((await put({ llmProviders: { defaultName: 'ghost' } })).status).toBe(400)
 		// defaultName khớp entry đã lưu → 200
 		expect((await put({ llmProviders: { defaultName: 'p1' } })).status).toBe(200)
@@ -130,13 +135,13 @@ describe('PUT /api/config', () => {
 		}
 		await mkdir(path.join(tempDir, victim.id), { recursive: true })
 		try {
-			const res = await put({ tts: { defaultVoice: 'hub:new-voice' }, demux: { maxDuration: 600 } })
+			const res = await put({ voices: { defaultVoice: 'hub:new-voice' }, demux: { maxDuration: 600 } })
 			expect(res.status).toBe(200)
 
 			// global thực sự đổi (PUT vẫn có tác dụng cho defaults MỚI)
 			const res2 = await api.handle(new Request('http://localhost/api/config'))
-			const global = (await res2.json()) as { tts: { defaultVoice: string }; demux: { maxDuration: number } }
-			expect(global.tts.defaultVoice).toBe('hub:new-voice')
+			const global = (await res2.json()) as { voices: { defaultVoice: string }; demux: { maxDuration: number } }
+			expect(global.voices.defaultVoice).toBe('hub:new-voice')
 			expect(global.demux.maxDuration).toBe(600)
 
 			// project đã tồn tại: config NGUYÊN VẸN — snapshot lúc tạo không bị đụng
@@ -164,7 +169,7 @@ describe('PUT /api/config', () => {
 		process.env.PROJECTS_DIR = tempDir
 		let newId: string | null = null
 		try {
-			const res = await put({ tts: { defaultVoice: 'hub:new-defaults' }, mux: { volumeVocal: 0.66 } })
+			const res = await put({ voices: { defaultVoice: 'hub:new-defaults' }, mux: { volumeVocal: 0.66 } })
 			expect(res.status).toBe(200)
 
 			// Project MỚI qua POST /api/projects — materialize FULL defaults MỚI lúc tạo

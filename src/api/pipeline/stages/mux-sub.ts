@@ -1,13 +1,15 @@
 // Stage mux_sub (pipeline-step-spec §4.7 — ticket 08): muted.mp4 + original.wav
 // + vi.srt + subtitles.style → sub.mp4. 1 invocation ffmpeg DUY NHẤT: decode
 // muted.mp4, `-vf subtitles=vi.srt:force_style=...` (libass burn lúc encode) +
-// original.wav làm audio, encode video/audio một lượt. Encode params HẰNG SỐ
-// Phụ lục A: libx264 CRF 18 preset medium yuv420p (giữ resolution + fps nguồn),
-// +faststart; AAC LC 192 kb/s 48 kHz stereo. Phase `encode` duy nhất; progress
-// qua `-progress pipe:1`. ffmpeg chạy với cwd = project dir (filename phụ đề
-// RELATIVE — tránh escape path tuyệt đối của libass filter, an toàn cross-
-// platform với Windows drive-letter). Pure builders export cho golden test +
-// reuse bởi mux_dub (tự burn cùng params).
+// original.wav làm audio, encode video/audio một lượt. style.backdropBlur > 0 →
+// burn chuyển sang filter_complex backdrop blur (buildBackdropFilterChain —
+// maskedmerge 3-input). Encode params HẰNG SỐ Phụ lục A: libx264 CRF 18 preset
+// medium yuv420p (giữ resolution + fps nguồn), +faststart; AAC LC 192 kb/s
+// 48 kHz stereo. Phase `encode` duy nhất; progress qua `-progress pipe:1`.
+// ffmpeg chạy với cwd = project dir (filename phụ đề RELATIVE — tránh escape
+// path tuyệt đối của libass filter, an toàn cross-platform với Windows
+// drive-letter). Pure builders export cho golden test + reuse bởi mux_dub
+// (tự burn cùng params).
 import { rm } from 'node:fs/promises'
 
 import {
@@ -67,6 +69,53 @@ export function buildSubtitlesVf(srtName: string, style: SubtitleStyle): string 
 	return `subtitles=${srtName}:force_style='${buildForceStyle(style)}'`
 }
 
+// ── Backdrop blur — nền mờ phía sau cue (style.backdropBlur > 0) ─────────────
+// Khối mờ just-fit theo text: libass BorderStyle=4 vẽ hộp nền đúng theo extents
+// từng cue (tự đổi size theo số dòng, tự on/off theo timing cue) — lấy hộp đó
+// làm mask rồi ghép blur qua maskedmerge, chữ render nét đè lên trên. Mask sinh
+// từ pass subs riêng trên nền ĐEN: drawbox tô đen cả khung (diệt nội dung video,
+// giữ timestamps/SAR nguồn) + subs màu trắng opaque → luma hộp 235 vs nền 16 →
+// threshold lut về 0/255 (yuva không dùng được — vf_subtitles không ghi alpha).
+//
+// Graph video 3 nhánh, kết thúc [vout] (reuse bởi mux_dub — gộp chung
+// filter_complex với audio mix):
+//   [0:v]split=3[b1][b2][b3]; [b1]gblur; [b2]đen + subs hộp trắng → mask;
+//   [b3][blur][mask]maskedmerge + subs text nét → [vout]
+
+// Padding hộp quanh text (đơn vị PlayRes libass — đi qua Outline của pass hộp)
+export const BACKDROP_BOX_PAD = 8
+// Feather mép mask (px boxblur sau threshold) — mép khối mờ dần mềm
+export const BACKDROP_FEATHER = 8
+
+// force_style pass HỘP: cùng FontName/FontSize/MarginV/Alignment với pass text
+// để hộp ôm đúng layout (wrap khớp từng dòng); màu TRẮNG OPAQUE cứng (luma mask
+// — màu text config không vào đây); Outline = padding hộp; Shadow=0, Blur bỏ.
+export function buildBackdropBoxStyle(style: SubtitleStyle): string {
+	const parts: string[] = []
+	if (style.fontName !== '') parts.push(`FontName=${escapeFilterValue(style.fontName)}`)
+	parts.push(`FontSize=${formatNum(style.fontSize)}`)
+	parts.push(`Outline=${formatNum(BACKDROP_BOX_PAD)}`)
+	parts.push('BorderStyle=4')
+	parts.push('Shadow=0')
+	parts.push('Alignment=2')
+	parts.push(`MarginV=${formatNum(style.marginV)}`)
+	parts.push('PrimaryColour=&H00FFFFFF')
+	parts.push('OutlineColour=&H00FFFFFF')
+	parts.push('BackColour=&H00FFFFFF')
+	return parts.join(',')
+}
+
+// Graph video backdrop blur — chuỗi filter_complex, output [vout]. Label prefix
+// `bdb` tránh đụng label audio graph của mux_dub ([voc]/[bg]/[aout]).
+export function buildBackdropFilterChain(srtName: string, style: SubtitleStyle): string {
+	return [
+		'[0:v]split=3[bdb1][bdb2][bdb3]',
+		`[bdb1]gblur=sigma=${formatNum(style.backdropBlur)}[bdbblur]`,
+		`[bdb2]drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill,subtitles=${srtName}:force_style='${buildBackdropBoxStyle(style)}',extractplanes=y,lut='if(gt(val,128),255,0)',boxblur=${formatNum(BACKDROP_FEATHER)}[bdbmask]`,
+		`[bdb3][bdbblur][bdbmask]maskedmerge,subtitles=${srtName}:force_style='${buildForceStyle(style)}'[vout]`
+	].join(';')
+}
+
 // ── Args builder — golden test chốt literal ──────────────────────────────────
 
 export interface MuxSubArgsInput {
@@ -78,6 +127,23 @@ export interface MuxSubArgsInput {
 }
 
 export function buildMuxSubArgs(input: MuxSubArgsInput): string[] {
+	// Backdrop blur bật → burn qua filter_complex (maskedmerge 3-input không nằm
+	// được trong -vf đơn); sigma 0 → path -vf cũ giữ nguyên literal.
+	if (input.style.backdropBlur > 0) {
+		return [
+			'-y',
+			'-i', input.mutedPath,
+			'-i', input.wavPath,
+			'-filter_complex', buildBackdropFilterChain(input.srtName, input.style),
+			'-map', '[vout]',
+			'-map', '1:a:0',
+			...VIDEO_BURN_ARGS,
+			...CONTAINER_MP4_ARGS,
+			...AUDIO_AAC_ARGS,
+			'-progress', 'pipe:1',
+			input.outPath
+		]
+	}
 	return [
 		'-y',
 		'-i', input.mutedPath,

@@ -62,6 +62,17 @@ export const MAX_ZH_CHARS_PER_CUE = 19
 // cps 20 = ngưỡng flag ⟹ fit ⟺ đọc kịp SDH; charting update post-ship 2026-12-13)
 export const CHAR_BUDGET_FACTOR = 1.0
 
+// Fragment merge (dub-quality 10 — pattern VL fill-to-line): chunk zh mảnh là
+// cue cụt ngữ nghĩa dù duration đạt minCueDuration ("可是现在。" 1.7s vẫn cụt —
+// ASR cắt theo pause). Hardcode Phụ lục A, không config.
+export const SHORT_CHUNK_CHARS = 8 // ≤ 8 ký tự zh (kể cả punctuation) = mảnh
+// Cap ghép mảnh với neighbor — MỘT cap cho mọi vị trí (lead-in đầu segment hay
+// mid/tail): 22/26 ban đầu còn chừa lại 3 fragment thật project 833893c4 (tổng
+// 24–27: "轰的一声，"+19, "而另一边，"+22, lead 21+tail 5). 28 zh ≈ 123 vi
+// pessimistic (ratio 4.38 term-dense) nhưng bản dịch cue này ngắn gọn hơn hẳn
+// và budget polish (cps × dur) re-enforce hiển thị thật.
+export const FRAG_MERGED_MAX_CHARS = 28
+
 const EPS = 1e-9
 
 // Tầng punct — dùng cho greedy cut eligibility + isPunctOnly (greedy đóng tại
@@ -276,6 +287,10 @@ export function mechanicalSplitChunk(
 const isTiny = (chunk: ZhChunk, constraints: ChunkConstraints): boolean =>
 	chunk.window.end - chunk.window.start < constraints.minCueDuration - EPS
 
+// Chunk mảnh về chars — độc lập với duration (khác isTiny): cue cụt ngữ nghĩa
+// dù speech đủ chậm ("可是现在。" 1.7s vẫn cụt)
+const isShort = (chunk: ZhChunk): boolean => charLen(chunk.text) <= SHORT_CHUNK_CHARS
+
 const isPunctOnly = (text: string): boolean =>
 	[...text.normalize('NFC')].length > 0 && [...text.normalize('NFC')].every((ch) => ZH_PUNCT.has(ch))
 
@@ -291,9 +306,19 @@ function mergeTwo(a: ZhChunk, b: ZhChunk, constraints: ChunkConstraints): ZhChun
 	}
 }
 
-const mergedOk = (a: ZhChunk, b: ZhChunk, constraints: ChunkConstraints): boolean =>
-	charLen(a.text) + charLen(b.text) <= MAX_ZH_CHARS_PER_CUE &&
-	b.window.end - a.window.start <= constraints.maxCueDuration + EPS
+const mergedOk = (a: ZhChunk, b: ZhChunk, constraints: ChunkConstraints): boolean => {
+	if (b.window.end - a.window.start > constraints.maxCueDuration + EPS) return false
+	const total = charLen(a.text) + charLen(b.text)
+	if (total <= MAX_ZH_CHARS_PER_CUE) return true
+	// Fragment slack (dub-quality 10): 1 trong 2 chunk mảnh (≤ SHORT_CHUNK_CHARS)
+	// được ghép tới FRAG_MERGED_MAX_CHARS. Merge không làm cps vượt quá trung
+	// bình trọng số theo duration của 2 chunk gốc, và budget merged = cps × dur
+	// (mergeTwo) re-enforce hiển thị.
+	return (
+		Math.min(charLen(a.text), charLen(b.text)) <= SHORT_CHUNK_CHARS &&
+		total <= FRAG_MERGED_MAX_CHARS
+	)
+}
 
 export function mergeShortChunks(chunks: readonly ZhChunk[], constraints: ChunkConstraints): ZhChunk[] {
 	const result: ZhChunk[] = []
@@ -315,6 +340,20 @@ export function mergeShortChunks(chunks: readonly ZhChunk[], constraints: ChunkC
 		}
 		// vẫn tiny (chunk cuối, hoặc merge kế thất bại vì caps) → lùi về trước
 		if (isTiny(c, constraints) && result.length > 0) {
+			const prev = result[result.length - 1]
+			if (mergedOk(prev, c, constraints)) {
+				result[result.length - 1] = mergeTwo(prev, c, constraints)
+				continue
+			}
+		}
+		// Fragment merge (dub-quality 10): chunk mảnh về chars → merge KẾ trước
+		// (đọc tiếp tự nhiên — VL fill-to-line), hết → lùi về TRƯỚC
+		while (isShort(c) && idx + 1 < chunks.length) {
+			if (!mergedOk(c, chunks[idx + 1], constraints)) break
+			c = mergeTwo(c, chunks[idx + 1], constraints)
+			idx++
+		}
+		if (isShort(c) && result.length > 0) {
 			const prev = result[result.length - 1]
 			if (mergedOk(prev, c, constraints)) {
 				result[result.length - 1] = mergeTwo(prev, c, constraints)

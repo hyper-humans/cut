@@ -56,6 +56,10 @@ export interface SubtitleStyle {
 	marginV: number
 	primaryColour: string
 	outlineColour: string
+	// Backdrop blur — sigma gblur nền video phía sau cue (khối mask BorderStyle=4
+	// của libass, just-fit theo text, chỉ hiện khi cue hiển thị). 0 = tắt (burn
+	// -vf đơn giản như cũ). Khác `blur`: đó là làm mềm cạnh CHỮ, không đụng nền.
+	backdropBlur: number
 }
 
 // Project config (pipeline-step-spec §3) — CHỈ fields định sẵn, không generic
@@ -68,7 +72,13 @@ export interface SubtitleStyle {
 export interface ProjectConfigData {
 	sourceLanguage?: string | null
 	targetLanguage?: string | null
+	// Provider entry LLM trong Global config; model cụ thể chọn qua modelName
+	// (null → defaultModel global / models[0] của entry lúc resolve)
 	providerName?: string | null
+	modelName?: string | null
+	// ASR provider entry trong Global config — credentials global-only, entry
+	// tra từ global lúc stage transcribe chạy
+	asrProviderName?: string | null
 	voice?: string | null
 	stylePrompt?: string | null
 	outputs?: { subtitles?: boolean | null; dub?: boolean | null }
@@ -81,8 +91,9 @@ export interface ProjectConfigData {
 	// ── Sections pipeline materialized từ global lúc tạo (ticket 05) ──
 	demux?: { maxDuration?: number }
 	separate?: { model?: string; device?: string }
-	// KHÔNG có apiKey — credential stays global-only, resolve lúc stage chạy
-	transcribe?: { model?: string; pollIntervalMs?: number; timeoutMs?: number }
+	// KHÔNG apiKey/model — credential + model ASR tra từ asrProviders lúc chạy
+	// (legacy row còn transcribe.model materialized — resolve bỏ qua)
+	transcribe?: { pollIntervalMs?: number; timeoutMs?: number }
 	extractTerms?: { tokenBudget?: number; charsPerToken?: number }
 	subtitles?: { constraints?: Record<string, SubtitleConstraint>; style?: SubtitleStyle }
 	dubPlan?: { minUnitDur?: number; maxMergeGap?: number; cpsTTS?: Record<string, number> }

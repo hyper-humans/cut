@@ -3,7 +3,7 @@
 // 11 stage + 2 gate + edges, gate chắn edge theo GATE_ON_EDGES — gate KHÔNG
 // vẽ node riêng, gộp vào step ngay trước: termbase → extract_terms, subs →
 // build_subtitles). Đổi đồ thị bên server phải cập nhật tương ứng. Layout =
-// prototype variant A đã duyệt: node 88×40, 3 hàng (sub / main / dub), 10 cột
+// prototype variant A đã duyệt: node 106×40, 3 hàng (sub / main / dub), 10 cột
 // — mux_sub cột 6 hàng sub; dub chain cột 6–9 hàng dub (fan-out ngay sau
 // build_subtitles); edge mux_sub → mux_dub có điều kiện (outputs.subtitles).
 export interface StageMeta {
@@ -180,7 +180,7 @@ export interface DagLayout {
 }
 
 export function dagLayout(): DagLayout {
-	const w = 88
+	const w = 106
 	const h = 40
 	const gx = 14
 	const colX = (col: number) => 10 + col * (w + gx)

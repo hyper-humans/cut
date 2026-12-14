@@ -43,7 +43,7 @@ src/
     files/              # feature folder — đối xứng 1:1 với src/api/files/
     projects/           # feature folder — đối xứng 1:1 với src/api/projects/
     components/         # shared React components (app-header, icon)
-      ui/               # dumb reusable primitives (button, input, modal)
+      ui/               # dumb reusable primitives (button, input, select, modal)
     shared/             # web-side shared: api-client (1 Eden instance duy nhất) + format.ts
 drizzle/                # versioned migrations (drizzle-kit), committed cùng meta/
 dist/                   # build output (gitignored): web/ + server/server
@@ -88,8 +88,13 @@ src/api/config/
   index.ts            # plugin module
   get.ts  put.ts      # GET/PUT /api/config — PUT KHÔNG đụng project nào (ticket 05:
                       # global config chỉ là default template cho project MỚI)
+  piper-voices.ts     # GET /api/config/piper-voices — tra cứu PiperHub catalog cho
+                      # Settings (deep import pipertts piperhub — chỉ đọc metadata,
+                      # KHÔNG tải model voice; network fail → 502)
   global-config.ts    # core — DEFAULT_GLOBAL_CONFIG sống trong code, đọc app_config lúc gọi
-                      # (không cache), deepMergeConfig, resolveProvider strict (providerName lạ → throw),
+                      # (không cache), legacy normalize row shape cũ lúc đọc (không migration),
+                      # deepMergeConfig, resolveProvider strict (providerName/modelName lạ →
+                      # throw — trả ResolvedProvider = entry + model đã chọn), resolveAsrProvider,
                       # resolveProjectConfig — project fields + sections CHỈ từ project row
                       # (legacy row thiếu → default CODE), global param chỉ còn credentials
   project-config.ts   # core — validateProjectConfigPatch + mergeProjectConfig
@@ -133,6 +138,7 @@ src/web/routes/       # chỉ route files thật — generator chỉ quét route
   __root.tsx          # root route (framework-mandated name) — layout: AppHeader + <Outlet/>
   index.tsx           # home route
   files.tsx           # /files — shim import FilesPage từ ../files/
+  settings.tsx        # /settings — shim import SettingsPage từ ../settings/
   projects.$projectId.tsx  # /projects/$projectId — shim (tên file generator quy ước — exemption như __root.tsx)
 src/web/files/        # api-client.ts (functions + derived types), files-page, file-grid,
                       # file-list, file-thumbnail, files-rail, play-modal, use-files-data
@@ -145,12 +151,20 @@ src/web/projects/     # api-client.ts (createProjectUpload — XHR duy nhất + 
                       # thumbnail-pipeline, use-projects-data, use-project-detail,
                       # use-pipeline-events (SSE EventSource — exception không qua Eden)
 src/web/components/   # app-header.tsx (rendered by __root.tsx), icon.tsx
-  ui/                 # button, input, modal — route code compose primitives,
+  ui/                 # button, input, select, modal — route code compose primitives,
                       # không restyle raw elements
 src/web/shared/
   api-client.ts       # đúng 1 instance treaty<App>(window.location.origin) — feature
                       # api-client giữ functions + derived types, import client từ đây
+  global-config.ts    # getGlobalConfig + derived types GlobalConfigData/sections — dùng chéo
+                      # settings + projects right-panel (PATCH config selects), nằm shared/
+                      # theo rule helper ≥ 2 features
   format.ts           # formatSize / formatDate / formatDuration... — dùng chéo cả 2 features
+src/web/settings/     # feature /settings — quản lý Global config (đối xứng 1:1 src/api/config/):
+                      # api-client.ts (putGlobalConfig + listPiperVoices — tra cứu catalog),
+                      # settings-page, llm-providers-section, asr-providers-section,
+                      # voices-section (+ CatalogModal PiperHub), settings-ui (SectionCard/
+                      # Field/StatusBanner). Mỗi section edit local + PUT riêng partial section.
 ```
 
 ## Placement rules
@@ -243,15 +257,15 @@ src/api/pipeline/
   summary.ts                        # core — pipeline summary per project cho list badge
   events.ts  spawn.ts  sweep.ts  types.ts
   stages/                           # 11 executors + registry.ts
-  pure/                             # 14 pure planners + prompt modules
+  pure/                             # 15 pure planners + prompt modules
   providers/                        # external HTTP adapters
 ```
 
 - **Core runtime (root)**: `engine.ts` (evaluate v2, dispatch, re-run/invalidation reset EAGER qua export chung `resetSubtreeAndRun`, gate plumbing, activeRuns — 1 Run active per project), `graph.ts` (11 stage snake_case + edges + đường đi active theo config + subtree walk `downstreamOf` cho reset), `artifacts.ts` (path helpers theo layout project dir + read/write JSON generic + xoá artifact/dir cho reset), `events.ts` (event bus in-memory per project, ring buffer 1000 events), `spawn.ts` (wrapper `Bun.spawn`: per-line log callback, timeout SIGTERM→SIGKILL, `-progress` parse, `runFfmpeg` prefix quiet chung, `killByPid`), `sweep.ts` (startup sweep), `types.ts` (shapes artifact chốt cứng + `GateId` + guard dùng chung — `isPlainObject` đã rời sang `shared/json.ts`).
 - **`stages/`**: executors mirror stageId + `registry.ts` (`STAGE_EXECUTORS` — object mutable có chủ ý, test seam).
-- **`pure/`**: pure planners + prompt modules — `zh-chunk.ts` (chunker split-first: cắt timeline tiếng nguồn zh thành chunks cue-sized theo punct tiers + caps kép, mapping wordRange by construction; `applyLlmSplit`/`mechanicalSplitChunk`/`mergeShortChunks`/`synthesizeWords`), `zh-split-prompt.ts` (prompt LLM split `[br]` 2 phương án cho chunk overCapNoPunct — pattern VideoLingo), `polish-prompt.ts` (batch prompt iterate-until-fit 1 segment = 1 call: tươi → feedback số đo → trim-style; `parsePolishChunks` shape nghiêm), `cue-timing.ts` (timing v2 word-anchored + chống đè toàn cục: danh sách cue toàn cục, `end = min(base, ceiling)` với ceiling gồm `startCueKếToànCục − gap`; flags per cue, `speechWindow` dùng chung build_subtitles + dub_plan), `line-split.ts` (line split 4 tầng + `charLen` NFC), `serialize-srt.ts` (vi.srt — có consumer ngoài pipeline: gates routes; vẫn `pure/` vì là domain logic của pipeline), `dub-plan.ts` / `dub-fit.ts` / `dub-tts.ts` (pure planners/decisions của dub chain), `language-display-name.ts` (ISO → tên ngôn ngữ tự nhiên cho prompt — module dùng chung translate/polish), `hanviet-policy.ts` + `free-translation-rules.ts` (prompt modules port verbatim từ creator — Hán Việt Policy zh→vi + 3-rule Free Translation, text benchmark không sửa chữ; consumers: extract_terms/translate/build_subtitles). DP cue-split write-to-fit trên bản dịch đã XOÁ (build-subtitles-refactor 07 — paradigm split-first: ranh giới cue quyết trên timeline zh trước khi polish). Collision tên với `stages/` (`dub-fit`, `dub-plan`, `dub-tts`) giải bằng vai trò path: `pure/dub-fit.ts` = algorithm, `stages/dub-fit.ts` = executor.
-- **`providers/`**: external HTTP adapters — `llm.ts` (adapter OpenAI-compatible + concurrency limiter + retry + `joinUrl`), `dashscope.ts` + `litterbox.ts` + `tmpfiles.ts` (ASR cloud — upload Litterbox chính, Tmpfiles fallback khi Litterbox chặn IP: retention 60 phút, max 100 MB).
-- Config service không nằm pipeline — toàn bộ ở module `config/` (`global-config.ts` + `project-config.ts`); pipeline import nó theo dependency rule core→core. **Ticket 05 (pipeline-run-controls)**: global config là DEFAULT TEMPLATE — lúc tạo project, `materializeProjectConfig` snapshot ĐẦY ĐỦ defaults lên `projects.config` (mọi section pipeline TRỪ credentials: `transcribe.apiKey` + `llmProviders` không bao giờ lên project); pipeline resolve config CHỈ từ project row (đổi global sau tạo không đụng project đã tồn tại — PUT global không evaluate project nào, config sweep toàn project đã xoá); stage executors đọc mọi giá trị pipeline từ `ctx.config`, `ctx.global` chỉ còn `transcribe.apiKey` (provider entries đi qua `config.provider`).
+- **`pure/`**: pure planners + prompt modules — `zh-chunk.ts` (chunker split-first: cắt timeline tiếng nguồn zh thành chunks cue-sized theo punct tiers + caps kép, mapping wordRange by construction; `applyLlmSplit`/`mechanicalSplitChunk`/`mergeShortChunks`/`synthesizeWords`), `zh-split-prompt.ts` (prompt LLM split `[br]` 2 phương án cho chunk overCapNoPunct — pattern VideoLingo), `segment-merge.ts` (dub-quality 10: gộp segment ASR mảnh ≤ 8 ký tự zh vào segment kề trong gap ≤ 1.0s trước khi chunk — ASR cắt theo pause sinh cue mảnh mất ngữ cảnh như "杀意归一。"; build_subtitles hợp nhất literal vi theo group join space), `polish-prompt.ts` (batch prompt iterate-until-fit 1 segment = 1 call: tươi → feedback số đo → trim-style; `parsePolishChunks` shape nghiêm), `cue-timing.ts` (timing v2 word-anchored + chống đè toàn cục: danh sách cue toàn cục, `end = min(base, ceiling)` với ceiling gồm `startCueKếToànCục − gap`; flags per cue, `speechWindow` dùng chung build_subtitles + dub_plan), `line-split.ts` (line split 4 tầng + `charLen` NFC), `serialize-srt.ts` (vi.srt — có consumer ngoài pipeline: gates routes; vẫn `pure/` vì là domain logic của pipeline), `dub-plan.ts` / `dub-fit.ts` / `dub-tts.ts` (pure planners/decisions của dub chain), `language-display-name.ts` (ISO → tên ngôn ngữ tự nhiên cho prompt — module dùng chung translate/polish), `hanviet-policy.ts` + `free-translation-rules.ts` (prompt modules port verbatim từ creator — Hán Việt Policy zh→vi + 3-rule Free Translation, text benchmark không sửa chữ; consumers: extract_terms/translate/build_subtitles). DP cue-split write-to-fit trên bản dịch đã XOÁ (build-subtitles-refactor 07 — paradigm split-first: ranh giới cue quyết trên timeline zh trước khi polish). Collision tên với `stages/` (`dub-fit`, `dub-plan`, `dub-tts`) giải bằng vai trò path: `pure/dub-fit.ts` = algorithm, `stages/dub-fit.ts` = executor.
+- **`providers/`**: external HTTP adapters — `asr.ts` (registry `ASR_ADAPTERS` kind→adapter + interface trọn vòng đời upload→submit→poll→download→normalize; mỗi ASR provider 1 adapter code riêng — thêm provider = viết adapter + thêm `AsrProviderKind`, không thể chỉ thêm entry config), `llm.ts` (adapter OpenAI-compatible + concurrency limiter + retry + `joinUrl` — nhận ResolvedProvider), `dashscope.ts` (adapter DashScope filetrans + `dashscopeAsrAdapter`: upload Litterbox chính, Tmpfiles fallback khi Litterbox chặn IP: retention 60 phút, max 100 MB), `litterbox.ts` + `tmpfiles.ts` (upload hosts).
+- Config service không nằm pipeline — toàn bộ ở module `config/` (`global-config.ts` + `project-config.ts`); pipeline import nó theo dependency rule core→core. **Ticket 05 (pipeline-run-controls)**: global config là DEFAULT TEMPLATE — lúc tạo project, `materializeProjectConfig` snapshot ĐẦY ĐỦ defaults lên `projects.config` (mọi section pipeline TRỪ credentials: `asrProviders` + `llmProviders` không bao giờ lên project; materialize gồm cả lựa chọn: providerName/defaultName, modelName/defaultModel, asrProviderName/defaultName, voice/defaultVoice); pipeline resolve config CHỈ từ project row (đổi global sau tạo không đụng project đã tồn tại — PUT global không evaluate project nào, config sweep toàn project đã xoá); stage executors đọc mọi giá trị pipeline từ `ctx.config`, `ctx.global` chỉ còn credentials — LLM provider resolve sẵn qua `config.provider` (ResolvedProvider), ASR entry tra từ global `asrProviders` theo `config.asrProviderName` lúc transcribe chạy (dispatch adapter theo `kind`).
 
 ### Semantics
 
@@ -265,7 +279,7 @@ src/api/pipeline/
 - **Control API**: `POST /api/projects/:id/pipeline/start` (409 khi active/uploading), `GET /api/projects/:id/pipeline` (snapshot + `startedAt` — không còn cacheKey), `POST /api/projects/:id/stages/:stageId/run` (re-run 1 stage — guard 409 running/uploading; reset EAGER subtree + event `reset`), `POST /api/projects/:id/stages/:stageId/stop` (Stop 1 stage đang running — 409 khi không; cancel flag + kill pid → finalize `stopped`, xoá outputs nửa vời, không error file — pipeline-run-controls 01), `POST /api/projects/:id/pipeline/stop-all` (Stop mọi stage running; không có gì chạy → no-op vô hại), `GET /api/projects/:id/stages/:stageId/error` (`{ stageError: StageError | null }` — envelope vì Elysia serialize null return thành body rỗng), `GET /api/projects/:id/metadata` (MetadataFile; 404 khi demux chưa chạy), `GET/PUT /api/config` (PUT chỉ lưu defaults — KHÔNG đụng project đã tồn tại, ticket 05), `GET/PATCH /api/projects/:id/config` (PATCH → evaluate lại project đó — chỉ recompute skipped, không resume, ticket 05); gates: `GET /api/projects/:id/terms` (terms + gate state), `POST /api/projects/:id/gates/termbase/approve` (ghi đè terms.json), `PATCH /api/projects/:id/terms` (sửa sau approval — ghi đè entries, không version; reset subtree translate + resume ngầm — termbase gate stays approved), `GET /api/projects/:id/cues`, `PATCH /api/projects/:id/cues/:cueId` (gate approved → reset fan-out below `build_subtitles` + resume — subs gate stays approved, story 18), `POST /api/projects/:id/gates/subs/approve`; list: `GET /api/projects` kèm `pipeline` summary per project (`{ active, failed, stopped, stagesDone, stagesTotal }` — nguồn `stage_states` + `activeRuns`, `stagesDone` đếm done + skipped, `stopped` đếm riêng cho nhóm "cần chú ý" của badge).
 - **SSE endpoint** `GET /api/projects/:id/events`: `text/event-stream` qua ReadableStream native Bun. Event types `snapshot | stage | log | gate | pipeline | reset`; format `id: <n>\nevent: <type>\ndata: <json>\n\n`; connect kèm header `Last-Event-ID` + buffer trọn vẹn → replay từ ring buffer (`reset` replay nguyên văn — client handler phải idempotent); không/không replay được (restart/buffer evict) → `snapshot` **THAY THẾ** replay (không replay gì sau snapshot — events cũ hơn snapshot sẽ regress client); heartbeat `: ping` mỗi 15 s; events **không persist** — restart server mất buffer (client nhận snapshot mới).
 - **Startup sweep**: trước `.listen` (cùng khối fail-fast với storage) — stage `running` stale → `stopped` (restart ≡ stop của user — KHÔNG error file "interrupted", pipeline-run-controls 01) + kill orphan process qua `pid` lưu trong `stage_states` (SIGTERM, 5 s → SIGKILL — `killByPid` chung trong spawn.ts).
-- **Keys runtime qua global config** (`app_config` DB): `transcribe.apiKey` (DashScope) + `llmProviders[].apiKey` — set qua `PUT /api/config`, **không bao giờ** nằm env/repo/tests committed (env chỉ chứa infra: `DATABASE_URL`, `FILES_DIR`, `PROJECTS_DIR`); keys là credentials TOÀN CỤC duy nhất — không materialize xuống project (ticket 05), resolve lúc stage chạy (`ctx.global.transcribe.apiKey` + `config.provider` theo providerName của project).
+- **Keys runtime qua global config** (`app_config` DB): `llmProviders[].apiKey` + `asrProviders[].apiKey` — set qua `PUT /api/config` (UI /settings), **không bao giờ** nằm env/repo/tests committed (env chỉ chứa infra: `DATABASE_URL`, `FILES_DIR`, `PROJECTS_DIR`); keys là credentials TOÀN CỤC duy nhất — không materialize xuống project (ticket 05), resolve lúc stage chạy (`config.provider` theo providerName/modelName của project; ASR entry theo `config.asrProviderName` → adapter theo `kind`). Voices (Piper) cũng global: `voices.entries` + `defaultVoice` — voice model pipertts tự tải về OS cache lần đầu synth, app không quản download.
 - **Integration tests thật** env-gated (mặc định skip — chạy chủ động khi cần): `HYPERCUT_REAL_SEPARATE=1` (demucs thật), `HYPERCUT_REAL_MUX=1` (encode thật trên sample). `bunx tsc --noEmit` + `bun test` xanh là điều kiện done; suite mặc định không spawn tool nào ngoài ffmpeg/ffprobe fixture nhỏ.
 
 ### Dependencies + system tools

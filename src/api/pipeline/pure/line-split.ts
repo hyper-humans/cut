@@ -101,7 +101,22 @@ const VI_NO_BREAK_BEFORE: ReadonlySet<string> = new Set([
 export const VI_KNOWN_COMPOUNDS: ReadonlyArray<string> = [
 	'phòng thủ', 'đổ dồn', 'bên cạnh', 'huynh đệ',
 	'sát cánh', 'chiến đấu', 'chi chít', 'ôm chặt',
-	'mặt mày', 'vặn vẹo', 'tích tụ', 'thân ảnh'
+	'mặt mày', 'vặn vẹo', 'tích tụ', 'thân ảnh',
+	// dub-quality 10 vòng verify — user review 254 cues project 833893c4: wrap
+	// cắt giữa từ ghép (23 cue). 'pháp tắc'/'viên mãn' phủ biến thể ĐẢO trật tự
+	// thuật ngữ ('Viên Mãn Pháp Tắc' — exact term 'Pháp Tắc Viên Mãn' miss match;
+	// occurrence bị term phủ vẫn được skip như cũ)
+	'ánh sáng', 'khổng lồ', 'điên cuồng', 'lặng lẽ', 'lập tức',
+	'tung hoành', 'trái tim', 'cường giả', 'đồng loạt', 'gắng gượng',
+	'cấp thấp', 'bản nguyên', 'thoáng chốc', 'nối nhau', 'rực cháy',
+	'tóc gáy', 'càng lúc', 'pháp tắc', 'viên mãn',
+	// vòng verify 2 (run 6 — 19 case còn lại do compound seed coverage): các cue
+	// này wrap khi compound là ĐIỂM CẮT DUY NHẤT khả thi ≤ 42/dòng (protection
+	// là penalty tier, không absolute) — seed mới giúp các run variance sau
+	'tranh giành', 'sinh vật', 'bấy lâu', 'đặc quánh', 'rực rỡ',
+	'hào quang', 'tinh tú', 'lan tỏa', 'bất ngờ', 'bốn phía',
+	'nối tiếp', 'kịch chiến', 'vật thể', 'đậm đặc', 'năng lượng',
+	'quỷ dị'
 ]
 
 // ── Đơn âm (ticket 07c — cơ chế 3) ──────────────────────────────────────────

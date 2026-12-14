@@ -6,6 +6,7 @@ import { media } from './api/projects/media'
 import { sweepInterruptedStages } from './api/pipeline/sweep'
 import { ensureProjectsDir, sweepStaleUploading } from './api/projects/storage'
 import { ensureFilesDir, sweepStaleParts } from './api/files/storage'
+import { MAX_FILE_SIZE } from './api/shared/upload-limits'
 
 const isProd = process.env.NODE_ENV === 'production'
 
@@ -57,6 +58,10 @@ const app = new Elysia()
 	// riêng không prefix, đăng ký TRƯỚC static plugin để không bị nhặt nhầm
 	.use(media)
 	.get('/files', indexHandler)
+	// Route tường minh /settings — cùng lý do /files: trang quản lý global config
+	// (global-config reshape) direct load / refresh chỉ nhận 404 từ static
+	// catch-all nếu không đăng ký trước static plugin
+	.get('/settings', indexHandler)
 	// Route tường minh /projects/:projectId — cùng lý do /files: direct load /
 	// refresh route detail (pipeline-ui ticket 04) chỉ nhận 404 từ static
 	// catch-all nếu không đăng ký trước static plugin
@@ -71,6 +76,11 @@ const app = new Elysia()
 			bunFullstack: !isProd
 		})
 	)
-	.listen(3000)
+	// maxRequestBodySize: Bun.serve mặc định chặn body > 128 MiB và tự trả
+	// "413 Request Entity Too Large" TRƯỚC khi request chạm handler — cap 4 GiB
+	// của projects-create/files-upload (kiểm Content-Length + đếm lúc stream)
+	// vô hình với file > 128 MiB. Nới đúng MAX_FILE_SIZE: body upload là bytes
+	// file trần (không multipart overhead) nên đúng hằng số là đủ, một nguồn duy nhất.
+	.listen({ port: 3000, maxRequestBodySize: MAX_FILE_SIZE })
 
 console.log(`hypercut running at http://localhost:${app.server?.port}`)

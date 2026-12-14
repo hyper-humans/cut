@@ -31,7 +31,7 @@ import type { SubtitleStyle } from '../../config/global-config'
 import type { StageContext, StageExecutor } from '../engine'
 import { buildDuckVolumeExpr, duckRegionsOfReport, type DuckRegion } from '../pure/dub-fit'
 import { ensureExit, runFfmpeg, stageError, type SpawnOptions } from '../spawn'
-import { AUDIO_AAC_ARGS, buildSubtitlesVf, CONTAINER_MP4_ARGS, formatNum, VIDEO_BURN_ARGS } from './mux-sub'
+import { AUDIO_AAC_ARGS, buildBackdropFilterChain, buildSubtitlesVf, CONTAINER_MP4_ARGS, formatNum, VIDEO_BURN_ARGS } from './mux-sub'
 
 // ── Mix params hằng số (Phụ lục A — hardcode, không config) ──────────────────
 
@@ -89,6 +89,9 @@ export interface MixFilterInput {
 	measured: LoudnormMeasured | null // null → fallback dynamic
 	volumeVocal: number
 	backgroundVolume: number
+	// Gain tĩnh cân bằng background theo vocal (dub-quality 10) — dB, 0 = nguyên
+	// trạng. Giữ mối quan hệ to/nhạc của separation dưới vocal −16 LUFS.
+	bgBalanceGainDb: number
 	// Expression duck background (dub-quality 09) — vùng unit phát ép về
 	// backgroundVolume, ngoài vùng mở full 1.0 (music/SFX/tiếng la ở gap nghe
 	// nguyên trạng như bản gốc). null → static volume=backgroundVolume.
@@ -103,10 +106,12 @@ export function buildMixFilterComplex(input: MixFilterInput): string {
 			? target
 			: `${target}:measured_I=${m.inputI}:measured_TP=${m.inputTp}:measured_LRA=${m.inputLra}:measured_thresh=${m.inputThresh}:offset=${m.targetOffset}:linear=true`
 	const vocal = `[1:a]aresample=48000,${vocalLoudnorm},aresample=48000,volume=${formatNum(input.volumeVocal)}[voc]`
+	// Balance gain đứng TRƯỚC duck expr: gain nhân toàn track, duck chỉ vùng nói
+	const bgBalance = `volume=${formatNum(input.bgBalanceGainDb)}dB,`
 	const background =
 		input.bgDuckExpr !== null
-			? `[2:a]aresample=48000,volume='${input.bgDuckExpr}':eval=frame[bg]`
-			: `[2:a]aresample=48000,volume=${formatNum(input.backgroundVolume)}[bg]`
+			? `[2:a]aresample=48000,${bgBalance}volume='${input.bgDuckExpr}':eval=frame[bg]`
+			: `[2:a]aresample=48000,${bgBalance}volume=${formatNum(input.backgroundVolume)}[bg]`
 	const mix = `[voc][bg]amix=inputs=2:normalize=0,alimiter=limit=${LIMITER_LINEAR}:level=disabled[aout]`
 	return `${vocal};${background};${mix}`
 }
@@ -128,15 +133,26 @@ export interface MuxDubArgsInput {
 
 export function buildMuxDubArgs(input: MuxDubArgsInput): string[] {
 	const burn = input.srtName !== null
+	// Backdrop blur bật (chỉ ở nhánh tự burn) → graph video backdrop GỘP chung
+	// một filter_complex với audio mix (video chain kết thúc [vout], audio [aout]
+	// — label không đụng nhau); sigma 0 → -vf cũ giữ nguyên literal.
+	const backdropOn = burn && input.style.backdropBlur > 0
 	return [
 		'-y',
 		'-i', input.videoSourcePath,
 		'-i', input.vocalPath,
 		'-i', input.backgroundPath,
-		'-map', '0:v:0',
+		...(backdropOn
+			? ['-filter_complex', `${buildBackdropFilterChain(input.srtName!, input.style)};${input.mixFilter}`,
+				'-map', '[vout]']
+			: ['-map', '0:v:0']),
 		'-map', '[aout]',
-		...(burn ? ['-vf', buildSubtitlesVf(input.srtName!, input.style), ...VIDEO_BURN_ARGS] : []),
-		'-filter_complex', input.mixFilter,
+		...(backdropOn
+			? [...VIDEO_BURN_ARGS]
+			: burn
+				? ['-vf', buildSubtitlesVf(input.srtName!, input.style), ...VIDEO_BURN_ARGS]
+				: []),
+		...(backdropOn ? [] : ['-filter_complex', input.mixFilter]),
 		...(burn ? [] : ['-c:v', 'copy']),
 		...CONTAINER_MP4_ARGS,
 		...AUDIO_AAC_ARGS,
@@ -161,6 +177,45 @@ async function backgroundDuckExprOf(ctx: StageContext): Promise<string | null> {
 	}
 	const regions = duckRegionsOfReport(report.units)
 	return buildDuckVolumeExpr(regions, ctx.config.backgroundVolume)
+}
+
+// ── Background balance (dub-quality 10 — pattern VL normalize_dub_audio) ────
+// Đo integrated LUFS của background.wav, tính gain ĐÚNG bằng gain loudnorm áp
+// lên vocal (target − measured vocal) rồi áp tĩnh lên background: giữ nguyên
+// mối quan hệ to/nhạc của separation dưới vocal đã chuẩn hóa (stem background
+// thường lệch vocal vài dB tùy video — không cân bằng thì BGM vùng nói bị đè
+// quá nhỏ so với giọng, user feedback project 833893c4 2026-12-14).
+const BALANCE_GAIN_LIMIT_DB = 12 // clamp ±12 dB — measured bất thường vẫn an toàn
+
+export function balanceGainDbOf(vocalInputI: string | null, bgInputI: string | null): number {
+	if (vocalInputI === null || bgInputI === null) return 0
+	const raw = LOUDNORM_I - Number(vocalInputI)
+	const clamped = Math.min(BALANCE_GAIN_LIMIT_DB, Math.max(-BALANCE_GAIN_LIMIT_DB, raw))
+	return Math.round(clamped * 1000) / 1000
+}
+
+// Measure background.wav — không đọc được (thiếu/rác/ffmpeg fail) → null
+// (balance gain 0, hành vi cũ). Không HALT: background measure chỉ tối ưu.
+async function measureBackgroundInputI(ctx: StageContext, path: string): Promise<string | null> {
+	if (!(await Bun.file(path).exists())) return null
+	try {
+		const res = await runFfmpeg(
+			[
+				'-y',
+				'-i', path,
+				'-af', `loudnorm=I=${LOUDNORM_I}:TP=${LOUDNORM_TP}:LRA=${LOUDNORM_LRA}:print_format=json`,
+				'-f', 'null', '-'
+			],
+			'measure',
+			'ffmpeg (mux_dub measure background)',
+			{ onStderrLine: (line) => ctx.publishLog(line), captureStderr: true }
+		)
+		return parseLoudnormMeasurements(res.stderrFull ?? '')?.inputI ?? null
+	} catch (error) {
+		const message = error instanceof Error ? error.message : String(error)
+		ctx.publishLog(`mux_dub: background measure fail — balance gain 0 (${message})`)
+		return null
+	}
 }
 
 // ── Executor ─────────────────────────────────────────────────────────────────
@@ -198,6 +253,16 @@ export const muxDubStage: StageExecutor = {
 		const fallback = measured === null
 		if (fallback) ctx.publishLog('mux_dub: loudnorm measured invalid (file câm?) — fallback 1-pass dynamic')
 
+		// Balance gain cho background — trước encode, sau vocal measure (cần
+		// measured.inputI của vocal)
+		const bgInputI = await measureBackgroundInputI(ctx, backgroundWavPath(ctx.projectId))
+		const balanceGainDb = balanceGainDbOf(measured?.inputI ?? null, bgInputI)
+		if (balanceGainDb !== 0) {
+			ctx.publishLog(
+				`mux_dub: background balance ${balanceGainDb} dB — vocal ${measured?.inputI} → ${LOUDNORM_I} LUFS, bg ${bgInputI} LUFS giữ tỉ lệ nguồn`
+			)
+		}
+
 		// ── Phase encode — video nguồn theo combo + filter_complex audio ───────
 		await ctx.setPhase('encode')
 		const subtitlesOn = ctx.config.outputs.subtitles
@@ -223,6 +288,7 @@ export const muxDubStage: StageExecutor = {
 			measured,
 			volumeVocal: ctx.config.volumeVocal,
 			backgroundVolume: ctx.config.backgroundVolume,
+			bgBalanceGainDb: balanceGainDb,
 			bgDuckExpr: await backgroundDuckExprOf(ctx)
 		})
 		const args = buildMuxDubArgs({
@@ -254,7 +320,8 @@ export const muxDubStage: StageExecutor = {
 				fallback,
 				measured,
 				volumeVocal: ctx.config.volumeVocal,
-				backgroundVolume: ctx.config.backgroundVolume
+				backgroundVolume: ctx.config.backgroundVolume,
+				backgroundBalanceGainDb: balanceGainDb
 			})
 		} catch (error) {
 			await ctx.setPid(null)

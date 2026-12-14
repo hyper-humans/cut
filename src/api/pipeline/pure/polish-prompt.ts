@@ -64,6 +64,11 @@ export const POLISH_MAX_FIT_ATTEMPTS = 3
 export interface PolishChunk {
 	text: string // canonical zh (gồm punctuation cuối — ngữ nghĩa cho LLM)
 	budgetVi: number // charBudgetVi từ chunker — đích fit của dòng vi tương ứng
+	// Chunk gộp fragment bị clamp budget ở ceiling hiển thị (dub-quality 10):
+	// prompt cấp GIẤY PHÉP NÉN — bỏ modifier/chi tiết phụ, vì 1 cue ≤ 84 ký tự
+	// đọc được thắng cue flash mảnh và thắng phụ đề tràn 2 dòng. Mặc định false
+	// (chunk thường: quality-first "đừng đốt ý để vừa chữ" giữ nguyên).
+	hardCeiling?: boolean
 }
 
 export interface PolishBatchPromptInput {
@@ -127,8 +132,17 @@ export function buildPolishBatchPrompt(input: PolishBatchPromptInput): string {
 		`Nguyên văn tiếng ${src} đã cắt thành ${input.chunks.length} chunk (kèm budget ký tự) — viết ĐÚNG 1 dòng tiếng ${tgt} cho MỖI chunk, giữ thứ tự, không gộp chunk, không bỏ chunk; nội dung của chunk nào ở nguyên chunk đó (không chuyển từ/ý sang chunk khác):`,
 	)
 	input.chunks.forEach((chunk, i) => {
-		lines.push(`[${i + 1}] (≤ ${chunk.budgetVi} ký tự) ${chunk.text}`)
+		const ceiling = chunk.hardCeiling
+			? ' — CHẶN CỨNG HIỂN THỊ: nén còn ≤ budget (được bỏ modifier/chi tiết phụ, GIỮ trục chủ–vị–ý + thuật ngữ)'
+			: ''
+		lines.push(`[${i + 1}] (≤ ${chunk.budgetVi} ký tự${ceiling}) ${chunk.text}`)
 	})
+	if (input.chunks.some((c) => c.hardCeiling)) {
+		lines.push('')
+		lines.push(
+			'Chunk đánh dấu CHẶN CỨNG HIỂN THỊ: giới hạn 2 dòng phụ đề là rào cứng kỹ thuật (không viết quá được) — với chunk này, nén thậm chí bỏ chi tiết phụ vẫn hơn phụ đề tràn màn hình. Ngoại lệ duy nhất của nguyên tắc "đừng đốt ý để vừa chữ".',
+		)
+	}
 	lines.push('')
 	lines.push('Bản dịch hiện tại (literal — tham khảo ý; có thể sai thứ tự từ):')
 	lines.push(input.literal)
@@ -191,9 +205,12 @@ export function buildPolishRetryPrompt(
 	previous.texts.forEach((text, i) => {
 		const budget = input.chunks[i]?.budgetVi
 		const measured = charLen(text)
+		const hard = input.chunks[i]?.hardCeiling === true
 		const mark =
 			previous.overBudget.has(i) && budget !== undefined
-				? ` ✗ VƯỢT: ${measured}/${budget} ký tự — rút nhẹ ~${measured - budget} ký tự CHỈ từ từ đệm/intensifier (GIỮ nguyên từ chức năng + chủ ngữ + thuật ngữ BẮT BUỘC); không rút được mà không mất ý thì giữ nguyên bản`
+				? hard
+					? ` ✗ VƯỢT: ${measured}/${budget} ký tự — NÉN còn ≤ ${budget} (chunk CHẶN CỨNG HIỂN THỊ): bỏ modifier/chi tiết phụ, GIỮ trục chủ–vị–ý + thuật ngữ BẮT BUỘC`
+					: ` ✗ VƯỢT: ${measured}/${budget} ký tự — rút nhẹ ~${measured - budget} ký tự CHỈ từ từ đệm/intensifier (GIỮ nguyên từ chức năng + chủ ngữ + thuật ngữ BẮT BUỘC); không rút được mà không mất ý thì giữ nguyên bản`
 				: ` ✓ đã đạt ${measured}/${budget} — giữ nguyên hoặc chỉ chỉnh tối thiểu`
 		lines.push(`[${i + 1}]${mark} ${text}`)
 	})
@@ -242,7 +259,14 @@ export function buildPolishTrimPrompt(
 		const budget = input.chunks[i]?.budgetVi
 		const measured = charLen(text)
 		if (previous.overBudget.has(i) && budget !== undefined) {
-			lines.push(`[${i + 1}] (${measured} ký tự — nhắm ≤ ${budget}; không rút được mà không mất ý thì giữ nguyên) ${text}`)
+			const hard = input.chunks[i]?.hardCeiling === true
+			lines.push(
+				`[${i + 1}] (${measured} ký tự — nhắm ≤ ${budget}${
+					hard
+						? '; chunk CHẶN CỨNG HIỂN THỊ — nén mạnh được phép: bỏ cả chi tiết phụ, chỉ giữ trục ý'
+						: '; không rút được mà không mất ý thì giữ nguyên'
+				}) ${text}`,
+			)
 		}
 	})
 	lines.push('')
@@ -258,6 +282,48 @@ export function buildPolishTrimPrompt(
 	lines.push('')
 	lines.push(
 		`Trả về JSON đúng dạng {"chunks": ["dòng chunk 1", "dòng chunk 2", ...]} — đủ ${input.chunks.length} chuỗi đúng thứ tự (dòng đã đạt giữ nguyên), không thêm trường nào khác.`,
+	)
+	return lines.join('\n')
+}
+
+// ── Prompt nén 1 chunk (dub-quality 10 vòng 3) — call tập trung cuối cùng ───
+// Nén qua batch (hardCeiling) không đủ với một số chunk: model giữ bản dài
+// khuôn mẫu qua mọi attempt (case thật seg-001: 92–93/76 × 3 attempt). Call
+// ĐƠN 1 chunk — toàn bộ ngữ cảnh dồn cho việc nén; vẫn vượt → guard HALT.
+
+export interface PolishCompressPromptInput {
+	sourceLanguage: string
+	targetLanguage: string
+	chunkZh: string // nguyên văn chunk (nguồn nghĩa duy nhất khi nén)
+	current: string // bản hiện tại vượt ceiling
+	budget: number // đích nén (ceiling − headroom)
+}
+
+export function buildPolishCompressPrompt(input: PolishCompressPromptInput): string {
+	const tgt = languageDisplayName(input.targetLanguage)
+	const src = languageDisplayName(input.sourceLanguage)
+	const lines: string[] = []
+	lines.push(
+		`Dòng phụ đề tiếng ${tgt} dưới đây VƯỢT giới hạn hiển thị cứng (2 dòng × 42 ký tự) — cần NÉN còn ≤ ${input.budget} ký tự (khoảng trắng tính, dấu câu tính).`,
+	)
+	lines.push('')
+	lines.push(`Nguyên văn tiếng ${src} của chunk:`)
+	lines.push(input.chunkZh)
+	lines.push('')
+	lines.push('Bản hiện tại (vượt hạn):')
+	lines.push(input.current)
+	lines.push('')
+	lines.push('Cách nén, theo thứ tự ưu tiên:')
+	lines.push('1. Bỏ modifier/intensifier/chi tiết phụ suy được từ ngữ cảnh ("hoàn toàn", "một cách", "thật sự", mô tả trang trí).')
+	lines.push('2. Gọn hóa collocation dài ("cuối cùng cũng trùng phùng" → "trùng phùng lại").')
+	lines.push('3. GIỮ: trục chủ–vị–ý chính, thuật ngữ/tên riêng đúng Hán Việt Policy, không mất chủ ngữ hoặc vị ngữ chính.')
+	lines.push('')
+	lines.push(
+		'Nén là được phép mất chi tiết phụ — đây là ràng buộc hiển thị cứng: bản quá dài thì KHÔNG hiển thị được, không có phương án "giữ nguyên".',
+	)
+	lines.push('')
+	lines.push(
+		`Trả về JSON đúng dạng {"chunks": ["<1 dòng đã nén>"]} — đúng 1 chuỗi; ĐẾM ký tự trước khi trả: phải ≤ ${input.budget}.`,
 	)
 	return lines.join('\n')
 }

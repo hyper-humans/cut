@@ -328,7 +328,7 @@ describe('live smoke — Piper thật (doanhdoanh vi)', () => {
 		// voice default global (hub:doanhdoanh-vietnamese-vi-nmh19xx) — deps mặc định (Piper thật)
 		const ctx = makeCtx()
 		// config.voice resolved không bao giờ null — dùng defaultVoice global trực tiếp:
-		ctx.config = { ...CONFIG, voice: DEFAULT_GLOBAL_CONFIG.tts.defaultVoice }
+		ctx.config = { ...CONFIG, voice: DEFAULT_GLOBAL_CONFIG.voices.defaultVoice }
 		await dubTtsStage.run(ctx)
 
 		const manifest = await readDubTtsManifest(PROJECT_ID)

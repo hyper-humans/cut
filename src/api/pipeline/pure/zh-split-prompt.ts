@@ -37,6 +37,9 @@ export function buildZhSplitPrompt(input: ZhSplitPromptInput): string {
 		`Chèn marker [br] VÀO GIỮA HAI TỪ (không cắt trong từ, không đầu/cuối đoạn) tại điểm cần cắt — mỗi mảnh sau cắt PHẢI ≤ ${MAX_ZH_CHARS_PER_CUE} ký tự (khoảng trắng không tính, dấu câu tính), số mảnh ít nhất có thể.`,
 	)
 	lines.push('Ưu tiên cắt tại ranh giới ngữ nghĩa có nghĩa nhất (giữa các mệnh đề/cụm — đọc nghĩa là biết chỗ ngắt).')
+	lines.push(
+		'CẤM cắt giữa động từ và tân ngữ của nó, giữa danh từ và bổ ngữ đứng sau, giữa định ngữ và danh từ trung tâm — vd "终于找到 [br] 你了", "悬停于…最近 [br] 的位置" là SAI. Điểm cắt tốt: TRƯỚC chủ ngữ của mệnh đề kế, TRƯỚC/sau trạng ngữ thời gian-không gian đứng đầu mệnh đề, sau một cụm danh từ hoàn chỉnh đã làm đủ tân ngữ.',
+	)
 	if (input.theme.trim().length > 0) {
 		lines.push('')
 		lines.push('Theme (tóm tắt nội dung video — chọn điểm cắt hợp ngữ cảnh):')

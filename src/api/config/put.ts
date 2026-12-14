@@ -22,14 +22,33 @@ export const configPut = new Elysia({ name: 'config-put' }).put('/config', async
 	const result = validateGlobalConfigPatch(raw)
 	if (!result.ok) return status(400, { error: result.error })
 
-	// defaultName lạ → 400 (lỗi cấu hình tường minh) — chỉ kiểm khi PUT đụng
-	// llmProviders, theo entries SAU merge (entries có thể nằm ở PUT này hoặc đã
-	// lưu trước đó); state lạ tồn tại từ trước không chặn PUT section khác
+	// defaultName/defaultModel (LLM) + defaultName (ASR) lạ → 400 (lỗi cấu hình
+	// tường minh) — chỉ kiểm khi PUT đụng section đó, theo entries SAU merge
+	// (entries có thể nằm ở PUT này hoặc đã lưu trước đó); state lạ tồn tại từ
+	// trước không chặn PUT section khác
+	const current = await getGlobalConfig()
 	if (result.value.llmProviders !== undefined) {
-		const merged = deepMergeConfig(await getGlobalConfig(), result.value as Partial<GlobalConfig>)
+		const merged = deepMergeConfig(current, result.value as Partial<GlobalConfig>)
 		const defaultName = merged.llmProviders.defaultName
 		if (defaultName !== null && !merged.llmProviders.entries.some((e) => e.name === defaultName)) {
 			return status(400, { error: `llmProviders.defaultName "${defaultName}" không tồn tại trong entries` })
+		}
+		// defaultModel phải ∈ models của entry default (điểm rơi của modelName null)
+		const defaultModel = merged.llmProviders.defaultModel
+		if (defaultModel !== null && defaultName !== null) {
+			const entry = merged.llmProviders.entries.find((e) => e.name === defaultName)
+			if (entry && !entry.models.includes(defaultModel)) {
+				return status(400, {
+					error: `llmProviders.defaultModel "${defaultModel}" không có trong models của entry "${defaultName}"`
+				})
+			}
+		}
+	}
+	if (result.value.asrProviders !== undefined) {
+		const merged = deepMergeConfig(current, result.value as Partial<GlobalConfig>)
+		const defaultName = merged.asrProviders.defaultName
+		if (defaultName !== null && !merged.asrProviders.entries.some((e) => e.name === defaultName)) {
+			return status(400, { error: `asrProviders.defaultName "${defaultName}" không tồn tại trong entries` })
 		}
 	}
 
